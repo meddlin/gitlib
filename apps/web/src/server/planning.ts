@@ -131,6 +131,28 @@ export const getRepoLocalIssues = createServerFn({ method: "GET" })
       .map((issue) => toView(issue, repos));
   });
 
+export interface RepoPlanningView {
+  /** This repo's open planning issues (archived ones left out), most recently updated first. */
+  issues: LocalIssueView[];
+  limits: IssueLimits;
+}
+
+/** What the repo page's New issue tab needs: the form limits and the repo's open planning issues. */
+export const getRepoPlanning = createServerFn({ method: "GET" })
+  .validator((input: { relativePath: string }) => {
+    if (typeof input?.relativePath !== "string" || !input.relativePath) throw new Error("Invalid issues request.");
+    return input;
+  })
+  .handler(async ({ data }): Promise<RepoPlanningView> => {
+    const repos = loadRepositories();
+    return {
+      issues: getApp()
+        .listLocalIssues({ repoPath: data.relativePath, state: "open" })
+        .map((issue) => toView(issue, repos)),
+      limits: issueLimits(),
+    };
+  });
+
 export const createLocalIssue = createServerFn({ method: "POST" })
   .validator((input: { repo: string; title: string; body: string }) => {
     if (typeof input?.repo !== "string" || typeof input?.title !== "string" || typeof input?.body !== "string") {

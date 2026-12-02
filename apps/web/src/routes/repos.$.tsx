@@ -1,7 +1,8 @@
 import { Link, createFileRoute, notFound } from "@tanstack/react-router";
-import { ArrowLeft, CircleDot, GitPullRequest, HeartPulse } from "lucide-react";
+import { ArrowLeft, CircleDot, GitPullRequest, HeartPulse, Plus } from "lucide-react";
 import { RepoCommunity } from "#/components/repo-community";
 import { RepoIssues } from "#/components/repo-issues";
+import { RepoNewIssue } from "#/components/repo-new-issue";
 import { RepoPulls } from "#/components/repo-pulls";
 import { RepoOverview } from "#/components/repo-overview";
 import { useLibraryState } from "#/lib/library-state";
@@ -12,7 +13,7 @@ import { TechBadge } from "#/components/tech-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { getRepo } from "#/server/repos";
 
-const TABS = ["overview", "issues", "pulls", "community"] as const;
+const TABS = ["overview", "issues", "pulls", "community", "new-issue"] as const;
 type RepoTab = (typeof TABS)[number];
 
 /** Tailwind's `xl` breakpoint, where the page widens (`xl:max-w-6xl`) to fit the community column. */
@@ -62,8 +63,11 @@ function RepoDetail() {
   const { tab: requestedTab = "overview" } = Route.useSearch();
   const navigate = Route.useNavigate();
   const [visibleTabs] = useRepoTabs();
-  // A link to a tab that has since been switched off in Settings lands on Overview.
-  const tab = requestedTab !== "overview" && !visibleTabs[requestedTab] ? "overview" : requestedTab;
+  // Planning issues can't be filed against a linked worktree, so it has no New issue tab.
+  const canPlan = !repo.isWorktree;
+  // A link to a tab that has since been switched off in Settings (or that this repo lacks) lands on Overview.
+  const shown = requestedTab === "new-issue" ? canPlan : requestedTab === "overview" || visibleTabs[requestedTab];
+  const tab = shown ? requestedTab : "overview";
   // With room for it, Overview shows the community profile beside the README. Mounted only then, since
   // loading the profile can ask GitHub for it; narrower windows keep it on the Community tab alone.
   const wide = useMediaQuery(WIDE_QUERY);
@@ -97,7 +101,11 @@ function RepoDetail() {
           navigate({ search: { tab: TABS.find((t) => t === next && t !== "overview") }, replace: true })
         }
       >
-        <TabsList aria-label="Repository sections">
+        {/* Five tabs don't fit a phone's width, so the row scrolls sideways there instead of clipping. */}
+        <TabsList
+          aria-label="Repository sections"
+          className="overflow-x-auto overflow-y-hidden [scrollbar-width:none] *:shrink-0 *:whitespace-nowrap"
+        >
           <TabsTrigger value="overview">Overview</TabsTrigger>
           {visibleTabs.issues ? (
             <TabsTrigger value="issues">
@@ -117,6 +125,12 @@ function RepoDetail() {
               Community
             </TabsTrigger>
           ) : null}
+          {canPlan ? (
+            <TabsTrigger value="new-issue" className="ml-auto">
+              <Plus className="size-3.5" aria-hidden />
+              New issue
+            </TabsTrigger>
+          ) : null}
         </TabsList>
         <TabsContent value="overview">
           {communityBeside ? (
@@ -124,7 +138,7 @@ function RepoDetail() {
               <RepoOverview repo={repo} />
               <aside aria-label="Community profile" className="min-w-0 border-l pl-8">
                 <h3 className="mb-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">Community</h3>
-                <RepoCommunity relativePath={repo.relativePath} canPlan={!repo.isWorktree} />
+                <RepoCommunity relativePath={repo.relativePath} canPlan={canPlan} />
               </aside>
             </div>
           ) : (
@@ -143,7 +157,12 @@ function RepoDetail() {
         ) : null}
         {visibleTabs.community ? (
           <TabsContent value="community">
-            <RepoCommunity relativePath={repo.relativePath} canPlan={!repo.isWorktree} />
+            <RepoCommunity relativePath={repo.relativePath} canPlan={canPlan} />
+          </TabsContent>
+        ) : null}
+        {canPlan ? (
+          <TabsContent value="new-issue">
+            <RepoNewIssue relativePath={repo.relativePath} />
           </TabsContent>
         ) : null}
       </Tabs>
