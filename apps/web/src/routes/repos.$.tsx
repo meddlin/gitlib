@@ -5,13 +5,18 @@ import { RepoIssues } from "#/components/repo-issues";
 import { RepoPulls } from "#/components/repo-pulls";
 import { RepoOverview } from "#/components/repo-overview";
 import { useLibraryState } from "#/lib/library-state";
+import { useMediaQuery } from "#/lib/use-media-query";
 import { useRepoTabs } from "#/lib/repo-tabs";
+import { cn } from "#/lib/utils";
 import { TechBadge } from "#/components/tech-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { getRepo } from "#/server/repos";
 
 const TABS = ["overview", "issues", "pulls", "community"] as const;
 type RepoTab = (typeof TABS)[number];
+
+/** Tailwind's `xl` breakpoint, where the page widens (`xl:max-w-6xl`) to fit the community column. */
+const WIDE_QUERY = "(min-width: 80rem)";
 
 export const Route = createFileRoute("/repos/$")({
   // The splat holds the repo's relativePath, which may contain slashes.
@@ -59,9 +64,18 @@ function RepoDetail() {
   const [visibleTabs] = useRepoTabs();
   // A link to a tab that has since been switched off in Settings lands on Overview.
   const tab = requestedTab !== "overview" && !visibleTabs[requestedTab] ? "overview" : requestedTab;
+  // With room for it, Overview shows the community profile beside the README. Mounted only then, since
+  // loading the profile can ask GitHub for it; narrower windows keep it on the Community tab alone.
+  const wide = useMediaQuery(WIDE_QUERY);
+  const communityBeside = wide && visibleTabs.community;
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 px-4 py-8 sm:px-6">
+    <div
+      className={cn(
+        "mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 px-4 py-8 sm:px-6",
+        visibleTabs.community && "xl:max-w-6xl",
+      )}
+    >
       <BackLink />
       <header className="min-w-0">
         <h1 className="truncate text-2xl font-semibold tracking-tight">{repo.name}</h1>
@@ -105,7 +119,17 @@ function RepoDetail() {
           ) : null}
         </TabsList>
         <TabsContent value="overview">
-          <RepoOverview repo={repo} />
+          {communityBeside ? (
+            <div className="grid grid-cols-[minmax(0,1fr)_24rem] items-start gap-8">
+              <RepoOverview repo={repo} />
+              <aside aria-label="Community profile" className="min-w-0 border-l pl-8">
+                <h3 className="mb-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">Community</h3>
+                <RepoCommunity relativePath={repo.relativePath} canPlan={!repo.isWorktree} />
+              </aside>
+            </div>
+          ) : (
+            <RepoOverview repo={repo} />
+          )}
         </TabsContent>
         {visibleTabs.issues ? (
           <TabsContent value="issues">
