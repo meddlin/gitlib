@@ -11,3 +11,4 @@
 coverage
 Dockerfile
 docker-compose.yml
+logs
