@@ -325,7 +325,7 @@ Retention (`--keep`) only prunes `gitlib-backup-*` files, so `pre-restore-*` cop
 
 | Message                                                                  | Meaning and fix                                                                                      |
 | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `planning.db is at schema version N, newer than this gitlib understands` | The backup came from a newer gitlib. Update this machine (`git pull && docker compose up -d --build`) and retry. |
+| `planning.db is at schema version N, newer than this gitlib understands` | The backup came from a newer gitlib. Update this machine (`git pull && scripts/deploy.sh`) and retry. |
 | `does not match its checksum`                                            | The file was modified or damaged in transit. Re-copy it, or use an earlier backup.                    |
 | `Nothing to back up ... missing ...`                                     | The data volume is empty or `GITLIB_HOME` points elsewhere. Make sure the app has been opened once.   |
 | `The archive contains unexpected entries`                                | Not a gitlib backup. Restore only archives made by `scripts/backup.sh`.                               |
@@ -360,7 +360,7 @@ data with the backup (and saves what it replaced).
 1. **Mac:** `scripts/backup.sh`
 2. **Copy:** `scp backups/gitlib-backup-<stamp>.tar.gz you@homelab:/srv/gitlib-backups/`
 3. **Homelab:** make sure it runs the **same or newer** gitlib than the Mac:
-   `cd /opt/gitlib && git pull && docker compose up -d --build`
+   `cd /opt/gitlib && git pull && scripts/deploy.sh`
 4. **Homelab:** `scripts/restore.sh /srv/gitlib-backups/gitlib-backup-<stamp>.tar.gz`
 5. Open the homelab app and press **Rescan**.
 
@@ -380,25 +380,105 @@ Checks that save grief:
 
 ## 6. Upgrades and rollback
 
-```bash
-scripts/backup.sh                                  # always first
-git pull
-docker compose up -d --build
-docker compose ps                                  # healthy?
-```
-
-Planning data has a versioned schema and upgrades itself the first time the new version starts. That is a
-one-way door: an **older build refuses to open a database written by a newer one**. So to roll back code:
+On the server, every update is the same two commands:
 
 ```bash
-git checkout <previous-tag-or-commit>
-docker compose up -d --build                       # fails to open planning.db if it was upgraded
-scripts/restore.sh backups/<the backup from before the upgrade>
+cd /opt/gitlib
+git pull && scripts/deploy.sh
 ```
 
-Upgrading Meilisearch (changing the pinned `getmeili/meilisearch` version in `docker-compose.yml`) needs a fresh
-index, which is safe because the index is derived: `docker compose down && docker volume rm gitlib_meili-data`,
-then `docker compose up -d`.
+`scripts/deploy.sh` deploys whatever is checked out, in this order:
+
+1. **Checks everything before changing anything**, and lists every problem it finds with the fix: the checkout
+   (merge conflicts, uncommitted changes, behind the remote), **git credentials** (it fetches from the remote with
+   password prompts turned off, which is what the next `git pull` needs), Docker and your access to it, `.env`
+   (Meilisearch key, the repositories and backups folders and their permissions, settings new in `.env.example`),
+   the GitHub/GitLab tokens, and free disk space. It also says what changed since the last deploy.
+2. **Backs up the data** with `scripts/backup.sh`. If that fails the deploy stops, because a database migration
+   cannot be undone without a backup.
+3. **Builds the new image while the current version keeps serving**, so a build that fails costs no downtime. It
+   also pulls the pinned Meilisearch image and the newest Node base image (security fixes).
+4. **Stops the web app.**
+5. **Applies database migrations** (`gitlib migrate`) and reports the planning schema version.
+6. **Starts everything** with `docker compose up -d`, which also applies changes to `docker-compose.yml` and `.env`.
+7. **Waits until the app reports healthy** (up to 180 s) and checks that the port answers.
+8. **Tidies up**: keeps the image that was running before as `gitlib-web:previous`, removes the one before that,
+   and records the deployed commit in `logs/.last-deploy`, so the next run can list what's new.
+
+| Option          | Use it when                                                                                     |
+| --------------- | ----------------------------------------------------------------------------------------------- |
+| `--check`       | You want to know whether a deploy would work (after setting up credentials, editing `.env`). Changes nothing. |
+| `--offline`     | The VM has no internet right now. Skips the git remote and token checks and pulling images.    |
+| `--skip-backup` | A backup cannot be taken and you accept the risk.                                              |
+| `--no-cache`    | A build behaves strangely (e.g. after an interrupted one): rebuild every layer.                 |
+
+`GITLIB_DEPLOY_HEALTH_TIMEOUT=300 scripts/deploy.sh` waits longer for a slow start.
+
+**Logs.** Every run writes `logs/deploy-<UTC time>.log` with each command and its full output, and
+`logs/deploy-latest.log` points at the newest. Every error message ends with the log's path. To watch a long build:
+`tail -f logs/deploy-latest.log`. The newest 20 logs are kept.
+
+### Git credentials on the server
+
+The check passes when git can fetch without anyone typing a password. A public repository over HTTPS needs
+nothing. For a private one, a read-only **deploy key** is the simplest setup:
+
+```bash
+ssh-keygen -t ed25519 -C "gitlib deploy on $(hostname)"   # Enter for no passphrase (or load it into ssh-agent)
+cat ~/.ssh/id_ed25519.pub                                   # GitHub: repository > Settings > Deploy keys > Add
+git remote set-url origin git@github.com:<owner>/<repo>.git
+ssh -T git@github.com                                       # compare the fingerprint with GitHub's, answer yes once
+scripts/deploy.sh --check
+```
+
+To stay on HTTPS instead, create a fine-grained token with read-only **Contents** access to the repository, run
+`git config --global credential.helper store`, then `git pull` once and enter the token as the password. Git keeps
+it in `~/.git-credentials`, readable only by you. When something is missing, the check says which case you are in
+(no key, key rejected, unknown host key, expired token, no network) and what to run.
+
+### When a deploy fails
+
+The failure message says what went wrong, the likely cause and fix, the last lines of output, whether the app is
+still up, and where the full log is.
+
+| Fails during              | The app                                                                                            |
+| ------------------------- | -------------------------------------------------------------------------------------------------- |
+| Checks, backup, build     | Keeps running the old version. Nothing was changed.                                                |
+| Migrations                | The previous version is started again. Each migration runs in a transaction, so a failed one leaves no trace. |
+| Start or health check     | If this deploy did not change the database schema, the previous version is started again automatically. If it did, the new version is left as it is (older code refuses an upgraded database) and the message gives the commands to go back. |
+
+Then fix the cause and run `scripts/deploy.sh` again.
+
+### Going back to an older version
+
+Planning data has a versioned schema, and a release can upgrade it. That is a one-way door: an **older build refuses
+to open a database written by a newer one**. Going back is therefore one of two cases.
+
+**The schema did not change** (the usual case). Check out the older commit and deploy it:
+
+```bash
+cat logs/.last-deploy                    # the commit deployed last; git log shows the ones before it
+git checkout <commit>
+scripts/deploy.sh
+```
+
+**The schema did change.** The deploy above stops at the migrations step with "newer than this gitlib understands"
+and starts the newer version again, so nothing is lost. To really go back, restore the backup taken just before the
+upgrade (`deploy.sh` printed its name; it is the newest `gitlib-backup-*` from before that deploy). Anything saved
+since that backup is lost:
+
+```bash
+git checkout <commit>
+docker compose build web                 # the older code; the newer version keeps running meanwhile
+scripts/restore.sh /srv/gitlib-backups/gitlib-backup-<before the upgrade>.tar.gz   # stops, restores, starts the older code
+scripts/deploy.sh                        # confirms it is healthy and records the deployed commit
+```
+
+Either way the checkout is now not on a branch, so `git pull` does not work until you return to it:
+`git checkout main && git pull && scripts/deploy.sh`.
+
+Meilisearch version bumps (the pinned `getmeili/meilisearch` image in `docker-compose.yml`) migrate the search index
+in place. If that ever fails, the index is derived and safe to throw away: see [Troubleshooting](#8-troubleshooting).
 
 ## 7. Day-to-day operations
 

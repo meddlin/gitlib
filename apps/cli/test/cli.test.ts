@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createApplication } from "@gitlib/core";
+import { DatabaseSync } from "node:sqlite";
+import {
+  LATEST_SCHEMA_VERSION,
+  MIGRATIONS,
+  PlanningStore,
+  createApplication,
+  readPlanningSchemaVersion,
+} from "@gitlib/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { shellSplit } from "../src/notes.js";
 import { renderTable } from "../src/render.js";
@@ -197,6 +204,48 @@ describe("planning backup", () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("already exists");
     expect(fs.readFileSync(target, "utf-8")).toBe("keep me");
+  });
+});
+
+describe("migrate", () => {
+  const planningDb = () => path.join(fx.appHome, "planning.db");
+
+  it("creates the databases on a fresh install, then reports them up to date", async () => {
+    fx.writeConfig();
+
+    const created = await fx.runCli(["migrate"]);
+    expect(created.code, created.stderr).toBe(0);
+    expect(created.stdout.trim()).toBe(`Created the planning database at schema version ${LATEST_SCHEMA_VERSION}.`);
+    expect(readPlanningSchemaVersion(planningDb())).toBe(LATEST_SCHEMA_VERSION);
+
+    const again = await fx.runCli(["migrate"]);
+    expect(again.code, again.stderr).toBe(0);
+    expect(again.stdout.trim()).toBe(`Databases are up to date (planning schema version ${LATEST_SCHEMA_VERSION}).`);
+  });
+
+  it("applies the migrations an older database is missing", async () => {
+    fx.writeConfig();
+    new PlanningStore(planningDb(), MIGRATIONS.slice(0, 2));
+
+    const result = await fx.runCli(["migrate"]);
+
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(`Upgraded the planning database from schema version 2 to ${LATEST_SCHEMA_VERSION}.`);
+    expect(readPlanningSchemaVersion(planningDb())).toBe(LATEST_SCHEMA_VERSION);
+  });
+
+  it("refuses a database written by a newer gitlib and leaves it alone", async () => {
+    fx.writeConfig();
+    new PlanningStore(planningDb());
+    const db = new DatabaseSync(planningDb());
+    db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`);
+    db.close();
+
+    const result = await fx.runCli(["migrate"]);
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("newer than this gitlib understands");
+    expect(readPlanningSchemaVersion(planningDb())).toBe(LATEST_SCHEMA_VERSION + 1);
   });
 });
 

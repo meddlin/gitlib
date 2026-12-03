@@ -31,6 +31,20 @@ type DatabaseSync = DatabaseSyncType;
 /** How long a connection waits on another process's write lock before giving up. */
 const BUSY_TIMEOUT_MS = 5_000;
 
+/**
+ * The schema version of the planning database at `dbPath`, read without migrating it, or null when there is no
+ * database there yet. `gitlib migrate` compares it before and after opening the store.
+ */
+export function readPlanningSchemaVersion(dbPath: string): number | null {
+  if (!fs.existsSync(dbPath)) return null;
+  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+  try {
+    return schemaVersion(db);
+  } finally {
+    db.close();
+  }
+}
+
 /** Off, on weekdays at 08:00, until the user chooses otherwise. */
 export const DEFAULT_DEPENDABOT_SCHEDULE: DependabotSchedule = { enabled: false, days: [1, 2, 3, 4, 5], time: "08:00" };
 

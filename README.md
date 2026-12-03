@@ -467,6 +467,19 @@ proxy. See [docs/runbook.md](docs/runbook.md#3-homelab-install) if the page stil
 - `docker compose down` keeps your data; `docker compose down -v` **deletes it**.
 - The `gitlib` CLI is in the image: `docker compose exec web gitlib scan`.
 
+### Updating a server
+
+On the server, after each `git pull`, run the deploy script. It checks git credentials, Docker and `.env`, backs up
+the data, builds the new version while the old one keeps serving, then stops the app, applies database migrations,
+starts it and waits until it is healthy. Problems come with the fix and the path of a full log in `logs/`.
+
+```bash
+git pull && scripts/deploy.sh
+scripts/deploy.sh --check                   # only the checks; changes nothing
+```
+
+Details, options and what happens when something fails: [docs/runbook.md](docs/runbook.md#6-upgrades-and-rollback).
+
 ### Backup and restore
 
 ```bash
@@ -498,6 +511,7 @@ gitlib dependabot show [--json]
 gitlib dependabot dismiss <owner/repo#number> [--until DATE]
 gitlib dependabot restore <owner/repo#number>
 gitlib planning backup [path]
+gitlib migrate
 gitlib backup create [dir] [--keep N]
 gitlib backup verify <archive>
 gitlib backup restore <archive> [--yes]
@@ -519,6 +533,8 @@ Command summary:
 - `gitlib dependabot check|show|dismiss|restore` reports which Dependabot PRs on starred repositories can be merged,
   shows the last saved report, and puts PRs aside (see [Dependabot watch](#dependabot-watch)).
 - `gitlib planning backup [path]` snapshots the planning database (see [Planning](#planning)).
+- `gitlib migrate` brings the databases up to this version's schema and says what changed. Opening gitlib does this
+  anyway; `scripts/deploy.sh` runs it on its own so a failing migration stops the deploy with a clear message.
 - `gitlib backup create [dir]` writes a verified archive of everything gitlib stores that cannot be rebuilt
   (config, notes, descriptions, favorites, planning) to `dir` (default `$GITLIB_BACKUP_DIR`, else
   `<gitlib home>/backups`); `--keep N` prunes older archives.

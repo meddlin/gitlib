@@ -7,7 +7,9 @@ import {
   createBackup,
   getAppHome,
   getBackupDir,
+  loadConfig,
   pruneBackups,
+  readPlanningSchemaVersion,
   restoreBackup,
   verifyBackup,
   type BackupManifest,
@@ -61,6 +63,7 @@ type Invocation =
     }
   | { name: "reindex" }
   | { name: "scan" }
+  | { name: "migrate" }
   | { name: "tui" }
   | { name: "open-code"; repo: string }
   | { name: "open-remote"; repo: string }
@@ -171,6 +174,11 @@ function buildProgram(
     .command("scan")
     .description("Refresh repository metadata")
     .action(() => onInvoke({ name: "scan" }));
+
+  program
+    .command("migrate")
+    .description("Bring the databases up to this version's schema (the web app also does this when it starts)")
+    .action(() => onInvoke({ name: "migrate" }));
 
   program
     .command("tui")
@@ -336,7 +344,7 @@ function runBackupCommand(
 }
 
 async function execute(
-  invocation: Exclude<Invocation, BackupInvocation>,
+  invocation: Exclude<Invocation, BackupInvocation | { name: "migrate" }>,
   app: GitLibApp,
   env: Env,
   print: (text: string) => void,
@@ -523,6 +531,22 @@ async function execute(
   }
 }
 
+/**
+ * Opening the stores applies any pending migrations, so this only opens them, with no search, chat or GitHub
+ * backend, and reports what changed. scripts/deploy.sh runs it with the web app stopped, so a migration that
+ * fails stops the deploy with its own message instead of surfacing as an unhealthy web container.
+ */
+function runMigrate(env: Env, io: CliIo, print: (text: string) => void): number {
+  const { planningDbPath } = loadConfig(env);
+  const before = readPlanningSchemaVersion(planningDbPath);
+  createApplication(env, io.system, null, null, null);
+  const after = readPlanningSchemaVersion(planningDbPath) ?? 0;
+  if (before === null) print(`Created the planning database at schema version ${after}.`);
+  else if (before === after) print(`Databases are up to date (planning schema version ${after}).`);
+  else print(`Upgraded the planning database from schema version ${before} to ${after}.`);
+  return 0;
+}
+
 /** Runs the CLI and resolves with the process exit code. */
 export async function main(argv: readonly string[], io: CliIo = {}): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
@@ -554,6 +578,7 @@ export async function main(argv: readonly string[], io: CliIo = {}): Promise<num
 
   try {
     if (isBackupInvocation(invocation)) return runBackupCommand(invocation, env, print);
+    if (invocation.name === "migrate") return runMigrate(env, io, print);
     const app = createApplication(env, io.system, io.searchBackend, undefined, io.dependabotBackend);
     const color = Boolean((stdout as { isTTY?: boolean }).isTTY) && !env["NO_COLOR"];
     return await execute(invocation, app, env, print, printError, color);
