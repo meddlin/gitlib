@@ -1,0 +1,228 @@
+# Appsec data: time model
+
+Status: **decided** (2026-12-07): the two-time model and the four decisions under "Decisions". Nothing is built. This
+note depends on the appsec decision in `docs/appsec-platform.md`, which is still proposed; if that changes, this
+model still applies to wherever appsec's data ends up.
+
+## Context
+
+The SDLC graph has to answer a fixed set of questions, and every fact gitlib records from v1.0 onward should exist
+because one of them needs it. The first three:
+
+1. Which of my repos, at which commits, include a package affected by CVE-X, and since when?
+2. Which findings on this repo are open, who suppressed which ones and why, and which are past their SLA?
+3. For this release or tag, show the commit, the scans run against it, its SBOM, and any finding that was open when
+   it shipped.
+
+Planned next: coverage (what has no recent results), which commit introduced and fixed a finding, changes between
+two releases, which scanner and database version produced a result, and time to fix.
+
+Question 3 is really two questions: **what did we know when we shipped**, and **what do we know now about what we
+shipped**. Answering both needs two separate times on every fact, kept for good. That has to be in place before any
+data is collected, because the time a past fact was learned cannot be recovered later.
+
+What gitlib does today:
+
+- Timestamps are ISO-8601 UTC text (`toISOString()`), for example `started_at`, `observed_at`, `created_at`.
+- Dependabot watch already keeps two times apart: `dependabot_findings.observed_at` is when GitHub was actually asked,
+  which is older than the run for a finding carried over from an earlier run (`packages/core/src/dependabot/store.ts`).
+- Existing tables are updated in place: planning rows have `updated_at`, and `dependabot_explanations` is upserted.
+  That stays as it is. **This model applies to appsec's fact tables only.**
+- Writers that can run at once (the CLI and the web server) take `BEGIN IMMEDIATE` transactions; Dependabot's lease
+  does this.
+
+## Terms
+
+- **Valid time:** when a fact was true in the world.
+- **Recorded time:** when gitlib learned it. Always gitlib's own clock, set when the row is written.
+- **Source time:** a time the source states, such as an advisory's `published` date, a tagger date or a forge's
+  release time. Stored as ordinary data; never used as recorded time.
+- **Recording:** one act of writing facts (a scan, an advisory sync, something you entered, a scheduled job). It holds
+  the recorded time and the source.
+- **As of T:** what gitlib believed at recorded time T.
+
+## Valid time for code is a commit
+
+Facts about code are true at a commit, not at a time. Commit timestamps are unreliable: author and committer dates
+differ, rebases rewrite them, and anyone can set them. So:
+
+- Facts derived from code (SBOM contents, scanner findings) are **valid at a commit SHA**.
+- Facts about the world and about your decisions (advisories, suppressions, SLA policies, refs, releases) are
+  **valid over a wall-clock interval**.
+- Recorded time is a wall-clock time for every fact.
+
+A commit's date is used only for display, for example to show "since when" as a date.
+
+## Fact types
+
+| Fact | Valid time | Recorded time | Notes |
+|---|---|---|---|
+| SBOM at a commit | the commit | the scan's recording | A rescan with a newer scanner is a new observation; both are kept |
+| Scanner finding at a commit | the commit | the scan's recording | Same |
+| Advisory version | its own `published` → `withdrawn`, as source times | each sync that saw a new `modified` | Every version gitlib fetched is kept |
+| Vulnerability match | derived | derived | Computed for an "as of" time; not a fact table (see "Derived data") |
+| Triage or suppression | `valid_from` → `valid_to` (expiry) | when entered | OpenVEX status and justification |
+| SLA policy | in force from → to | when entered | A finding is judged by the policy in force when it opened |
+| Ref (tag or branch) → commit | approximate: from first to last observation | each observation | A move is only known to fall between two observations |
+| Release | its ship time (see decision 2) | when gitlib saw it | |
+| Scan run, including failures and skips | none | itself | Coverage: "not scanned" must differ from "scanned, nothing found" |
+
+## Storage
+
+### Recordings
+
+Every write belongs to one recording, which holds who or what wrote it and when.
+
+```sql
+-- Sketch, not the final schema.
+CREATE TABLE recordings (
+  id          INTEGER PRIMARY KEY,
+  recorded_at TEXT NOT NULL,  -- gitlib's clock, ISO-8601 UTC, never decreasing
+  kind        TEXT NOT NULL,  -- scan | advisory_sync | user | job | purge
+  actor       TEXT NOT NULL,  -- the user, or the job's name
+  source      TEXT NOT NULL,  -- e.g. scanner name, scanner version and database version; the advisory feed
+  outcome     TEXT NOT NULL,  -- ok | partial | failed | skipped
+  detail      TEXT            -- JSON
+) STRICT;
+```
+
+`recorded_at` never goes backwards. Inside a `BEGIN IMMEDIATE` transaction, the writer takes the larger of the current
+time and the newest `recorded_at` plus 1 ms. This keeps order correct if the machine's clock steps back, and the
+transaction keeps the CLI and the web server from reading the same "newest" value.
+
+### Fact tables are append-only
+
+Fact rows are only inserted. A change of mind, a correction or a retraction is a new row. Triggers enforce this:
+
+```sql
+-- Sketch: one fact table.
+CREATE TABLE suppressions (
+  id            INTEGER PRIMARY KEY,
+  recording_id  INTEGER NOT NULL REFERENCES recordings(id),
+  finding_key   TEXT NOT NULL,
+  status        TEXT NOT NULL,  -- OpenVEX: not_affected | affected | fixed | under_investigation
+  justification TEXT,           -- an OpenVEX justification value, required for not_affected
+  reason        TEXT,           -- your own words
+  valid_from    TEXT NOT NULL,  -- defaults to the recording's recorded_at
+  valid_to      TEXT,           -- NULL: no expiry
+  retracted     INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TRIGGER suppressions_no_update BEFORE UPDATE ON suppressions
+BEGIN SELECT RAISE(ABORT, 'suppressions are append-only'); END;
+
+CREATE TRIGGER suppressions_no_delete BEFORE DELETE ON suppressions
+WHEN NOT EXISTS (SELECT 1 FROM purge_in_progress)
+BEGIN SELECT RAISE(ABORT, 'suppressions are append-only'); END;
+```
+
+### Reading "as of"
+
+What gitlib believed at T is the newest row per key whose recording is at or before T, unless that row is a
+retraction:
+
+```sql
+-- Suppressions as gitlib believed them at :as_of, then those in force at :valid_at.
+WITH known AS (
+  SELECT s.*, r.recorded_at,
+         ROW_NUMBER() OVER (PARTITION BY s.finding_key ORDER BY r.recorded_at DESC, s.id DESC) AS newest
+  FROM suppressions s JOIN recordings r ON r.id = s.recording_id
+  WHERE r.recorded_at <= :as_of
+)
+SELECT * FROM known
+WHERE newest = 1 AND retracted = 0
+  AND valid_from <= :valid_at AND (valid_to IS NULL OR valid_to > :valid_at);
+```
+
+SQLite views cannot take parameters, so each fact table gets a `*_current` view (as of now, in force now). Queries
+with other times are built in `@gitlib/appsec`. If these reads become slow, add precomputed "current" tables that are
+rebuilt from the facts. They count as derived data, not facts.
+
+### SBOMs are stored once per content
+
+Many commits have the same dependency set. The normalised component list (packages as purls) is stored once under
+its content hash, with the original document kept for export. Each scan adds a small observation row: commit,
+SBOM hash, generator and recording.
+
+### Derived data
+
+Vulnerability matches, precomputed "current" tables and other caches are not facts. They can be deleted and rebuilt
+at any time, so they are not append-only. Matching runs in TypeScript, not SQL, because OSV version ranges differ by
+ecosystem (semver, PEP 440, Maven, git commits). A cached match is keyed by the SBOM hash and the "as of" time it
+was computed for.
+
+### Purge
+
+There is exactly one way to delete facts, for cases such as a secret value stored by mistake or a repository you want
+forgotten. In one transaction, the purge inserts a row into `purge_in_progress` (which lets the delete triggers
+through), deletes the rows, writes a `purge` recording that says what was removed and why (not the content), and
+removes the `purge_in_progress` row.
+
+## Decisions
+
+Made by the owner on 2026-12-07.
+
+### 1. "What we knew" shows two views, labelled
+
+- **gitlib knew** (the default): advisory versions whose recording is at or before the time asked about.
+- **Publicly known**: advisories whose own `published` date is at or before that time. This view is
+  **reconstructed** from the newest version of each advisory that gitlib holds. If an advisory's affected versions
+  were changed after that time, the public view can differ from what was really public then, so it is labelled as
+  reconstructed.
+
+Reports on a release show both, and what gitlib knows now.
+
+### 2. Ship time: the forge's release time, otherwise when gitlib first saw the tag
+
+Until gitlib records deployments, a release is shipped at:
+
+1. a time you set by hand, if there is one;
+2. otherwise the GitHub or GitLab release's own time;
+3. otherwise the first time gitlib saw the tag, marked **approximate**. Local-only repositories always use this.
+
+Each release row stores the ship time, where it came from (`manual`, `forge`, `tag_seen`) and whether it is
+approximate. Precedence is by source in that order, not by which row is newest: forge data that arrives after a
+`tag_seen` row still wins. A hand-set time is a new row like any other change.
+
+### 3. Append-only fact tables with "as of" views
+
+As described under "Storage". Rejected: keeping a recorded-from/recorded-to range on each row. Reads would be faster,
+but every new row would have to edit an older one, so a bug could change history.
+
+### 4. Your decisions can be backdated, and backdating is flagged
+
+`valid_from` defaults to the recording's `recorded_at`, and you can set it earlier. Nothing is stored to mark a
+backdated row. Reports work it out by comparing `valid_from` with `recorded_at` and label the row. Backdating never
+changes what gitlib knew before you entered it: a suppression entered on Dec 5 and valid from Dec 1 is absent from
+"what we knew" as of Dec 3.
+
+## How questions 1–3 read the model
+
+**Question 3**, for release R at commit C, shipped at S:
+
+- *gitlib knew at S*: scans and SBOMs of C, advisory versions, suppressions and SLA policies, all as of S, with
+  suppressions and policies in force at S.
+- *publicly known at S*: the same, with advisories chosen by their `published` date (decision 1).
+- *known now*: the same, as of now.
+- *learned since shipping*: the difference between "known now" and "gitlib knew at S".
+- If no scan of C was recorded by S, the "gitlib knew" view says **not scanned by ship time** rather than showing no
+  findings.
+
+**Question 1**: SBOM observations matched against advisories as of now. "Since when" is the earliest commit on the
+branch's history whose lockfile has the affected version. It is defined by that commit and displayed with its date.
+
+**Question 2**: findings at the newest scanned commit on the default branch, minus suppressions in force now. Who
+suppressed a finding and why come from the suppression rows and their recordings. A finding is past its SLA if it has
+been open longer than the policy in force when it opened allows.
+
+## Open questions
+
+1. **Identities** (the next decision): the repository key (first commit, and how forks and second clones that share
+   it are told apart), packages (purl), vulnerabilities (OSV ID and aliases), findings (fingerprints that survive line
+   moves, renames and scanner upgrades), and later build outputs (digests). `finding_key` above depends on this.
+2. **Advisory history.** Check whether OSV exposes earlier versions of a record. Until shown otherwise, assume only
+   the current version is available, so gitlib's history of an advisory starts at its first sync.
+3. **Retention.** Fact tables grow for good. Decide later whether old scan observations are summarised, and how that
+   is recorded.
+4. **Scans in progress.** Whether a scan's recording is written when it starts (and its outcome added as a second
+   row) or only when it finishes.

@@ -120,6 +120,8 @@ both apps import them from there.
   layer**: SQLite `ATTACH` of `gitlib.db`, `planning.db` and `appsec.db` on a read-only connection, with documented
   views over them. The CLI, the chat panel and any later integration use the views, not the tables, so tables can
   change without breaking queries. Designing that layer is its own decision (see "Open questions").
+- **Time:** every appsec fact records when it was true and when gitlib learned it, in append-only tables. Decided
+  in `docs/appsec-time-model.md`.
 
 ### 5. Scanners as separate containers
 
