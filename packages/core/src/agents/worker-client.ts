@@ -130,9 +130,16 @@ export function parseWorkerHealth(value: unknown): WorkerHealth {
   };
 }
 
-/** The body of `POST /probe`: a usage event, or `{ usage: null }`. Throws AgentWorkerError for anything else. */
+/**
+ * The body of `POST /probe`: `{ usage: <usage event> | null }`, as the worker sends it. A bare usage event is accepted
+ * too. Throws AgentWorkerError for anything else.
+ */
 export function parseProbeResponse(value: unknown): UsageReading | null {
-  if (isRecord(value) && "usage" in value && value["usage"] === null) return null;
+  if (isRecord(value) && "usage" in value) {
+    const usage = value["usage"];
+    if (usage === null) return null;
+    if (isRecord(usage) && usage["type"] === "usage") return parseWorkerUsage(usage, "probe");
+  }
   if (isRecord(value) && value["type"] === "usage") return parseWorkerUsage(value, "probe");
   throw new AgentWorkerError("The agent worker sent a probe answer gitlib cannot read.");
 }

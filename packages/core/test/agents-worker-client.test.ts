@@ -125,19 +125,24 @@ describe("WorkerClient", () => {
     expect(seen.map((item) => item.method)).toEqual(["POST", "POST"]);
   });
 
-  it("POST /probe sends { agent } and reads a usage event or { usage: null }", async () => {
+  it("POST /probe sends { agent } and reads { usage: <event> } or { usage: null }", async () => {
     const usage = { type: "usage", provider: "codex", fiveHour: { usedPercent: 12, resetsAt: 1_765_382_400 }, weekly: { usedPercent: 50, resetsAt: null }, at: "2026-12-10T12:00:00Z" };
-    const { fetch, seen } = fakeFetch({ "POST /probe": () => json(usage) });
-    expect(await new WorkerClient("http://w", { fetch }).probe("codex")).toEqual({
+    const expected = {
       provider: "codex",
       fiveHour: { usedPercent: 12, resetsAt: new Date(1_765_382_400_000).toISOString() },
       weekly: { usedPercent: 50, resetsAt: null },
       at: "2026-12-10T12:00:00.000Z",
       source: "probe",
-    });
+    };
+    // The worker's shape (apps/agent-worker contract.ts `ProbeResponse`).
+    const { fetch, seen } = fakeFetch({ "POST /probe": () => json({ usage }) });
+    expect(await new WorkerClient("http://w", { fetch }).probe("codex")).toEqual(expected);
     expect(seen[0]?.body).toEqual({ agent: "codex" });
     const none = new WorkerClient("http://w", { fetch: fakeFetch({ "POST /probe": () => json({ usage: null }) }).fetch });
     expect(await none.probe("claude")).toBeNull();
+    // A bare usage event is accepted too.
+    const bare = new WorkerClient("http://w", { fetch: fakeFetch({ "POST /probe": () => json(usage) }).fetch });
+    expect(await bare.probe("codex")).toEqual(expected);
   });
 
   it("GET /health reads logins and busy agents", async () => {
@@ -173,6 +178,8 @@ describe("contract parsers", () => {
     expect(() => parseWorkerHealth({ claude: { loggedIn: true }, codex: { loggedIn: true }, busy: { claude: false } })).toThrow(AgentWorkerError);
     expect(() => parseWorkerHealth({ claude: {}, codex: { loggedIn: true }, busy: { claude: false, codex: false, local: false } })).toThrow(AgentWorkerError);
     expect(() => parseProbeResponse({ hello: 1 })).toThrow(AgentWorkerError);
+    expect(() => parseProbeResponse({ usage: { type: "log", text: "x" } })).toThrow(AgentWorkerError);
+    expect(() => parseProbeResponse({ usage: "70%" })).toThrow(AgentWorkerError);
   });
 
   it("readNdjson handles a final line without a newline and multibyte text split across chunks", async () => {
