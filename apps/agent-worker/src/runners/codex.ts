@@ -1,12 +1,14 @@
 // The `codex` agent: `codex exec --json`, logged in through ~/.codex in the worker.
 
-import { spawn } from "node:child_process";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { spawn as nodeSpawn } from "node:child_process";
+import { lstat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { UsageEvent } from "../contract.js";
 import type { Env } from "../env.js";
+import { readAgentFile } from "../files.js";
+import type { AgentUser } from "../sandbox.js";
 import { buildFullPrompt } from "../playbook.js";
 import { codexUsageFromJson, lastCodexUsageInLines } from "../usage.js";
 import type { ProbeInput, RunInput, RunOutcome, Runner } from "./types.js";
@@ -17,6 +19,8 @@ export interface CodexRunnerOptions {
   /** How long a stopped Codex gets after SIGTERM before SIGKILL. */
   killGraceMs?: number;
   now?: () => Date;
+  /** Replaceable in tests, to see the options Codex is started with. */
+  spawn?: typeof nodeSpawn;
 }
 
 /** Items that are the agent acting (as opposed to talking or thinking); each counts as one turn against maxTurns. */
@@ -33,11 +37,13 @@ export class CodexRunner implements Runner {
   private readonly command: string[];
   private readonly killGraceMs: number;
   private readonly now: () => Date;
+  private readonly spawn: typeof nodeSpawn;
 
   constructor(options: CodexRunnerOptions = {}) {
     this.command = options.command ?? ["codex"];
     this.killGraceMs = options.killGraceMs ?? 5_000;
     this.now = options.now ?? (() => new Date());
+    this.spawn = options.spawn ?? nodeSpawn;
   }
 
   async run(input: RunInput): Promise<RunOutcome> {
@@ -67,6 +73,7 @@ export class CodexRunner implements Runner {
       cwd: input.cwd,
       stdin: buildFullPrompt(input.playbook, input.task),
       signal: local.signal,
+      user: input.user,
       onLine: (line) => {
         const event = parseLine(line);
         if (!event) return;
@@ -116,16 +123,22 @@ export class CodexRunner implements Runner {
     const startedAt = this.now();
     const result = await this.exec(
       ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--cd", tmpdir(), "-"],
-      { env: input.env, cwd: tmpdir(), stdin: "Reply with the single word OK.", signal: input.signal },
+      { env: input.env, cwd: tmpdir(), stdin: "Reply with the single word OK.", signal: input.signal, user: input.user },
     );
     return lastCodexUsageInLines(result.stdout, this.now()) ?? (await this.usageFromSessions(input.env, startedAt));
   }
 
-  async loggedIn(env: Env): Promise<boolean> {
+  async loggedIn(env: Env, user?: AgentUser): Promise<boolean> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     try {
-      const result = await this.exec(["login", "status"], { env, cwd: tmpdir(), stdin: "", signal: controller.signal });
+      const result = await this.exec(["login", "status"], {
+        env,
+        cwd: tmpdir(),
+        stdin: "",
+        signal: controller.signal,
+        user,
+      });
       return result.code === 0;
     } catch {
       return false;
@@ -146,7 +159,8 @@ export class CodexRunner implements Runner {
     let latest: UsageEvent | null = null;
     for (const file of files) {
       try {
-        latest = lastCodexUsageInLines(await readFile(file.path, "utf8"), this.now()) ?? latest;
+        const text = await readAgentFile(file.path, 64 * 1024 * 1024);
+        if (text !== undefined) latest = lastCodexUsageInLines(text, this.now()) ?? latest;
       } catch {
         // Unreadable; skip.
       }
@@ -156,17 +170,26 @@ export class CodexRunner implements Runner {
 
   private exec(
     args: string[],
-    opts: { env: Env; cwd: string; stdin: string; signal: AbortSignal; onLine?: (line: string) => void },
+    opts: {
+      env: Env;
+      cwd: string;
+      stdin: string;
+      signal: AbortSignal;
+      user?: AgentUser | undefined;
+      onLine?: (line: string) => void;
+    },
   ): Promise<Exec> {
     const [bin, ...prefix] = this.command;
     if (!bin) throw new Error("No Codex command configured");
     return new Promise((resolve, reject) => {
-      const child = spawn(bin, [...prefix, ...args], {
+      const child = this.spawn(bin, [...prefix, ...args], {
         cwd: opts.cwd,
         env: opts.env,
         stdio: ["pipe", "pipe", "pipe"],
         // Its own process group, so stopping it also stops the commands it started.
         detached: true,
+        // The agent's user, never the worker's (see sandbox.ts).
+        ...(opts.user ? { uid: opts.user.uid, gid: opts.user.gid } : {}),
       });
       let stdout = "";
       let stderr = "";
@@ -226,7 +249,7 @@ async function recentFiles(dir: string, sinceMs: number, depth: number): Promise
     const path = join(dir, entry.name);
     if (entry.isDirectory() && depth > 0) out.push(...(await recentFiles(path, sinceMs, depth - 1)));
     else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-      const info = await stat(path).catch(() => undefined);
+      const info = await lstat(path).catch(() => undefined);
       if (info && info.mtimeMs >= sinceMs) out.push({ path, mtimeMs: info.mtimeMs });
     }
   }

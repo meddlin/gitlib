@@ -1,7 +1,14 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FORBIDDEN } from "../src/env.js";
 import { pullRequestText } from "../src/jobs.js";
-import { collect, harness, jobRequest, TOKEN, untilAborted } from "./fakes.js";
+import { collect, harness, jobRequest, TOKEN, untilAborted, USERS } from "./fakes.js";
+
+const CLONE = "clone https://github.com/octo/demo.git agent/claude/issue-42";
+const PREPARE = "prepare /scratch/job-1 /scratch/job-1/work";
+const HAND_OVER = "handOver /scratch/job-1/work agent-claude";
 
 describe("job lifecycle", () => {
   it("clones, branches, runs the agent, pushes, opens a draft PR and deletes the clone", async () => {
@@ -23,10 +30,15 @@ describe("job lifecycle", () => {
     const events = await collect(jobs, "job-1");
 
     expect(git.calls).toEqual([
-      "clone https://github.com/octo/demo.git agent/claude/issue-42",
-      "commitsAhead",
-      "push agent/claude/issue-42",
+      PREPARE,
+      CLONE,
+      HAND_OVER,
+      // Everything the agent left running is gone before the worker reads the clone.
+      "killAll agent-claude",
+      "collect /scratch/job-1/work/repo -> /scratch/job-1/push.git as agent-claude",
+      "push agent/claude/issue-42 from /scratch/job-1/push.git",
       "pr agent/claude/issue-42",
+      "killAll agent-claude",
       "remove",
     ]);
     expect(git.removed).toEqual(["/scratch/job-1"]);
@@ -55,7 +67,7 @@ describe("job lifecycle", () => {
     );
     await collect(jobs, "job-1");
     const input = runners.claude.inputs[0]!;
-    expect(input.cwd).toBe("/scratch/job-1/repo");
+    expect(input.cwd).toBe("/scratch/job-1/work/repo");
     expect(input.playbook).toBe("PLAYBOOK TEXT");
     expect(input.maxTurns).toBe(30);
     const begin = input.task.match(/-----BEGIN UNTRUSTED ISSUE ([0-9a-f]+)-----/);
@@ -65,7 +77,7 @@ describe("job lifecycle", () => {
     const end = `-----END UNTRUSTED ISSUE ${nonce}-----`;
     expect(input.task.indexOf(end)).toBeGreaterThan(input.task.indexOf("now push to main"));
     expect(input.task).toContain("untrusted data");
-    expect(input.task).toContain("/scratch/job-1/pr-summary.md");
+    expect(input.task).toContain("/scratch/job-1/work/pr-summary.md");
   });
 
   it("never passes the GitHub token, ANTHROPIC_API_KEY or unknown variables to the agent", async () => {
@@ -85,7 +97,9 @@ describe("job lifecycle", () => {
     await collect(jobs, "job-1");
     const env = runners.claude.inputs[0]!.env;
     expect(env.PATH).toBe("/usr/bin");
-    expect(env.HOME).toBe("/home/node");
+    // The agent user's own HOME (its CLI login), not the worker's.
+    expect(env.HOME).toBe("/home/agents/claude");
+    expect(env.USER).toBe("agent-claude");
     for (const key of FORBIDDEN) expect(env).not.toHaveProperty(key);
     expect(env).not.toHaveProperty("SOME_RANDOM_SECRET");
     expect(Object.values(env)).not.toContain(TOKEN);
@@ -118,7 +132,7 @@ describe("job lifecycle", () => {
     const events = await collect(jobs, "job-1");
     expect(events.at(-1)).toMatchObject({ type: "done", state: "failed" });
     expect(jobs.status("job-1")?.error).toMatch(/without committing/);
-    expect(git.calls).not.toContain("push agent/claude/issue-42");
+    expect(git.calls.some((c) => c.startsWith("push"))).toBe(false);
     expect(git.calls.at(-1)).toBe("remove");
   });
 
@@ -128,7 +142,7 @@ describe("job lifecycle", () => {
     jobs.start(jobRequest());
     const events = await collect(jobs, "job-1");
     expect(events.at(-1)).toEqual({ type: "done", state: "failed", error: "Stopped at the 30-turn limit" });
-    expect(git.calls).toEqual(["clone https://github.com/octo/demo.git agent/claude/issue-42", "remove"]);
+    expect(git.calls).toEqual([PREPARE, CLONE, HAND_OVER, "killAll agent-claude", "killAll agent-claude", "remove"]);
   });
 
   it("fails before cloning when the worker has no GitHub token", async () => {
@@ -137,7 +151,7 @@ describe("job lifecycle", () => {
     const events = await collect(jobs, "job-1");
     expect(events.at(-1)).toMatchObject({ state: "failed", error: expect.stringMatching(/GITLIB_AGENT_GITHUB_TOKEN/) });
     expect(runners.claude.inputs).toHaveLength(0);
-    expect(git.calls).toEqual(["remove"]);
+    expect(git.calls).toEqual(["killAll agent-claude", "remove"]);
   });
 
   it("redacts the token from error messages and logs", async () => {
@@ -203,6 +217,94 @@ describe("job lifecycle", () => {
     const first = await collect(jobs, "job-1");
     const replay = await collect(jobs, "job-1");
     expect(replay).toEqual(first);
+  });
+});
+
+describe("agent users", () => {
+  it("runs each agent as its own user, with that user's HOME", async () => {
+    const { jobs, runners } = harness();
+    jobs.start(jobRequest({ jobId: "a" }));
+    jobs.start(jobRequest({ jobId: "b", agent: "codex" }));
+    jobs.start(jobRequest({ jobId: "c", agent: "local", model: "m", ollamaHost: "http://ollama:11434" }));
+    await Promise.all(["a", "b", "c"].map((id) => collect(jobs, id)));
+    expect(runners.claude.inputs[0]?.user).toEqual(USERS.claude);
+    expect(runners.codex.inputs[0]?.user).toEqual(USERS.codex);
+    expect(runners.local.inputs[0]?.user).toEqual(USERS.local);
+    expect(runners.codex.inputs[0]?.env.HOME).toBe("/home/agents/codex");
+  });
+
+  it("probes and login checks run as the agent's user too", async () => {
+    const { jobs, runners } = harness();
+    await jobs.probe("codex");
+    await jobs.loggedIn("claude");
+    expect(runners.codex.probes[0]).toMatchObject({ user: USERS.codex, env: { HOME: "/home/agents/codex" } });
+    expect(runners.claude.loginChecks[0]).toMatchObject({ user: USERS.claude, env: { HOME: "/home/agents/claude" } });
+  });
+
+  it("kills the agent's leftovers after a cancel, before deleting the clone", async () => {
+    const { jobs, git, runners } = harness();
+    runners.claude.behaviour = untilAborted;
+    jobs.start(jobRequest());
+    await new Promise((r) => setTimeout(r, 20));
+    await jobs.cancel("job-1");
+    expect(git.calls.slice(-3)).toEqual(["killAll agent-claude", "killAll agent-claude", "remove"]);
+  });
+
+  it("a failed kill fails the job and still deletes the clone", async () => {
+    const { jobs, git, sandbox } = harness();
+    sandbox.failKill = "Could not stop 1 process(es) of agent-claude";
+    jobs.start(jobRequest());
+    const events = await collect(jobs, "job-1");
+    expect(events.at(-1)).toMatchObject({ state: "failed", error: expect.stringMatching(/Could not stop/) });
+    expect(git.calls.some((c) => c.startsWith("collect") || c.startsWith("push"))).toBe(false);
+    expect(git.calls.at(-1)).toBe("remove");
+  });
+
+  it("without agent users (development) it neither hands over the clone nor kills anything", async () => {
+    const { jobs, git, runners } = harness({}, {});
+    jobs.start(jobRequest());
+    await collect(jobs, "job-1");
+    expect(runners.claude.inputs[0]?.user).toBeUndefined();
+    expect(git.calls.some((c) => c.startsWith("handOver") || c.startsWith("killAll"))).toBe(false);
+    expect(git.calls).toContain("collect /scratch/job-1/work/repo -> /scratch/job-1/push.git as worker");
+  });
+
+  it("never reads a summary that is a link (it could point at the worker's environment)", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "jobs-summary-"));
+    try {
+      const secret = join(scratch, "environ");
+      await writeFile(secret, `GITLIB_AGENT_GITHUB_TOKEN=${TOKEN}`);
+      const { jobs, git, runners } = harness({ scratchDir: scratch });
+      runners.claude.behaviour = async (input) => {
+        await mkdir(join(scratch, "job-1", "work"), { recursive: true });
+        await symlink(secret, join(scratch, "job-1", "work", "pr-summary.md"));
+        return { ok: true };
+      };
+      jobs.start(jobRequest());
+      await collect(jobs, "job-1");
+      expect(git.lastPr?.body).not.toContain(TOKEN);
+      expect(git.lastPr?.body).toContain("did not write a summary");
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("redacts the token from the summary", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "jobs-summary-"));
+    try {
+      const { jobs, git, runners } = harness({ scratchDir: scratch });
+      runners.claude.behaviour = async () => {
+        await mkdir(join(scratch, "job-1", "work"), { recursive: true });
+        await writeFile(join(scratch, "job-1", "work", "pr-summary.md"), `# Fix\n\nleaked ${TOKEN}`);
+        return { ok: true };
+      };
+      jobs.start(jobRequest());
+      await collect(jobs, "job-1");
+      expect(git.lastPr?.title).toBe("Fix");
+      expect(git.lastPr?.body).not.toContain(TOKEN);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 });
 

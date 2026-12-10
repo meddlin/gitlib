@@ -1,31 +1,43 @@
 // Everything the worker does with git and gh. The agent never runs any of this: it has no token, and the worker
 // pushes and opens the PR after the agent has stopped.
 //
-// The agent can write anywhere its user can, including the clone's .git directory and ~/.gitconfig. So every git
-// and gh command here ignores global and system config, runs with hooks disabled, and the clone's .git/config is
-// put back to the copy taken right after cloning before anything is pushed.
+// The agent runs as another user and owns its clone, so the worker treats the clone as untrusted: it never pushes
+// from it. It fetches the agent's branch into a bare repository of its own through git-upload-pack, which is made to
+// serve untrusted repositories (it runs no hooks and ignores the dangerous parts of their config), started as the
+// agent's user so it can read only what the agent could. The push then runs from that bare repository. Every git
+// and gh command here also ignores global and system config and runs with hooks disabled.
 
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JobRequest } from "./contract.js";
 import { redact } from "./env.js";
+import type { AgentUser } from "./sandbox.js";
 
 export type RepoRef = JobRequest["repo"];
 
 export interface CloneResult {
   /** The commit the agent's branch starts from. */
   baseSha: string;
-  /** `.git/config` as git wrote it, restored before pushing. */
-  trustedConfig: string;
 }
 
 export interface GitOps {
   clone(input: { repo: RepoRef; dir: string; branch: string; agent: string; signal: AbortSignal }): Promise<CloneResult>;
-  /** Commits on `branch` that are not in `baseSha`. Restores the trusted config first. */
-  commitsAhead(input: { dir: string; branch: string; clone: CloneResult; signal: AbortSignal }): Promise<number>;
-  push(input: { repo: RepoRef; dir: string; branch: string; clone: CloneResult; signal: AbortSignal }): Promise<void>;
+  /**
+   * Copies `branch` from the agent's clone `from` into a new bare repository `bare` owned by the worker, and returns
+   * how many of its commits are not in the clone's base. `user` is the agent's user, which owns `from`.
+   */
+  collect(input: {
+    from: string;
+    bare: string;
+    branch: string;
+    clone: CloneResult;
+    user: AgentUser | undefined;
+    signal: AbortSignal;
+  }): Promise<number>;
+  /** Pushes `branch` from the worker's bare repository. */
+  push(input: { repo: RepoRef; bare: string; branch: string; signal: AbortSignal }): Promise<void>;
   /** Opens a draft PR and returns its URL. */
   openDraftPr(input: {
     repo: RepoRef;
@@ -53,6 +65,7 @@ export class CliGitOps implements GitOps {
   private readonly authorName: string;
   private readonly authorEmail: string;
   private readonly baseEnv: NodeJS.ProcessEnv;
+  private homeDir: Promise<string> | undefined;
 
   constructor(options: CliGitOpsOptions) {
     this.token = options.token || undefined;
@@ -70,23 +83,28 @@ export class CliGitOps implements GitOps {
     await this.git(["-C", dir, "config", "user.name", `${this.authorName} (${agent})`], { signal });
     await this.git(["-C", dir, "config", "user.email", this.authorEmail], { signal });
     const baseSha = (await this.git(["-C", dir, "rev-parse", "HEAD"], { signal })).trim();
-    const trustedConfig = await readFile(join(dir, ".git", "config"), "utf8");
-    return { baseSha, trustedConfig };
+    return { baseSha };
   }
 
-  async commitsAhead({ dir, branch, clone, signal }: Parameters<GitOps["commitsAhead"]>[0]): Promise<number> {
-    await this.restore(dir, clone);
-    const out = await this.git(["-C", dir, "rev-list", "--count", `refs/heads/${branch}`, "--not", clone.baseSha], {
+  async collect({ from, bare, branch, clone, user, signal }: Parameters<GitOps["collect"]>[0]): Promise<number> {
+    await mkdir(bare, { recursive: true, mode: 0o700 });
+    await this.git(["init", "--quiet", "--bare", bare], { signal });
+    const ref = `refs/heads/${branch}`;
+    await this.git(
+      ["-C", bare, "fetch", "--no-tags", "--no-write-fetch-head", `--upload-pack=${uploadPackCommand(user)}`, "--", from, `+${ref}:${ref}`],
+      { signal, extraConfig: [["protocol.file.allow", "always"], ["transfer.fsckObjects", "true"]] },
+    );
+    // --ignore-missing: if the agent rewrote history so the base is not in its branch, every commit counts.
+    const out = await this.git(["-C", bare, "rev-list", "--count", "--ignore-missing", ref, "--not", clone.baseSha], {
       signal,
     });
     return Number.parseInt(out.trim(), 10) || 0;
   }
 
-  async push({ repo, dir, branch, clone, signal }: Parameters<GitOps["push"]>[0]): Promise<void> {
-    await this.restore(dir, clone);
+  async push({ repo, bare, branch, signal }: Parameters<GitOps["push"]>[0]): Promise<void> {
     // --force: the branch is the worker's own (agent/<agent>/issue-<n>), and a retry after a failed run replaces it.
     await this.git(
-      ["-C", dir, "push", "--force", "--no-verify", "--", repo.cloneUrl, `refs/heads/${branch}:refs/heads/${branch}`],
+      ["-C", bare, "push", "--force", "--no-verify", "--", repo.cloneUrl, `refs/heads/${branch}:refs/heads/${branch}`],
       { signal, authFor: repo.cloneUrl },
     );
   }
@@ -145,19 +163,22 @@ export class CliGitOps implements GitOps {
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 
-  /** Put back the config git wrote at clone time and remove any hooks, before git reads the repository again. */
-  private async restore(dir: string, clone: CloneResult): Promise<void> {
-    await writeFile(join(dir, ".git", "config"), clone.trustedConfig, "utf8");
-    await rm(join(dir, ".git", "config.worktree"), { force: true });
-    await rm(join(dir, ".git", "hooks"), { recursive: true, force: true });
+  /** An empty directory only the worker can write, used as HOME for git (git reads ~/.netrc, for one). */
+  private home(): Promise<string> {
+    this.homeDir ??= mkdtemp(join(tmpdir(), "gitlib-git-home-"));
+    return this.homeDir;
   }
 
-  private async git(args: string[], opts: { signal: AbortSignal; authFor?: string }): Promise<string> {
-    const env = this.isolatedEnv(tmpdir());
+  private async git(
+    args: string[],
+    opts: { signal: AbortSignal; authFor?: string; extraConfig?: [string, string][] },
+  ): Promise<string> {
+    const env = this.isolatedEnv(await this.home());
     const config: [string, string][] = [
       ["core.hooksPath", "/dev/null"],
       ["core.fsmonitor", "false"],
       ["protocol.file.allow", "never"],
+      ...(opts.extraConfig ?? []),
     ];
     if (opts.authFor) {
       if (!this.token) throw new Error("GITLIB_AGENT_GITHUB_TOKEN is not set");
@@ -189,6 +210,16 @@ export class CliGitOps implements GitOps {
     env.GIT_ASKPASS = "/bin/false";
     return env;
   }
+}
+
+/**
+ * The upload-pack command git fetch starts to read the agent's clone: as the agent's user, so it reads nothing the
+ * agent could not, and so git's check that a repository belongs to the user reading it passes. git runs this through
+ * `sh -c`; the parts are numbers and fixed words.
+ */
+export function uploadPackCommand(user: AgentUser | undefined): string {
+  if (!user) return "git-upload-pack";
+  return `setpriv --reuid=${user.uid} --regid=${user.gid} --clear-groups git-upload-pack`;
 }
 
 function run(
