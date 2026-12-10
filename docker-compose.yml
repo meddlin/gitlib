@@ -98,6 +98,28 @@ services:
       # Where backup archives are written. A bind mount, so they land on the host (or an NFS share) in plain sight.
       - ${GITLIB_BACKUPS:-./backups}:/backups
 
+  # Runs coding agents on GitHub issues and opens draft PRs (docs/ai-agent-handoff.md). Only `web` talks to it, over
+  # the Compose network, so it publishes no port. It has no ~/git mount and none of gitlib's tokens: only
+  # GITLIB_AGENT_GITHUB_TOKEN, which the worker uses to push and open the PR and never hands to an agent. Never add
+  # ANTHROPIC_API_KEY here; the worker refuses to start with it. Log in once: see docs/runbook.md, "AI agents".
+  agent-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent-worker
+    image: gitlib-agent-worker:latest
+    container_name: gitlib-agent-worker
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      GITLIB_AGENT_GITHUB_TOKEN: ${GITLIB_AGENT_GITHUB_TOKEN:-}
+    volumes:
+      # The CLI logins (~/.claude, ~/.claude.json, ~/.codex). Survives rebuilds; not part of gitlib backups.
+      - agent-home:/home/node
+      # One clone per job, deleted when the job ends.
+      - agent-scratch:/scratch
+
 volumes:
   gitlib-data:
   meili-data:
+  agent-home:
+  agent-scratch:
