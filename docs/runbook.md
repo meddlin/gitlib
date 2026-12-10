@@ -31,6 +31,7 @@ A third service, `gitlib`, is the CLI in the same image. It is only run on deman
 | Notes, descriptions, favorites (`gitlib.db`)                         | volume `gitlib-data` (`/data`)    | **Yes**              | Gone for good                              |
 | Planning issues and projects (`planning.db`)                         | volume `gitlib-data`              | **Yes**              | Gone for good                              |
 | `config.toml` (scan roots, search settings)                          | volume `gitlib-data`              | **Yes**              | Regenerated with defaults                  |
+| Settings-page choices: AI switch, Ollama server, clone folder (`ai-settings.json`, `ollama-connection.json`, `clone-directory.json`) | volume `gitlib-data` | No | Choose them again on the Settings page (AI falls back to `config.toml`, then off) |
 | Repo list and detected technologies (also in `gitlib.db`)            | volume `gitlib-data`              | Yes (comes along)    | Rebuilt by **Rescan**                      |
 | Search index                                                         | volume `meili-data`               | No (derived)         | Rebuilt automatically / `gitlib reindex`   |
 | Your git repositories                                                | `GITLIB_REPOS` on the host        | **No**               | Re-clone from their remotes                |
@@ -401,7 +402,9 @@ git pull && scripts/deploy.sh
 4. **Stops the web app.**
 5. **Applies database migrations** (`gitlib migrate`) and reports the planning schema version.
 6. **Starts everything** with `docker compose up -d`, which also applies changes to `docker-compose.yml` and `.env`.
-7. **Waits until the app reports healthy** (up to 180 s) and checks that the port answers.
+7. **Waits until the app reports healthy** (up to 180 s), checks that the port answers, and says whether the AI
+   features are on (`gitlib ai status`). When no AI setting exists anywhere it warns; see
+   [AI is off after an upgrade](#ai-is-off-after-an-upgrade).
 8. **Tidies up**: keeps the image that was running before as `gitlib-web:previous`, removes the one before that,
    and records the deployed commit in `logs/.last-deploy`, so the next run can list what's new.
 
@@ -417,6 +420,27 @@ git pull && scripts/deploy.sh
 **Logs.** Every run writes `logs/deploy-<UTC time>.log` with each command and its full output, and
 `logs/deploy-latest.log` points at the newest. Every error message ends with the log's path. To watch a long build:
 `tail -f logs/deploy-latest.log`. The newest 20 logs are kept.
+
+### AI is off after an upgrade
+
+The AI features (the **Ask** panel, the Ollama section of Settings, the Dependabot notes) have one main switch, and it
+is **off unless something turns it on**. An install from before the switch existed therefore loses them, and
+`scripts/deploy.sh` ends with a warning like:
+
+```text
+! AI features are off: there is no AI setting yet, and it now defaults to off.
+```
+
+It is only a warning; the deploy has succeeded. Turn AI on in one of these, the first one set wins:
+
+1. `GITLIB_AI_ENABLED=true` in `.env`, then `docker compose up -d` (or the next deploy). Settings then shows the
+   switch locked.
+2. **Settings > AI** in the web app. Applies at once, no restart.
+3. `[ai]` / `enabled = true` in `config.toml` (in the `gitlib-data` volume), then `docker compose restart web`.
+
+To keep AI off and stop the warning, set `[ai] enabled = false` in `config.toml`. Check what is in effect with
+`docker compose run --rm gitlib ai status`. With AI on, `[ollama] enabled = false` still turns off just the model
+server. See the README's "AI features".
 
 ### Git credentials on the server
 
@@ -506,6 +530,7 @@ docker compose run --rm gitlib list       # one-off CLI command
 | "Search falls back to substring matching"                       | Meilisearch is down or unreachable. `docker compose ps`, `docker compose logs meilisearch`. After changing `GITLIB_MEILI_API_KEY` run `docker compose up -d` so both containers get the new value. |
 | `meilisearch` unhealthy, logs say "database version (X) is incompatible with your current engine version (Y)" | The data volume was written by another Meilisearch version. Compose sets `MEILI_UPGRADE_DB` so this normally migrates itself; if the upgrade fails or you rolled the image back (downgrades are not supported), the index is derived, so reset it: `docker compose down && docker volume rm gitlib_meili-data && docker compose up -d`. Notes and settings in `gitlib-data` are not affected. |
 | `meilisearch` will not start with `MEILI_ENV=production`        | Production mode requires a key of at least 16 characters in `GITLIB_MEILI_API_KEY`.                                                                               |
+| No **Ask** button, no Ollama section in Settings, no Dependabot notes | AI is off, which is the default. Turn it on under **Settings > AI**, with `GITLIB_AI_ENABLED=true` in `.env`, or `[ai] enabled = true` in `config.toml`; see [AI is off after an upgrade](#ai-is-off-after-an-upgrade). `docker compose run --rm gitlib ai status` says what is in effect. |
 | Ask panel says "Cannot reach Ollama at …"                       | Inside Docker `localhost` is the container. Set `GITLIB_OLLAMA_HOST` in `.env` to the Ollama machine's address, then `docker compose up -d`. On that machine Ollama must listen beyond loopback (`OLLAMA_HOST=0.0.0.0:11434`) and its firewall must allow the port. Test with `curl http://<host>:11434/api/version`. |
 | Ask panel is slow to answer, or the model reloads between questions | Ollama unloads an idle model after 5 minutes (`OLLAMA_KEEP_ALIVE` on that machine), and reloads it when a request changes the context size, so other tools using the same Ollama with a different context size cause reloads. Check what is loaded with `ollama ps` on that machine. |
 | `permission denied` writing to `/backups`                       | The backups directory is not writable by uid 1000: `sudo chown 1000:1000 "$GITLIB_BACKUPS"`.                                                                      |

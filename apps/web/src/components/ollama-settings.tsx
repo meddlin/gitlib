@@ -129,7 +129,7 @@ export function OllamaSettings() {
       {status ? (
         <p className="text-sm text-muted-foreground" aria-live="polite">
           {!status.enabled
-            ? "Chat is turned off (ollama.enabled = false in config.toml)."
+            ? "Ollama is turned off (ollama.enabled = false in config.toml), so the Ask panel and Dependabot notes are off too."
             : status.reachable
               ? `Connected to ${status.host}: ${status.models.length} model${status.models.length === 1 ? "" : "s"} installed.`
               : `Cannot reach ${status.host}${status.error ? `: ${status.error}` : "."}`}

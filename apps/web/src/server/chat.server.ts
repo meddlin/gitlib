@@ -32,6 +32,8 @@ async function readLimited(request: Request, limit: number): Promise<string | nu
  * repositories (their list, and the details of one the user picked); without it the chat knows only cloned repos.
  */
 export async function handleChat(request: Request, app: GitLibApp = getApp(), remote?: RemoteChatSource): Promise<Response> {
+  // With AI off the route does not exist.
+  if (!app.config.ai.enabled) return new Response("Not Found", { status: 404 });
   const backend = app.chat;
   if (!backend) return jsonError(503, "Chat is turned off (ollama.enabled = false in config.toml).");
 

@@ -23,7 +23,7 @@ export interface DependabotView {
   counts: Record<Bucket, number>;
   /** Model-written notes by `owner/repo#number`, for the pull requests in `items` that have a current one. */
   notes: Record<string, { text: string; model: string; createdAt: string }>;
-  /** The writer of those notes. The verdicts never depend on it. */
+  /** The writer of those notes; null while AI is off. The verdicts never depend on it. */
   explainer: {
     /** A model server is configured (`ollama.enabled`). */
     enabled: boolean;
@@ -31,7 +31,7 @@ export interface DependabotView {
     /** Pull requests that need a note and do not have a current one yet. */
     pending: number;
     lastError: string | null;
-  };
+  } | null;
   /** When the web server checks on its own. */
   schedule: {
     enabled: boolean;

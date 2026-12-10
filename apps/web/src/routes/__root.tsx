@@ -4,6 +4,7 @@ import { ChatPanel } from "#/components/chat-panel";
 import { NavBar } from "#/components/nav-bar";
 import { THEME_SCRIPT, useThemeSync } from "#/lib/themes";
 import { cn } from "#/lib/utils";
+import { getAiSettings } from "#/server/ai";
 import appCss from "../styles.css?url";
 
 export const Route = createRootRoute({
@@ -15,6 +16,9 @@ export const Route = createRootRoute({
     ],
     links: [{ rel: "stylesheet", href: appCss }],
   }),
+  // The AI main switch decides whether the Ask button and panel exist. Loaded here so every page has it, and
+  // reloaded on navigation and after the Settings page saves it (router.invalidate), so a change shows without a restart.
+  loader: () => getAiSettings(),
   shellComponent: RootDocument,
   component: RootComponent,
 });
@@ -23,12 +27,14 @@ function RootComponent() {
   useThemeSync();
   // The chat lives here, above the routes, so a conversation survives moving between pages.
   const [chatOpen, setChatOpen] = useState(false);
+  const ai = Route.useLoaderData();
+  const open = ai.enabled && chatOpen;
   return (
     // On wide screens the page makes room for the panel (28rem, as wide as it is) instead of hiding behind it.
-    <div className={cn("flex min-h-screen flex-col transition-[padding] duration-200", chatOpen && "lg:pr-[28rem]")}>
-      <NavBar chatOpen={chatOpen} onToggleChat={() => setChatOpen((open) => !open)} />
+    <div className={cn("flex min-h-screen flex-col transition-[padding] duration-200", open && "lg:pr-[28rem]")}>
+      <NavBar chat={ai.enabled ? { open, onToggle: () => setChatOpen((value) => !value) } : null} />
       <Outlet />
-      <ChatPanel open={chatOpen} onOpenChange={setChatOpen} />
+      {ai.enabled ? <ChatPanel open={open} onOpenChange={setChatOpen} /> : null}
     </div>
   );
 }

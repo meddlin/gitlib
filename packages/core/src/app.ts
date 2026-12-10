@@ -9,6 +9,7 @@ import {
   type RemoteRepoContext,
 } from "./ai/index.js";
 import { DEFAULT_OLLAMA_HOST, loadConfig, type AppConfig, type Env, type OllamaConnectionMode } from "./config.js";
+import { writeAiSettings } from "./ai-settings.js";
 import { normalizeCloneDirectory, writeCloneDirectory } from "./clone-directory.js";
 import {
   hostFor,
@@ -137,9 +138,9 @@ const DEPENDABOT_LEASE_MS = 15 * 60_000;
 
 export class GitLibApp {
   readonly search: RepoSearch;
-  /** The language-model server behind the chat panel; null when `ollama.enabled = false`. */
+  /** The language-model server behind the chat panel; null when `ai.enabled` or `ollama.enabled` is false. */
   get chat(): ChatBackend | null {
-    return this.chatBackend;
+    return this.config.ai.enabled ? this.chatBackend : null;
   }
   private chatBackend: ChatBackend | null;
   /** True when a backend was handed in (tests), so changing the connection never replaces it. */
@@ -162,9 +163,28 @@ export class GitLibApp {
   ) {
     this.search = new RepoSearch(config.search, searchBackend);
     this.chatInjected = chatBackend !== undefined;
-    this.chatBackend = chatBackend !== undefined ? chatBackend : config.ollama.enabled ? new OllamaBackend(config.ollama) : null;
+    this.chatBackend = chatBackend !== undefined ? chatBackend : this.ollamaClient();
     this.dependabot = dependabotBackend;
     this.dependabotStore = new DependabotStore(config.dbPath);
+  }
+
+  /** A fresh Ollama client when AI and Ollama are both on; otherwise none is created. */
+  private ollamaClient(): ChatBackend | null {
+    return this.config.ai.enabled && this.config.ollama.enabled ? new OllamaBackend(this.config.ollama) : null;
+  }
+
+  /**
+   * Turns every AI feature on or off and remembers the choice in the app home, where it wins over config.toml. Takes
+   * effect at once: turning it off drops the Ollama client, turning it on creates one (when `ollama.enabled`). Throws
+   * if GITLIB_AI_ENABLED pins the switch.
+   */
+  setAiEnabled(enabled: boolean): void {
+    if (this.config.ai.enabledFromEnv) {
+      throw new GitLibError("GITLIB_AI_ENABLED is set, so AI can only be turned on or off there.");
+    }
+    writeAiSettings(this.config.appHome, { enabled });
+    this.config.ai = { enabled, source: "settings", enabledFromEnv: false };
+    if (!this.chatInjected) this.chatBackend = this.ollamaClient();
   }
 
   /**
@@ -181,7 +201,7 @@ export class GitLibApp {
     writeOllamaConnection(this.config.appHome, connection);
     ollama.host = hostFor(connection);
     ollama.mode = ollama.host === DEFAULT_OLLAMA_HOST ? "local" : "server";
-    if (!this.chatInjected && ollama.enabled) this.chatBackend = new OllamaBackend(ollama);
+    if (!this.chatInjected) this.chatBackend = this.ollamaClient();
   }
 
   /** Remembers where "Clone locally" puts repositories; takes effect at once. Throws if it is outside every root. */

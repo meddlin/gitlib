@@ -129,7 +129,7 @@ function makeApp(backend: DependabotBackend | null, chat: ChatBackend | null = n
     execFileSync("git", ["init", "-q", clone]);
     execFileSync("git", ["-C", clone, "remote", "add", "origin", "https://github.com/meddlin/gitlib.git"]);
     fs.mkdirSync(home);
-    fs.writeFileSync(path.join(home, "config.toml"), `roots = ["${path.join(base, "git")}"]\n\n[search]\nenabled = false\n`);
+    fs.writeFileSync(path.join(home, "config.toml"), `roots = ["${path.join(base, "git")}"]\n\n[search]\nenabled = false\n\n[ai]\nenabled = true\n`);
   }
   const app = createApplication({ GITLIB_HOME: home }, undefined, null, chat, backend);
   app.refresh();
@@ -282,7 +282,7 @@ describe("the schedule on the page", () => {
       const app = makeApp(null);
       const first = ensureBackground(app);
       expect(first.scheduler.started).toBe(true);
-      expect(first.explainer.started).toBe(true);
+      expect(first.explainer?.started).toBe(true);
       const again = ensureBackground(app);
       expect(again.scheduler).toBe(first.scheduler);
       expect(again.explainer).toBe(first.explainer);

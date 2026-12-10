@@ -24,15 +24,25 @@ const holder = ((globalThis as { __gitlibDependabot?: BackgroundHolder }).__gitl
 
 /**
  * Starts what runs without anyone looking, once per server: the scheduler that checks GitHub on the user's schedule,
- * and the writer of the plain-language notes. The production server calls this at boot (see
+ * and, while AI is on, the writer of the plain-language notes. The production server calls this at boot (see
  * `routes/api.dependabot.start.ts`); in development it starts with the first page that asks for Dependabot data.
  */
-export function ensureBackground(app: GitLibApp = getApp()): { scheduler: DependabotScheduler; explainer: DependabotExplainer } {
+export function ensureBackground(app: GitLibApp = getApp()): { scheduler: DependabotScheduler; explainer: DependabotExplainer | null } {
   holder.scheduler ??= app.createDependabotScheduler();
-  holder.explainer ??= app.createDependabotExplainer();
   holder.scheduler.start();
-  holder.explainer.start();
-  return { scheduler: holder.scheduler, explainer: holder.explainer };
+  syncBackground(app);
+  return { scheduler: holder.scheduler, explainer: holder.explainer ?? null };
+}
+
+/** Starts the note writer when AI is on and stops it when AI is off; the Settings page calls it after a change. */
+export function syncBackground(app: GitLibApp = getApp()): void {
+  if (app.config.ai.enabled) {
+    holder.explainer ??= app.createDependabotExplainer();
+    holder.explainer.start();
+  } else {
+    holder.explainer?.stop();
+    holder.explainer = undefined;
+  }
 }
 
 /** Stops the scheduler and the note writer, so that the next `ensureBackground` starts fresh. */
@@ -66,8 +76,10 @@ export function buildView(
   for (const item of active) counts[item.bucket] += 1;
 
   // A note is shown only while the facts it was written from still hold; an older one waits to be written again.
+  // With AI off there are no notes at all, not even ones saved while it was on.
+  const ai = app.config.ai.enabled;
   const notes: DependabotView["notes"] = {};
-  const saved = new Map(app.dependabotStore.listExplanations().map((note) => [`${note.repo}#${note.number}`, note]));
+  const saved = new Map(ai ? app.dependabotStore.listExplanations().map((note) => [`${note.repo}#${note.number}`, note]) : []);
   for (const item of active) {
     const note = saved.get(`${item.pr.repo.toLowerCase()}#${item.pr.number}`);
     if (note && note.fingerprint === explanationFingerprint(item)) {
@@ -91,12 +103,14 @@ export function buildView(
     report: run ? withoutItems(run.report) : null,
     counts,
     notes,
-    explainer: {
-      enabled: app.chat !== null,
-      active: explainer?.started ?? false,
-      pending: app.chat ? pendingFindings(app, now).length : 0,
-      lastError: explainer?.state.lastError ?? null,
-    },
+    explainer: ai
+      ? {
+          enabled: app.chat !== null,
+          active: explainer?.started ?? false,
+          pending: app.chat ? pendingFindings(app, now).length : 0,
+          lastError: explainer?.state.lastError ?? null,
+        }
+      : null,
     schedule: {
       enabled: schedule.enabled,
       days: schedule.days,

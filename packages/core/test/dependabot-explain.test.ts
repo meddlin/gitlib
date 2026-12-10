@@ -276,7 +276,7 @@ describe("DependabotExplainer", () => {
 
   /** A starred clone of meddlin/gitlib with these PRs open; the newest saved check already holds them. */
   async function setUp(prs = defaultPrs(), backend: FakeBackend = new FakeBackend({ meddlin: { prs } }), chatBackend: ChatBackend | null = chat) {
-    fx.writeConfig();
+    fx.writeConfig({ ai: true });
     const repoPath = fx.initRealGitRepo("gitlib");
     fx.git(repoPath, "remote", "add", "origin", "https://github.com/meddlin/gitlib.git");
     const app = createApplication(fx.env(), undefined, null, chatBackend, backend);
@@ -321,7 +321,7 @@ describe("DependabotExplainer", () => {
 
     fx.cleanup();
     fx = new Fixture();
-    fx.writeConfig({ ollama: ['model = "llama3.1:8b"'] });
+    fx.writeConfig({ ai: true, ollama: ['model = "llama3.1:8b"'] });
     const repoPath = fx.initRealGitRepo("gitlib");
     fx.git(repoPath, "remote", "add", "origin", "https://github.com/meddlin/gitlib.git");
     chat = new FakeChat();

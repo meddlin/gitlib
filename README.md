@@ -116,9 +116,29 @@ index = "gitlib_repos"
 `GITLIB_MEILI_HOST` and `GITLIB_MEILI_API_KEY` override `host` and `api_key`. The web app's search bar
 is pinned to the top of the Repositories page (press `/` to focus it).
 
+## AI features
+
+Every AI feature sits behind one main switch, **off by default**. With it off gitlib shows no AI anywhere: no **Ask**
+button or chat panel, no Ollama section on the Settings page, no Dependabot notes, `POST /api/chat` answers 404, and
+no Ollama client is created. Turn it on in any of these places; the first one that is set wins:
+
+1. `GITLIB_AI_ENABLED=true` in the environment (`.env` in Docker). The Settings page then shows the switch locked.
+2. **Settings > AI** in the web app. Saved on the server, and applied at once, without a restart.
+3. `config.toml`:
+
+   ```toml
+   [ai]
+   enabled = true
+   ```
+
+`gitlib ai status` says whether AI is on and which of these set it. `scripts/deploy.sh` warns when none of them is
+set. The design, including the coding-agent hand-off still to come behind the same switch, is in
+[`docs/ai-agent-handoff.md`](docs/ai-agent-handoff.md).
+
 ## Chat
 
-The **Ask** button in the web app's top bar slides out a chat panel on the right. It answers questions about your
+With AI on (see [AI features](#ai-features)), the **Ask** button in the web app's top bar slides out a chat panel on
+the right. It answers questions about your
 repositories with a model on an [Ollama](https://ollama.com/) server, which can be another machine on your network;
 nothing is sent anywhere else. Ollama is optional: without it the panel says it cannot reach the server and nothing
 else changes. How the options were weighed is in [`docs/ollama-integration.md`](docs/ollama-integration.md).
@@ -138,7 +158,7 @@ Set it in `~/.git-library/config.toml` (all keys optional):
 
 ```toml
 [ollama]
-enabled = true                        # false = never contact Ollama
+enabled = true                        # false = never contact Ollama; only used while [ai] enabled = true
 host = "http://127.0.0.1:11434"
 model = ""                            # blank = the first installed model
 num_ctx = 8192                        # context window, in tokens, sent with every request
@@ -201,7 +221,8 @@ counts for the slot, and they all share the lock, so a host cron job running `gi
 schedule can coexist. The schedule only runs while the server is up, so on a laptop that sleeps use a host scheduler
 instead (see the research note's scheduling table) and leave this off.
 
-**Notes from the local model.** If Ollama is configured (see [Chat](#chat)), the web server also writes a short
+**Notes from the local model.** If AI is on and Ollama is configured (see [AI features](#ai-features) and
+[Chat](#chat)), the web server also writes a short
 plain-language note under each PR that needs a person (*needs work* and *review first*; not *ready* or *waiting*):
 what the update is, what its release notes say about breaking changes, what to look at first. The model is shown the
 verdict's facts, the title, the failed check names and a markup-stripped, 4,000-character slice of the PR description
@@ -210,7 +231,8 @@ the reply is capped at 220 tokens. **The verdict never reads the note**, which i
 name and shown under a label saying so, through the same image-free renderer as chat. Notes are written one PR at a
 time on a single shared model lane, **behind chat**: sending a chat message stops the note being written, which is
 simply written again afterwards. A note is rewritten only when the facts it came from change, and deleted when its PR
-leaves the list. With Ollama off or unreachable nothing else changes; the page says why notes are paused.
+leaves the list. With Ollama off or unreachable nothing else changes; the page says why notes are paused. With AI
+off no note is written and none is shown, not even ones saved earlier.
 
 **Saved runs.** Each check is stored in `gitlib.db` (`dependabot_runs`, `dependabot_findings`; the newest 60 runs
 are kept) so the findings can be read offline and compared over time; they are derived from GitHub and can be fetched
@@ -429,7 +451,8 @@ npm run build -w @gitlib/web && npm run preview -w @gitlib/web   # production bu
   relinks, archives and restores the repos they belong to; see [Planning](#planning).
 - The **Dependabot** page (`/dependabot`) shows the newest saved check of your starred repositories' Dependabot PRs,
   with a **Check now** button and a count badge in the top bar; see [Dependabot watch](#dependabot-watch).
-- The **Ask** button opens a chat panel for questions about your repositories; see [Chat](#chat).
+- With AI on, the **Ask** button opens a chat panel for questions about your repositories; see [Chat](#chat) and
+  [AI features](#ai-features).
 - Lists every git repo found under your configured scan roots (scanned on first load; use
   **Rescan** after adding repos).
 - Add or edit a short **description** per repo. It is stored in the shared SQLite database

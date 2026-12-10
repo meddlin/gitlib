@@ -932,6 +932,7 @@ do_health() {
     APP_STATE=started
     ok "Healthy after $(duration $((SECONDS - started)))"
     http_check
+    check_ai_setting
     return
   fi
 
@@ -1007,6 +1008,36 @@ http_check() {
     warn "The container is healthy, but http://$host:$PORT doesn't answer from this machine (HTTP ${code:-000})." \
       "Check the PORTS column of  docker compose ps  and GITLIB_PORT / GITLIB_BIND in .env."
   fi
+}
+
+# AI features are off unless something turns them on, so an install from before the switch existed loses the Ask panel.
+# Asks the new image's CLI (it sees .env, config.toml and the Settings page's saved value) and warns when nothing
+# sets it. Only ever a warning or a note: a deploy never fails over this.
+check_ai_setting() {
+  local out source enabled
+  if ! out="$(docker compose run --rm --no-deps -T gitlib ai status --json 2>>"$LOG")"; then
+    note "Couldn't read the AI setting (gitlib ai status failed; see the log)."
+    return 0
+  fi
+  log "ai status: $out"
+  source="$(grep -o '"source":"[a-z]*"' <<<"$out" | cut -d'"' -f4 || true)"
+  enabled="$(grep -o '"enabled":[a-z]*' <<<"$out" | cut -d: -f2 || true)"
+  case "$source" in
+    default)
+      warn "AI features are off: there is no AI setting yet, and it now defaults to off." \
+        "Hidden until you turn it on: the Ask panel, the Ollama settings and the Dependabot notes." \
+        "To turn it on: Settings > AI in the web app (applies at once), or [ai] enabled = true in config.toml," \
+        "or GITLIB_AI_ENABLED=true in .env (then run this script again)." \
+        "To keep it off and silence this warning: [ai] enabled = false in config.toml."
+      ;;
+    env | settings | config)
+      local where="by GITLIB_AI_ENABLED"
+      if [[ "$source" == settings ]]; then where="on the Settings page"; elif [[ "$source" == config ]]; then where="in config.toml"; fi
+      if [[ "$enabled" == true ]]; then ok "AI features are on (set $where)"; else note "AI features are off (set $where)."; fi
+      ;;
+    *) note "Couldn't read the AI setting (gitlib ai status said: $out)." ;;
+  esac
+  return 0
 }
 
 do_cleanup() {
