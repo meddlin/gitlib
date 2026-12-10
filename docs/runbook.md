@@ -17,12 +17,13 @@ Contents: [What runs and where the data lives](#what-runs-and-where-the-data-liv
 
 ## What runs and where the data lives
 
-`docker compose up` starts two containers:
+`docker compose up` starts three containers:
 
-| Service       | What it is                                   | Port (host)                                        |
-| ------------- | -------------------------------------------- | -------------------------------------------------- |
-| `web`         | The gitlib web app (production build)        | **4000** (`GITLIB_PORT`), on `127.0.0.1` by default |
-| `meilisearch` | Full-text search over names, notes, READMEs  | `127.0.0.1:7711` (`GITLIB_MEILI_PORT`), optional    |
+| Service        | What it is                                   | Port (host)                                        |
+| -------------- | -------------------------------------------- | -------------------------------------------------- |
+| `web`          | The gitlib web app (production build)        | **4000** (`GITLIB_PORT`), on `127.0.0.1` by default |
+| `meilisearch`  | Full-text search over names, notes, READMEs  | `127.0.0.1:7711` (`GITLIB_MEILI_PORT`), optional    |
+| `agent-worker` | Runs coding agents on issues ([AI agents](#ai-agents-agent-worker)); idle unless AI is on | None (only `web` reaches it) |
 
 A third service, `gitlib`, is the CLI in the same image. It is only run on demand (backup, restore, rescans).
 
@@ -35,6 +36,7 @@ A third service, `gitlib`, is the CLI in the same image. It is only run on deman
 | Search index                                                         | volume `meili-data`               | No (derived)         | Rebuilt automatically / `gitlib reindex`   |
 | Your git repositories                                                | `GITLIB_REPOS` on the host        | **No**               | Re-clone from their remotes                |
 | Secrets: `.env` (GitHub token, Meilisearch key)                      | `.env` on the host                | **No** (on purpose)  | Re-create; keep copies in a password manager |
+| Claude Code and Codex logins of the agent worker                     | volume `agent-home`               | No (on purpose)      | Log in again ([AI agents](#ai-agents-agent-worker)) |
 
 Two things to take from the table: **only `gitlib-data` is irreplaceable**, and **backups deliberately contain no
 secrets**, so a stolen or misplaced archive exposes your notes and config but no tokens.
@@ -212,6 +214,68 @@ more is needed. Confirm once with `sudo reboot`, then `docker compose ps`.
 - [ ] A cron job or timer runs `scripts/backup.sh`
 - [ ] `.env` is stored in your password manager
 - [ ] You have done one test restore (into a scratch VM or after the first backup, see below)
+
+### AI agents (agent-worker)
+
+The `agent-worker` container hands GitHub issues to Claude Code, Codex or a local model on the Ollama VM, and opens
+a **draft** pull request for each one. The design and its security reasoning are in
+[`ai-agent-handoff.md`](ai-agent-handoff.md). The container always runs; it does nothing until AI is turned on in
+gitlib and `web` sends it a job. It publishes no port, has no `~/git` mount and none of gitlib's tokens.
+
+**1. A GitHub token for the worker.** Create a fine-grained token limited to the repositories agents may work on,
+with **Contents**, **Pull requests** and **Issues** set to read and write. Add it to `.env`:
+
+```bash
+GITLIB_AGENT_GITHUB_TOKEN=github_pat_...
+```
+
+The worker uses it to clone, push the agent's branch (`agent/<agent>/issue-<number>`) and open the draft PR. The
+agent never sees it. **Do not** put `ANTHROPIC_API_KEY` in the worker's environment: with it set, Claude Code bills
+the API instead of your subscription, so the worker refuses to start.
+
+**2. Build and start it.**
+
+```bash
+docker compose up -d --build agent-worker
+docker compose ps agent-worker            # "healthy"
+```
+
+**3. Log in to Claude Code** with your subscription account. This opens Claude Code inside the container:
+
+```bash
+docker compose exec agent-worker claude
+```
+
+Inside it, run `/login`, choose your Claude subscription (not an API key), open the URL it prints on any machine,
+and paste the code back. Then quit with `/exit`.
+
+**4. Log in to Codex** with your ChatGPT account. On a headless server use the device-code flow:
+
+```bash
+docker compose exec agent-worker codex login --device-auth
+```
+
+Open the URL it prints, enter the code, and approve. (`docker compose exec agent-worker codex login` also works if
+you can reach the URL it prints.)
+
+**5. Check both logins.**
+
+```bash
+docker compose exec agent-worker claude auth status --text
+docker compose exec agent-worker codex login status
+```
+
+The logins live in the `agent-home` volume (`/home/node`), so they survive rebuilds and `docker compose down`, but
+not `docker compose down -v`. They are not in gitlib backups on purpose; after a restore onto a new machine, log in
+again. To log out: `docker compose exec agent-worker claude auth logout` and
+`docker compose exec agent-worker codex logout`.
+
+**Local agent.** Nothing to log in to: the worker points Claude Code at the Ollama VM given by gitlib's settings.
+The Ollama VM must accept connections from this VM (`OLLAMA_HOST=0.0.0.0`, and a firewall rule that allows port 11434
+only from the gitlib VM).
+
+**Clones** go to the `agent-scratch` volume and are deleted when the job ends. If the worker is killed mid-job, a
+leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -rf /scratch/*'` while no job runs.
 
 ---
 
@@ -490,6 +554,7 @@ docker compose stop                       # stop everything, keep data
 docker compose exec web gitlib scan       # rescan repos from the CLI
 docker compose exec web gitlib reindex    # rebuild the search index
 docker compose run --rm gitlib list       # one-off CLI command
+docker compose logs -f agent-worker       # the agent worker
 ```
 
 **Danger:** `docker compose down -v` deletes the volumes, which is your data. `docker compose down` (no `-v`) is safe.

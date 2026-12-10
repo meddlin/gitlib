@@ -3,5 +3,5 @@
   "compilerOptions": {
     "jsx": "react-jsx"
   },
-  "include": ["apps/cli/src", "apps/cli/test", "packages/*/src", "packages/*/test"]
+  "include": ["apps/cli/src", "apps/cli/test", "apps/agent-worker/src", "apps/agent-worker/test", "packages/*/src", "packages/*/test"]
 }
