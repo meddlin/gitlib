@@ -2,6 +2,9 @@ import type { JobRequest, UsageEvent } from "../src/contract.js";
 import type { CloneResult, GitOps } from "../src/git.js";
 import { JobManager, type JobManagerDeps } from "../src/jobs.js";
 import type { ProbeInput, RunInput, RunOutcome, Runner } from "../src/runners/types.js";
+import type { AgentSandbox, AgentUser } from "../src/sandbox.js";
+import type { Agent } from "../src/contract.js";
+import type { Env } from "../src/env.js";
 
 export const TOKEN = "ghp_secretTOKENvalue1234567890";
 
@@ -19,6 +22,8 @@ export function jobRequest(overrides: Partial<JobRequest> = {}): JobRequest {
 /** A runner whose behaviour each test scripts. Records every input it was given. */
 export class FakeRunner implements Runner {
   readonly inputs: RunInput[] = [];
+  readonly probes: ProbeInput[] = [];
+  readonly loginChecks: { env: Env; user: AgentUser | undefined }[] = [];
   behaviour: (input: RunInput) => Promise<RunOutcome> = async () => ({ ok: true });
   probeResult: UsageEvent | null = null;
   loggedInResult = true;
@@ -28,11 +33,13 @@ export class FakeRunner implements Runner {
     return this.behaviour(input);
   }
 
-  async probe(_input: ProbeInput): Promise<UsageEvent | null> {
+  async probe(input: ProbeInput): Promise<UsageEvent | null> {
+    this.probes.push(input);
     return this.probeResult;
   }
 
-  async loggedIn(): Promise<boolean> {
+  async loggedIn(env: Env, user?: AgentUser): Promise<boolean> {
+    this.loginChecks.push({ env, user });
     return this.loggedInResult;
   }
 }
@@ -45,6 +52,38 @@ export function untilAborted(input: RunInput): Promise<RunOutcome> {
   });
 }
 
+export const USERS: Record<Agent, AgentUser> = {
+  claude: { name: "agent-claude", uid: 1001, gid: 1001, home: "/home/agents/claude" },
+  codex: { name: "agent-codex", uid: 1002, gid: 1002, home: "/home/agents/codex" },
+  local: { name: "agent-local", uid: 1003, gid: 1003, home: "/home/agents/local" },
+};
+
+/** Records what the job manager asks of the sandbox, in the same call log as FakeGit. */
+export class FakeSandbox implements AgentSandbox {
+  failKill: string | undefined;
+  constructor(
+    readonly calls: string[],
+    readonly users: Partial<Record<Agent, AgentUser>> = USERS,
+  ) {}
+
+  user(agent: Agent): AgentUser | undefined {
+    return this.users[agent];
+  }
+
+  async prepare(jobDir: string, workDir: string): Promise<void> {
+    this.calls.push(`prepare ${jobDir} ${workDir}`);
+  }
+
+  async handOver(dir: string, user: AgentUser): Promise<void> {
+    this.calls.push(`handOver ${dir} ${user.name}`);
+  }
+
+  async killAll(user: AgentUser): Promise<void> {
+    this.calls.push(`killAll ${user.name}`);
+    if (this.failKill) throw new Error(this.failKill);
+  }
+}
+
 export class FakeGit implements GitOps {
   readonly calls: string[] = [];
   readonly removed: string[] = [];
@@ -55,16 +94,16 @@ export class FakeGit implements GitOps {
 
   async clone(input: Parameters<GitOps["clone"]>[0]): Promise<CloneResult> {
     this.calls.push(`clone ${input.repo.cloneUrl} ${input.branch}`);
-    return { baseSha: "abc123", trustedConfig: "[core]\n" };
+    return { baseSha: "abc123" };
   }
 
-  async commitsAhead(): Promise<number> {
-    this.calls.push("commitsAhead");
+  async collect(input: Parameters<GitOps["collect"]>[0]): Promise<number> {
+    this.calls.push(`collect ${input.from} -> ${input.bare} as ${input.user?.name ?? "worker"}`);
     return this.ahead;
   }
 
   async push(input: Parameters<GitOps["push"]>[0]): Promise<void> {
-    this.calls.push(`push ${input.branch}`);
+    this.calls.push(`push ${input.branch} from ${input.bare}`);
     if (this.failPush) throw new Error(this.failPush);
   }
 
@@ -83,15 +122,21 @@ export class FakeGit implements GitOps {
 export interface Harness {
   jobs: JobManager;
   git: FakeGit;
+  sandbox: FakeSandbox;
   runners: { claude: FakeRunner; codex: FakeRunner; local: FakeRunner };
 }
 
-export function harness(overrides: Partial<JobManagerDeps> = {}): Harness {
+export function harness(
+  overrides: Partial<JobManagerDeps> = {},
+  users: Partial<Record<Agent, AgentUser>> = USERS,
+): Harness {
   const runners = { claude: new FakeRunner(), codex: new FakeRunner(), local: new FakeRunner() };
   const git = new FakeGit();
+  const sandbox = new FakeSandbox(git.calls, users);
   const jobs = new JobManager({
     runners,
     git,
+    sandbox,
     scratchDir: "/scratch",
     playbook: "PLAYBOOK TEXT",
     githubToken: TOKEN,
@@ -106,7 +151,7 @@ export function harness(overrides: Partial<JobManagerDeps> = {}): Harness {
     stopGraceMs: 50,
     ...overrides,
   });
-  return { jobs, git, runners };
+  return { jobs, git, sandbox, runners };
 }
 
 /** Resolves with the job's events once its `done` event arrives. */

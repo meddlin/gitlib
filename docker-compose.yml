@@ -102,6 +102,8 @@ services:
   # the Compose network, so it publishes no port. It has no ~/git mount and none of gitlib's tokens: only
   # GITLIB_AGENT_GITHUB_TOKEN, which the worker uses to push and open the PR and never hands to an agent. Never add
   # ANTHROPIC_API_KEY here; the worker refuses to start with it. Log in once: see docs/runbook.md, "AI agents".
+  # The worker runs as root so it can run each agent as a separate unprivileged user that cannot reach the token; it
+  # keeps only the capabilities it needs for that.
   agent-worker:
     build:
       context: .
@@ -109,12 +111,26 @@ services:
     image: gitlib-agent-worker:latest
     container_name: gitlib-agent-worker
     restart: unless-stopped
+    # tini as PID 1 reaps the processes the worker kills after each job.
+    init: true
+    # No setuid binary or file capability can give an agent back what the worker dropped.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID # start agents as their own users
+      - SETGID
+      - CHOWN # hand the clone to the agent's user
+      - DAC_OVERRIDE # read the agent's commits and delete its clone
+      - KILL # stop an agent on cancel or timeout
     environment:
       TZ: ${TZ:-UTC}
       GITLIB_AGENT_GITHUB_TOKEN: ${GITLIB_AGENT_GITHUB_TOKEN:-}
     volumes:
-      # The CLI logins (~/.claude, ~/.claude.json, ~/.codex). Survives rebuilds; not part of gitlib backups.
-      - agent-home:/home/node
+      # The CLI logins, one HOME per agent user (/home/agents/claude, /home/agents/codex). Survives rebuilds; not part
+      # of gitlib backups.
+      - agent-home:/home/agents
       # One clone per job, deleted when the job ends.
       - agent-scratch:/scratch
 

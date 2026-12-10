@@ -266,7 +266,12 @@ docker compose exec agent-worker claude auth status --text
 docker compose exec agent-worker codex login status
 ```
 
-The logins live in the `agent-home` volume (`/home/node`), so they survive rebuilds and `docker compose down`, but
+Each agent runs as its own unprivileged user (`agent-claude`, `agent-codex`, `agent-local`), never as the worker,
+which runs as root and alone holds the GitHub token. The `claude` and `codex` commands above switch to the agent's
+user by themselves, so the logins land where the agents look for them: `/home/agents/claude` and
+`/home/agents/codex`. Run them exactly as shown; `docker compose exec --user ...` is not needed.
+
+The logins live in the `agent-home` volume (`/home/agents`), so they survive rebuilds and `docker compose down`, but
 not `docker compose down -v`. They are not in gitlib backups on purpose; after a restore onto a new machine, log in
 again. To log out: `docker compose exec agent-worker claude auth logout` and
 `docker compose exec agent-worker codex logout`.

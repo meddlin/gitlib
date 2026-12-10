@@ -1,6 +1,10 @@
 # syntax=docker/dockerfile:1
 # The agent-worker container: runs Claude Code, Codex and the local agent on GitHub issues and opens draft PRs.
 # See docs/ai-agent-handoff.md. It has no ~/git mount, no gitlib tokens and no host port; only `web` reaches it.
+#
+# Users: the worker runs as root and holds GITLIB_AGENT_GITHUB_TOKEN. Each agent runs as its own unprivileged user
+# (agent-claude, agent-codex, agent-local), so nothing an agent starts can read the worker's processes or files.
+# See apps/agent-worker/src/sandbox.ts.
 
 # ---- build ----
 FROM node:24-slim AS build
@@ -48,16 +52,31 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/c
     && npm cache clean --force \
     && claude --version && codex --version && gh --version && git --version
 
-WORKDIR /app
-COPY --from=deps --chown=node:node /app/node_modules node_modules
-COPY --from=build --chown=node:node /app/apps/agent-worker/package.json apps/agent-worker/package.json
-COPY --from=build --chown=node:node /app/apps/agent-worker/dist apps/agent-worker/dist
-COPY --from=build --chown=node:node /app/apps/agent-worker/playbook apps/agent-worker/playbook
+# One user per agent, with fixed ids so the agent-home volume keeps matching across rebuilds. Their HOMEs are in
+# /home/agents, the agent-home volume: /home/agents/claude holds Claude Code's login, /home/agents/codex Codex's.
+RUN install -d -m 0755 /home/agents \
+    && for spec in claude:1001 codex:1002 local:1003; do \
+         name="${spec%%:*}"; id="${spec##*:}"; \
+         groupadd --gid "$id" "agent-$name" \
+         && useradd --uid "$id" --gid "$id" --home-dir "/home/agents/$name" --no-create-home \
+              --shell /bin/sh --no-log-init "agent-$name" \
+         && install -d -o "$id" -g "$id" -m 0700 "/home/agents/$name"; \
+       done
 
-# /home/node is the agent-home volume (~/.claude, ~/.claude.json, ~/.codex: the CLI logins).
-# /scratch is the agent-scratch volume: one clone per job, deleted when the job ends.
-RUN mkdir -p /scratch && chown node:node /scratch /home/node
-USER node
+# `claude` and `codex` as root (docker compose exec) run as the agent's user, so logins land in its HOME.
+COPY apps/agent-worker/docker/agent-cli.sh /usr/local/sbin/claude
+COPY apps/agent-worker/docker/agent-cli.sh /usr/local/sbin/codex
+
+# Owned by root and read-only to the agents, which must not be able to change the worker's code.
+WORKDIR /app
+COPY --from=deps /app/node_modules node_modules
+COPY --from=build /app/apps/agent-worker/package.json apps/agent-worker/package.json
+COPY --from=build /app/apps/agent-worker/dist apps/agent-worker/dist
+COPY --from=build /app/apps/agent-worker/playbook apps/agent-worker/playbook
+
+# /scratch is the agent-scratch volume: one directory per job, deleted when the job ends. 0711: an agent can reach
+# its own job's directory but cannot list the others.
+RUN install -d -m 0711 /scratch
 WORKDIR /app/apps/agent-worker
 
 EXPOSE 4100

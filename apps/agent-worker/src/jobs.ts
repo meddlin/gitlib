@@ -1,7 +1,6 @@
 // One job's lifecycle, and the bookkeeping for all of them: clone, branch, run the agent, push, open a draft PR,
 // delete the clone. At most one job per agent at a time.
 
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AGENTS,
@@ -15,15 +14,19 @@ import {
   type ProbeAgent,
   type UsageEvent,
 } from "./contract.js";
-import { agentEnv, redact } from "./env.js";
+import { agentEnv, redact, type Env } from "./env.js";
+import { readAgentFile } from "./files.js";
 import type { CloneResult, GitOps } from "./git.js";
 import { buildTask } from "./playbook.js";
 import type { Runner } from "./runners/types.js";
+import type { AgentSandbox, AgentUser } from "./sandbox.js";
 
 export interface JobManagerDeps {
   runners: Record<Agent, Runner>;
   git: GitOps;
-  /** Where clones go: `<scratchDir>/<jobId>/repo`. */
+  /** Which user each agent runs as, and the job directory's ownership (see sandbox.ts). */
+  sandbox: AgentSandbox;
+  /** Where clones go: `<scratchDir>/<jobId>/work/repo`. */
   scratchDir: string;
   playbook: string;
   /** The token the worker pushes with. Only checked for presence here and redacted from messages. */
@@ -147,7 +150,12 @@ export class JobManager {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.probeTimeoutMs);
     try {
-      const usage = await runner.probe({ env: agentEnv(this.deps.baseEnv), signal: controller.signal });
+      const user = this.deps.sandbox.user(agent);
+      const usage = await runner.probe({
+        env: this.envFor(user),
+        signal: controller.signal,
+        ...(user ? { user } : {}),
+      });
       if (usage) this.latestUsage.set(agent, usage);
       return usage;
     } catch {
@@ -161,7 +169,8 @@ export class JobManager {
     const runner = this.deps.runners[agent];
     if (!runner.loggedIn) return false;
     try {
-      return await runner.loggedIn(agentEnv(this.deps.baseEnv));
+      const user = this.deps.sandbox.user(agent);
+      return await runner.loggedIn(this.envFor(user), user);
     } catch {
       return false;
     }
@@ -176,11 +185,15 @@ export class JobManager {
 
   private async execute(job: Job): Promise<void> {
     const { request } = job;
+    const { git, sandbox } = this.deps;
     const signal = job.abort.signal;
     const jobDir = join(this.deps.scratchDir, request.jobId);
-    const repoDir = join(jobDir, "repo");
-    const summaryPath = join(jobDir, "pr-summary.md");
+    const workDir = join(jobDir, "work");
+    const repoDir = join(workDir, "repo");
+    const bareDir = join(jobDir, "push.git");
+    const summaryPath = join(workDir, "pr-summary.md");
     const branch = branchFor(request.agent, request.issue.number);
+    const user = sandbox.user(request.agent);
     const timer = setTimeout(() => this.stop(job, "timeout"), request.limits.timeoutMinutes * this.minuteMs);
     timer.unref?.();
     let result: { state: JobState; prUrl?: string; error?: string };
@@ -191,42 +204,42 @@ export class JobManager {
       if (!this.deps.githubToken) throw new Error("GITLIB_AGENT_GITHUB_TOKEN is not set in the agent worker");
 
       this.log(job, `Cloning ${request.repo.owner}/${request.repo.name} and creating ${branch}`);
-      const clone: CloneResult = await this.deps.git.clone({
-        repo: request.repo,
-        dir: repoDir,
-        branch,
-        agent: request.agent,
-        signal,
-      });
+      await sandbox.prepare(jobDir, workDir);
+      const clone: CloneResult = await git.clone({ repo: request.repo, dir: repoDir, branch, agent: request.agent, signal });
+      if (user) await sandbox.handOver(workDir, user);
       if (signal.aborted) throw new Stopped();
 
-      this.log(job, `Running the ${request.agent} agent`);
+      this.log(job, `Running the ${request.agent} agent${user ? ` as ${user.name}` : ""}`);
       const runner = this.deps.runners[request.agent];
       const runInput = {
         cwd: repoDir,
         playbook: this.deps.playbook,
         task: buildTask(request, summaryPath),
         maxTurns: request.limits.maxTurns,
-        env: agentEnv(this.deps.baseEnv),
+        env: this.envFor(user),
         signal,
         log: (text: string) => this.log(job, text),
         usage: (event: UsageEvent) => this.usage(job, event),
+        ...(user ? { user } : {}),
         ...(request.model ? { model: request.model } : {}),
         ...(request.ollamaHost ? { ollamaHost: request.ollamaHost } : {}),
       };
       const outcome = await this.untilStopped(runner.run(runInput), signal);
+      // Whatever the agent left running (a server, a watcher, something meant to tamper with the push) goes now,
+      // before the worker reads anything the agent wrote.
+      if (user) await sandbox.killAll(user);
       if (signal.aborted) throw new Stopped();
       if (!outcome.ok) throw new Error(outcome.error);
 
-      const ahead = await this.deps.git.commitsAhead({ dir: repoDir, branch, clone, signal });
+      const ahead = await git.collect({ from: repoDir, bare: bareDir, branch, clone, user, signal });
       if (ahead === 0) throw new Error("The agent finished without committing anything");
 
-      const summary = await readFile(summaryPath, "utf8").catch(() => "");
-      const { title, body } = pullRequestText(request, summary);
+      const summary = (await readAgentFile(summaryPath, PR_BODY_LIMIT * 4)) ?? "";
+      const { title, body } = pullRequestText(request, this.clean(summary));
       this.log(job, `Pushing ${ahead} commit${ahead === 1 ? "" : "s"} to ${branch}`);
-      await this.deps.git.push({ repo: request.repo, dir: repoDir, branch, clone, signal });
+      await git.push({ repo: request.repo, bare: bareDir, branch, signal });
       if (signal.aborted) throw new Stopped();
-      const prUrl = await this.deps.git.openDraftPr({ repo: request.repo, branch, title, body, signal });
+      const prUrl = await git.openDraftPr({ repo: request.repo, branch, title, body, signal });
       this.log(job, `Opened draft PR ${prUrl}`);
       result = { state: "succeeded", prUrl };
     } catch (error) {
@@ -238,12 +251,25 @@ export class JobManager {
       clearTimeout(timer);
     }
 
+    if (user) {
+      try {
+        await sandbox.killAll(user);
+      } catch (error) {
+        this.log(job, `Could not stop the agent's processes: ${this.clean(String(error))}`);
+      }
+    }
     try {
-      await this.deps.git.remove(jobDir);
+      await git.remove(jobDir);
     } catch (error) {
       this.log(job, `Could not delete the clone: ${this.clean(String(error))}`);
     }
     this.finish(job, result);
+  }
+
+  /** The agent's environment: the allowlisted part of the worker's, with the agent user's own HOME and name. */
+  private envFor(user: AgentUser | undefined): Env {
+    if (!user) return agentEnv(this.deps.baseEnv);
+    return agentEnv(this.deps.baseEnv, { HOME: user.home, USER: user.name, LOGNAME: user.name });
   }
 
   /** The runner's outcome, or, once the job is stopped, whatever it has after a grace period. */

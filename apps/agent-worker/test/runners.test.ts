@@ -1,4 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +12,31 @@ import { agentEnv, FORBIDDEN } from "../src/env.js";
 import { ClaudeRunner, type QueryFn, type QueryHandle } from "../src/runners/claude.js";
 import { CodexRunner } from "../src/runners/codex.js";
 import type { RunInput } from "../src/runners/types.js";
-import { TOKEN } from "./fakes.js";
+import { TOKEN, USERS } from "./fakes.js";
+
+interface SpawnCall {
+  command: string;
+  args: readonly string[];
+  options: SpawnOptions;
+}
+
+/** A spawn() that records its call and returns a child with piped streams that never runs anything. */
+function recordingSpawn(): { spawn: typeof nodeSpawn; calls: SpawnCall[]; child: ChildProcess & { stderr: PassThrough } } {
+  const calls: SpawnCall[] = [];
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    killed: false,
+    exitCode: null,
+    kill: () => true,
+  }) as unknown as ChildProcess & { stderr: PassThrough };
+  const spawn = ((command: string, args: readonly string[], options: SpawnOptions) => {
+    calls.push({ command, args, options });
+    return child;
+  }) as unknown as typeof nodeSpawn;
+  return { spawn, calls, child };
+}
 
 const NOW = new Date("2026-12-10T12:00:00.000Z");
 const BASE_ENV = agentEnv({ PATH: process.env.PATH, HOME: "/home/node", GITLIB_AGENT_GITHUB_TOKEN: TOKEN });
@@ -164,6 +191,67 @@ describe("ClaudeRunner (claude)", () => {
   });
 });
 
+describe("ClaudeRunner as the agent's user", () => {
+  it("leaves spawning to the SDK when isolation is off", async () => {
+    const fake = fakeQuery([init, success]);
+    await new ClaudeRunner({ mode: "claude", query: fake.fn }).run(runInput());
+    expect(fake.calls[0]?.options.spawnClaudeCodeProcess).toBeUndefined();
+  });
+
+  it("starts Claude Code with the agent's uid and gid, the SDK's command, cwd and env, and forwards stderr", async () => {
+    const fake = fakeQuery([init, success]);
+    const recorder = recordingSpawn();
+    const runner = new ClaudeRunner({ mode: "claude", query: fake.fn, spawn: recorder.spawn });
+    const input = runInput({ user: USERS.claude });
+    await runner.run(input);
+
+    const spawnFn = fake.calls[0]?.options.spawnClaudeCodeProcess;
+    expect(typeof spawnFn).toBe("function");
+    const signal = new AbortController().signal;
+    const spawned = spawnFn!({
+      command: "/app/node_modules/claude",
+      args: ["--output-format", "stream-json"],
+      cwd: "/scratch/job/work/repo",
+      env: { HOME: "/home/agents/claude", DROPPED: undefined },
+      signal,
+    });
+    expect(spawned).toBe(recorder.child);
+    expect(recorder.calls).toHaveLength(1);
+    const call = recorder.calls[0]!;
+    expect(call.command).toBe("/app/node_modules/claude");
+    expect(call.args).toEqual(["--output-format", "stream-json"]);
+    expect(call.options).toMatchObject({
+      uid: 1001,
+      gid: 1001,
+      cwd: "/scratch/job/work/repo",
+      env: { HOME: "/home/agents/claude" },
+      signal,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    expect(call.options.env).not.toHaveProperty("DROPPED");
+
+    recorder.child.stderr.write("something went wrong\n");
+    await new Promise((r) => setImmediate(r));
+    expect(input.logs).toContain("[claude stderr] something went wrong");
+  });
+
+  it("probes and checks the login as the agent's user", async () => {
+    const fake = fakeQuery([init, success], REPORT);
+    const recorder = recordingSpawn();
+    const runner = new ClaudeRunner({
+      mode: "claude",
+      query: fake.fn,
+      spawn: recorder.spawn,
+      authStatus: async (_env, user) => JSON.stringify({ loggedIn: user?.uid === 1001 }),
+    });
+    await runner.probe({ env: BASE_ENV, signal: new AbortController().signal, user: USERS.claude });
+    fake.calls[0]!.options.spawnClaudeCodeProcess!({ command: "claude", args: [], env: {}, signal: new AbortController().signal });
+    expect(recorder.calls[0]?.options).toMatchObject({ uid: 1001, gid: 1001 });
+    expect(await runner.loggedIn(BASE_ENV, USERS.claude)).toBe(true);
+    expect(await runner.loggedIn(BASE_ENV)).toBe(false);
+  });
+});
+
 describe("ClaudeRunner (local)", () => {
   it("points the SDK at Ollama with the given model and never asks for subscription usage", async () => {
     const fake = fakeQuery([init, rateLimit, success], REPORT);
@@ -291,6 +379,43 @@ describe("CodexRunner", () => {
     await script({ lines: [action(1), action(2), action(3), action(4)], lineDelayMs: 10, hangMs: 30_000 });
     const outcome = await runner().run(runInput({ cwd: dir, env: { ...BASE_ENV, HOME: dir }, maxTurns: 2 }));
     expect(outcome).toEqual({ ok: false, error: "Stopped at the 2-turn limit" });
+  });
+
+  it("starts Codex with the agent's uid and gid, in its own process group", async () => {
+    await script({ lines: [{ type: "turn.completed" }] });
+    const calls: SpawnCall[] = [];
+    // Records the options, then runs the fake without uid/gid (the test is not root).
+    const spawn = ((command: string, args: readonly string[], options: SpawnOptions) => {
+      calls.push({ command, args, options });
+      const { uid: _uid, gid: _gid, ...rest } = options;
+      return nodeSpawn(command, args, rest);
+    }) as unknown as typeof nodeSpawn;
+    const codex = new CodexRunner({ command: [process.execPath, FAKE_CODEX], spawn, now: () => NOW });
+    const env = { ...BASE_ENV, HOME: dir };
+    expect(await codex.run(runInput({ cwd: dir, env, user: USERS.codex }))).toEqual({ ok: true });
+    await codex.loggedIn(env, USERS.codex);
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call.options).toMatchObject({ uid: 1002, gid: 1002, detached: true });
+
+    calls.length = 0;
+    await codex.run(runInput({ cwd: dir, env }));
+    expect(calls[0]?.options).not.toHaveProperty("uid");
+    expect(calls[0]?.options).not.toHaveProperty("gid");
+  });
+
+  it("does not follow a session log that is a link", async () => {
+    await script({ lines: [{ type: "turn.completed" }] });
+    const elsewhere = join(dir, "elsewhere.jsonl");
+    await writeFile(
+      elsewhere,
+      `${JSON.stringify({ type: "token_count", rate_limits: { primary: { used_percent: 9, resets_in_seconds: 60 } } })}\n`,
+    );
+    const sessions = join(dir, ".codex", "sessions");
+    await mkdir(sessions, { recursive: true });
+    await symlink(elsewhere, join(sessions, "rollout-link.jsonl"));
+    const input = runInput({ cwd: dir, env: { ...BASE_ENV, HOME: dir } });
+    await new CodexRunner({ command: [process.execPath, FAKE_CODEX] }).run(input);
+    expect(input.usages).toEqual([]);
   });
 
   it("reads the login state from `codex login status`", async () => {

@@ -1,10 +1,18 @@
 // The `claude` and `local` agents: Claude Code driven through the Agent SDK. `claude` uses the subscription login in
 // ~/.claude; `local` points the same SDK at Ollama's Anthropic-compatible API, so it costs no subscription usage.
 
-import { execFile } from "node:child_process";
-import { query as sdkQuery, type Options, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { execFile, spawn as nodeSpawn } from "node:child_process";
+import {
+  query as sdkQuery,
+  type Options,
+  type SDKMessage,
+  type SDKUserMessage,
+  type SpawnedProcess,
+  type SpawnOptions,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { UsageEvent } from "../contract.js";
 import type { Env } from "../env.js";
+import type { AgentUser } from "../sandbox.js";
 import { claudeUsageFromReport } from "../usage.js";
 import type { ProbeInput, RunInput, RunOutcome, Runner } from "./types.js";
 
@@ -18,7 +26,9 @@ export interface ClaudeRunnerOptions {
   mode: "claude" | "local";
   query?: QueryFn;
   /** Runs `claude auth status --json`; replaceable in tests. */
-  authStatus?: (env: Env) => Promise<string>;
+  authStatus?: (env: Env, user?: AgentUser) => Promise<string>;
+  /** Starts the Claude Code process when it must run as another user; replaceable in tests. */
+  spawn?: typeof nodeSpawn;
   /** Least time between two usage reports requested during a run. */
   usageIntervalMs?: number;
   now?: () => Date;
@@ -30,7 +40,8 @@ const USAGE_TIMEOUT_MS = 15_000;
 export class ClaudeRunner implements Runner {
   private readonly mode: "claude" | "local";
   private readonly query: QueryFn;
-  private readonly authStatus: (env: Env) => Promise<string>;
+  private readonly authStatus: (env: Env, user?: AgentUser) => Promise<string>;
+  private readonly spawn: typeof nodeSpawn;
   private readonly usageIntervalMs: number;
   private readonly now: () => Date;
 
@@ -38,6 +49,7 @@ export class ClaudeRunner implements Runner {
     this.mode = options.mode;
     this.query = options.query ?? (sdkQuery as unknown as QueryFn);
     this.authStatus = options.authStatus ?? defaultAuthStatus;
+    this.spawn = options.spawn ?? nodeSpawn;
     this.usageIntervalMs = options.usageIntervalMs ?? 60_000;
     this.now = options.now ?? (() => new Date());
   }
@@ -76,6 +88,7 @@ export class ClaudeRunner implements Runner {
       },
     };
     if (input.model) options.model = input.model;
+    if (input.user) options.spawnClaudeCodeProcess = this.spawnAs(input.user, options.stderr);
 
     const session = singleMessage(input.task);
     const q = this.query({ prompt: session.prompt, options });
@@ -130,6 +143,7 @@ export class ClaudeRunner implements Runner {
         tools: [],
         settingSources: [],
         persistSession: false,
+        ...(input.user ? { spawnClaudeCodeProcess: this.spawnAs(input.user) } : {}),
       },
     });
     let latest: UsageEvent | null = null;
@@ -146,14 +160,35 @@ export class ClaudeRunner implements Runner {
     return latest;
   }
 
-  async loggedIn(env: Env): Promise<boolean> {
+  async loggedIn(env: Env, user?: AgentUser): Promise<boolean> {
     if (this.mode !== "claude") return true;
     try {
-      const parsed: unknown = JSON.parse(await this.authStatus(env));
+      const parsed: unknown = JSON.parse(await this.authStatus(env, user));
       return typeof parsed === "object" && parsed !== null && (parsed as { loggedIn?: unknown }).loggedIn === true;
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Starts Claude Code as the agent's user instead of the worker's. The SDK only reads stdout and writes stdin of a
+   * process it did not start itself, so stderr is forwarded here.
+   */
+  private spawnAs(user: AgentUser, stderr?: (data: string) => void): (options: SpawnOptions) => SpawnedProcess {
+    return ({ command, args, cwd, env, signal }) => {
+      const child = this.spawn(command, args, {
+        cwd,
+        env: definedOnly(env),
+        signal,
+        uid: user.uid,
+        gid: user.gid,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      child.stderr?.setEncoding("utf8");
+      child.stderr?.on("data", (data: string) => stderr?.(data));
+      return child as unknown as SpawnedProcess;
+    };
   }
 
   private async fetchUsage(q: QueryHandle): Promise<UsageEvent | null> {
@@ -217,9 +252,20 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function defaultAuthStatus(env: Env): Promise<string> {
+function definedOnly(env: Record<string, string | undefined>): Env {
+  const out: Env = {};
+  for (const [key, value] of Object.entries(env)) if (value !== undefined) out[key] = value;
+  return out;
+}
+
+function defaultAuthStatus(env: Env, user?: AgentUser): Promise<string> {
   return new Promise((resolve) => {
     // Exits non-zero when logged out but still prints the JSON.
-    execFile("claude", ["auth", "status", "--json"], { env, timeout: 15_000 }, (_error, stdout) => resolve(stdout));
+    execFile(
+      "claude",
+      ["auth", "status", "--json"],
+      { env, timeout: 15_000, ...(user ? { uid: user.uid, gid: user.gid, cwd: user.home } : {}) },
+      (_error, stdout) => resolve(stdout),
+    );
   });
 }
