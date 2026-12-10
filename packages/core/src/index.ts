@@ -1,3 +1,4 @@
+export * from "./agents/index.js";
 export * from "./ai/index.js";
 export * from "./ai-settings.js";
 export * from "./app.js";
