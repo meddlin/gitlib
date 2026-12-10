@@ -4,6 +4,13 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # @tanstack/react-start depends on one exact @tanstack/react-router version. Bumped apart, the two install
+      # separate copies of @tanstack/router-core and the `server` option on API routes loses its type, so bump
+      # every @tanstack package in one PR.
+      tanstack:
+        patterns:
+          - "@tanstack/*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
