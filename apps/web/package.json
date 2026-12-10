@@ -18,7 +18,7 @@
   "dependencies": {
     "@gitlib/core": "*",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/react-router": "1.170.45",
+    "@tanstack/react-router": "1.171.0",
     "@tanstack/react-start": "1.170.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
