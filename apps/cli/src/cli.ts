@@ -64,6 +64,7 @@ type Invocation =
   | { name: "reindex" }
   | { name: "scan" }
   | { name: "migrate" }
+  | { name: "ai-status"; json?: boolean }
   | { name: "tui" }
   | { name: "open-code"; repo: string }
   | { name: "open-remote"; repo: string }
@@ -229,6 +230,12 @@ function buildProgram(
     .argument("<pr>", "owner/repo#number", parsePrRef)
     .action((pr: DependabotPrRef) => onInvoke({ name: "dependabot-restore", pr }));
 
+  const ai = program.command("ai").description("The AI features (Ask panel, Dependabot notes)");
+  ai.command("status")
+    .description("Say whether AI is on and where that comes from (scripts/deploy.sh uses --json)")
+    .option("--json", "machine-readable output")
+    .action((options: { json?: boolean }) => onInvoke({ name: "ai-status", json: options.json }));
+
   const planning = program.command("planning").description("Manage gitlib's own planning data (issues)");
   planning
     .command("backup")
@@ -344,7 +351,7 @@ function runBackupCommand(
 }
 
 async function execute(
-  invocation: Exclude<Invocation, BackupInvocation | { name: "migrate" }>,
+  invocation: Exclude<Invocation, BackupInvocation | { name: "migrate" } | { name: "ai-status" }>,
   app: GitLibApp,
   env: Env,
   print: (text: string) => void,
@@ -547,6 +554,27 @@ function runMigrate(env: Env, io: CliIo, print: (text: string) => void): number 
   return 0;
 }
 
+const AI_SOURCES = {
+  env: "GITLIB_AI_ENABLED",
+  settings: "the Settings page",
+  config: "[ai] enabled in config.toml",
+  default: "no AI setting anywhere, so it is off by default",
+} as const;
+
+/** Reads only the config, so it opens no database and contacts nothing. */
+function runAiStatus(invocation: { json?: boolean }, env: Env, print: (text: string) => void): number {
+  const { ai } = loadConfig(env);
+  if (invocation.json) {
+    print(JSON.stringify({ enabled: ai.enabled, source: ai.source }));
+    return 0;
+  }
+  print(`AI is ${ai.enabled ? "on" : "off"} (${AI_SOURCES[ai.source]}).`);
+  if (!ai.enabled) {
+    print("Turn it on in Settings > AI, with [ai] enabled = true in config.toml, or with GITLIB_AI_ENABLED=true.");
+  }
+  return 0;
+}
+
 /** Runs the CLI and resolves with the process exit code. */
 export async function main(argv: readonly string[], io: CliIo = {}): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
@@ -579,6 +607,7 @@ export async function main(argv: readonly string[], io: CliIo = {}): Promise<num
   try {
     if (isBackupInvocation(invocation)) return runBackupCommand(invocation, env, print);
     if (invocation.name === "migrate") return runMigrate(env, io, print);
+    if (invocation.name === "ai-status") return runAiStatus(invocation, env, print);
     const app = createApplication(env, io.system, io.searchBackend, undefined, io.dependabotBackend);
     const color = Boolean((stdout as { isTTY?: boolean }).isTTY) && !env["NO_COLOR"];
     return await execute(invocation, app, env, print, printError, color);

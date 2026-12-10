@@ -489,3 +489,23 @@ describe("helpers", () => {
     expect(table.split("\n")[2]).toMatch(/\.\.\.$/);
   });
 });
+
+describe("ai status", () => {
+  it("says AI is off when nothing sets it, and where the value comes from otherwise", async () => {
+    fx.writeConfig();
+    const off = await fx.runCli(["ai", "status", "--json"], { env: { GITLIB_AI_ENABLED: "" } });
+    expect(off.code, off.stderr).toBe(0);
+    expect(JSON.parse(off.stdout)).toEqual({ enabled: false, source: "default" });
+
+    const text = await fx.runCli(["ai", "status"], { env: { GITLIB_AI_ENABLED: "" } });
+    expect(text.stdout).toContain("AI is off (no AI setting anywhere");
+    expect(text.stdout).toContain("[ai] enabled = true");
+
+    const fromEnv = await fx.runCli(["ai", "status", "--json"], { env: { GITLIB_AI_ENABLED: "true" } });
+    expect(JSON.parse(fromEnv.stdout)).toEqual({ enabled: true, source: "env" });
+
+    fs.appendFileSync(path.join(fx.appHome, "config.toml"), "\n[ai]\nenabled = true\n");
+    const fromFile = await fx.runCli(["ai", "status"], { env: { GITLIB_AI_ENABLED: "" } });
+    expect(fromFile.stdout.trim()).toBe("AI is on ([ai] enabled in config.toml).");
+  });
+});

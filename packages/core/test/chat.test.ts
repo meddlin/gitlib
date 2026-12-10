@@ -356,7 +356,7 @@ describe("GitLibApp chat", () => {
   });
 
   it("uses the configured Ollama by default, and takes an injected backend for tests", () => {
-    fx.writeConfig({ ollama: ['host = "http://gpu-box:11434"'] });
+    fx.writeConfig({ ai: true, ollama: ['host = "http://gpu-box:11434"'] });
     const app = createApplication(fx.env());
     expect(app.chat).toBeInstanceOf(OllamaBackend);
     expect(app.chat!.label).toBe("http://gpu-box:11434");
@@ -600,7 +600,7 @@ describe("OllamaBackend", () => {
 });
 
 describe("setOllamaConnection", () => {
-  const envFor = () => fx.env();
+  const envFor = () => fx.env({ GITLIB_AI_ENABLED: "true" });
 
   it("saves a server address, applies it at once and survives a restart", () => {
     const app = createApplication(envFor());

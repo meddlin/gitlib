@@ -227,10 +227,10 @@ function CoverageNotes({ report, explainer }: { report: NonNullable<DependabotVi
       </>,
     );
   }
-  if (explainer.enabled && explainer.pending > 0 && !explainer.lastError) {
+  if (explainer?.enabled && explainer.pending > 0 && !explainer.lastError) {
     lines.push(<>The local model is writing notes for the pull requests that need a person ({explainer.pending} to go). Chat comes first.</>);
   }
-  if (explainer.lastError) lines.push(<>Notes from the local model are paused: {explainer.lastError}</>);
+  if (explainer?.lastError) lines.push(<>Notes from the local model are paused: {explainer.lastError}</>);
   if (lines.length === 0) return null;
   return (
     <section aria-label="What was checked" className="flex flex-col gap-1.5 border-t pt-4 text-xs text-muted-foreground">

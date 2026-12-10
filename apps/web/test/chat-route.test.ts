@@ -64,7 +64,7 @@ function makeApp(options: { ollama?: string[]; chat?: ChatBackend | null } = {})
   fs.mkdirSync(path.join(git, "beta", ".git"), { recursive: true });
   fs.writeFileSync(
     path.join(home, "config.toml"),
-    [`roots = ["${git}"]`, "", "[search]", "enabled = false", ...(options.ollama ? ["", "[ollama]", ...options.ollama] : []), ""].join("\n"),
+    [`roots = ["${git}"]`, "", "[search]", "enabled = false", "", "[ai]", "enabled = true", ...(options.ollama ? ["", "[ollama]", ...options.ollama] : []), ""].join("\n"),
   );
   const app = createApplication({ GITLIB_HOME: home }, undefined, null, options.chat === undefined ? fake : options.chat);
   app.refresh();

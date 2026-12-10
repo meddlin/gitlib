@@ -1,11 +1,13 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useLoaderData, useRouter } from "@tanstack/react-router";
 import { Check } from "lucide-react";
+import { useState } from "react";
 import { CloneDirectorySettings } from "#/components/clone-directory-settings";
 import { CommunityScoreSettings } from "#/components/community-score-settings";
 import { OllamaSettings } from "#/components/ollama-settings";
 import { cn } from "#/lib/utils";
 import { OPTIONAL_REPO_TABS, useRepoTabs } from "#/lib/repo-tabs";
 import { THEMES, useTheme, type ThemeId } from "#/lib/themes";
+import { saveAiSettings } from "#/server/ai";
 
 export const Route = createFileRoute("/settings")({
   head: () => ({ meta: [{ title: "Settings · Gitlib" }] }),
@@ -15,6 +17,7 @@ export const Route = createFileRoute("/settings")({
 function Settings() {
   const [theme, setTheme] = useTheme();
   const [repoTabs, setRepoTabVisible] = useRepoTabs();
+  const ai = useLoaderData({ from: "__root__" });
 
   return (
     <div className="mx-auto flex w-full flex-1 max-w-3xl flex-col gap-8 px-4 py-8 sm:px-6">
@@ -70,8 +73,67 @@ function Settings() {
 
       <CloneDirectorySettings />
 
-      <OllamaSettings />
+      <AiSettings />
+
+      {/* Everything AI below the main switch exists only while it is on. */}
+      {ai.enabled ? <OllamaSettings /> : null}
     </div>
+  );
+}
+
+/** The AI main switch. It stays on the page when off: it is the way to turn AI back on. */
+function AiSettings() {
+  const router = useRouter();
+  const ai = useLoaderData({ from: "__root__" });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async (enabled: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await saveAiSettings({ data: { enabled } });
+      if (!result.ok) setError(result.error);
+      // Reloads the root loader, so the Ask button and the sections below appear or go at once.
+      await router.invalidate();
+    } catch {
+      setError("Could not save. See the server log.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="ai-heading" className="flex flex-col gap-4">
+      <div>
+        <h2 id="ai-heading" className="text-lg font-medium">
+          AI
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          The Ask panel and the Dependabot notes written by a local model. Saved on the server, so it applies in every browser.
+        </p>
+      </div>
+      <div className="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 text-card-foreground">
+        <div className="min-w-0">
+          <div id="ai-enabled-label" className="text-sm font-medium">
+            Turn on AI features
+          </div>
+          <div className="text-xs text-muted-foreground">
+            {ai.fromEnv
+              ? `GITLIB_AI_ENABLED is set to ${ai.enabled ? "true" : "false"}, so it can only be changed there.`
+              : ai.enabled
+                ? "On. Turning it off hides every AI feature and stops the local model's background work."
+                : "Off. No AI feature is shown and the local model is never contacted."}
+          </div>
+        </div>
+        <Switch labelledBy="ai-enabled-label" checked={ai.enabled} disabled={ai.fromEnv || saving} onChange={(checked) => void save(checked)} />
+      </div>
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -79,10 +141,12 @@ function Switch({
   checked,
   onChange,
   labelledBy,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   labelledBy: string;
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -90,9 +154,10 @@ function Switch({
       role="switch"
       aria-checked={checked}
       aria-labelledby={labelledBy}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60",
         checked ? "bg-primary" : "bg-input",
       )}
     >

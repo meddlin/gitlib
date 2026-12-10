@@ -5,6 +5,7 @@ import { parse as parseToml } from "smol-toml";
 import { GitLibError } from "./errors.js";
 import { expandUser, resolvePath } from "./fsutil.js";
 import { defaultCloneDirectory, readCloneDirectory } from "./clone-directory.js";
+import { readAiSettings } from "./ai-settings.js";
 import { hostFor, readOllamaConnection } from "./ollama-connection.js";
 
 export const DEFAULT_ROOTS = ["~/git"] as const;
@@ -49,9 +50,25 @@ export interface SearchConfig {
   indexName: string;
 }
 
+/** Where the AI main switch got its value: the environment, the Settings page, config.toml, or nowhere (off). */
+export type AiSettingSource = "env" | "settings" | "config" | "default";
+
+/** The AI features as a whole. */
+export interface AiConfig {
+  /**
+   * The main switch. When false gitlib shows no AI anywhere: no Ask panel, no chat route, no Ollama settings, no
+   * Dependabot notes, and no Ollama client is created. Off by default.
+   */
+  enabled: boolean;
+  /** Where `enabled` came from; "default" means no AI setting exists anywhere yet. */
+  source: AiSettingSource;
+  /** True when GITLIB_AI_ENABLED sets the switch, which the Settings page cannot override. */
+  enabledFromEnv: boolean;
+}
+
 /** Where to find the Ollama server that answers chat questions. */
 export interface OllamaConfig {
-  /** When false, Ollama is never contacted and the chat panel says it is turned off. */
+  /** When false, Ollama is never contacted and the chat panel says it is turned off. Only used when `ai.enabled`. */
   enabled: boolean;
   host: string;
   /** "local" when `host` is this machine's own Ollama, "server" otherwise. */
@@ -79,6 +96,7 @@ export interface AppConfig {
   vscodeCommand: string[];
   ignoreDirs: ReadonlySet<string>;
   search: SearchConfig;
+  ai: AiConfig;
   ollama: OllamaConfig;
 }
 
@@ -149,6 +167,36 @@ function loadSearchConfig(raw: unknown, env: Env, configPath: string): SearchCon
   const indexName = (string("index") || DEFAULT_SEARCH_INDEX).trim();
 
   return { enabled, host, apiKey: apiKey || null, indexName };
+}
+
+/** Reads a yes/no environment variable; blank means unset. */
+function envBoolean(env: Env, name: string): boolean | undefined {
+  const value = env[name]?.trim().toLowerCase();
+  if (!value) return undefined;
+  if (["true", "1", "yes", "on"].includes(value)) return true;
+  if (["false", "0", "no", "off"].includes(value)) return false;
+  throw new ConfigError(`${name} must be true or false, not "${env[name]}".`);
+}
+
+/**
+ * The AI main switch. Precedence follows the Ollama host: the environment, then what the Settings page saved, then
+ * config.toml, then off.
+ */
+export function loadAiConfig(raw: unknown, env: Env, configPath: string, appHome: string): AiConfig {
+  if (raw !== undefined && (typeof raw !== "object" || raw === null || Array.isArray(raw))) {
+    throw new ConfigError(`Config key 'ai' must be a table in ${configPath}`);
+  }
+  const fromFile = (raw as Record<string, unknown> | undefined)?.["enabled"];
+  if (fromFile !== undefined && typeof fromFile !== "boolean") {
+    throw new ConfigError(`Config key 'ai.enabled' must be true or false in ${configPath}`);
+  }
+
+  const fromEnv = envBoolean(env, "GITLIB_AI_ENABLED");
+  if (fromEnv !== undefined) return { enabled: fromEnv, source: "env", enabledFromEnv: true };
+  const saved = readAiSettings(appHome);
+  if (saved) return { enabled: saved.enabled, source: "settings", enabledFromEnv: false };
+  if (fromFile !== undefined) return { enabled: fromFile, source: "config", enabledFromEnv: false };
+  return { enabled: false, source: "default", enabledFromEnv: false };
 }
 
 function loadOllamaConfig(raw: unknown, env: Env, configPath: string, appHome: string): OllamaConfig {
@@ -241,6 +289,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     vscodeCommand: vscodeCommandRaw,
     ignoreDirs: new Set(ignoreDirsRaw),
     search: loadSearchConfig(data["search"], env, configPath),
+    ai: loadAiConfig(data["ai"], env, configPath, appHome),
     ollama: loadOllamaConfig(data["ollama"], env, configPath, appHome),
   };
 }

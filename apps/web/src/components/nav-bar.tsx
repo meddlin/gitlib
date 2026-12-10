@@ -13,7 +13,8 @@ const LINKS = [
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
-export function NavBar({ chatOpen, onToggleChat }: { chatOpen: boolean; onToggleChat: () => void }) {
+/** `chat` is null while AI is off: there is no Ask button then. */
+export function NavBar({ chat }: { chat: { open: boolean; onToggle: () => void } | null }) {
   // Links back to Repositories bring the table's filters and sort with them.
   const library = useLibraryState();
   const dependabot = useDependabotBadge();
@@ -55,18 +56,20 @@ export function NavBar({ chatOpen, onToggleChat }: { chatOpen: boolean; onToggle
             </li>
           ))}
         </ul>
-        <button
-          type="button"
-          aria-pressed={chatOpen}
-          onClick={onToggleChat}
-          className={cn(
-            "ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring",
-            chatOpen && "bg-accent font-medium text-accent-foreground",
-          )}
-        >
-          <MessageSquare className="size-3.5" aria-hidden />
-          Ask
-        </button>
+        {chat ? (
+          <button
+            type="button"
+            aria-pressed={chat.open}
+            onClick={chat.onToggle}
+            className={cn(
+              "ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              chat.open && "bg-accent font-medium text-accent-foreground",
+            )}
+          >
+            <MessageSquare className="size-3.5" aria-hidden />
+            Ask
+          </button>
+        ) : null}
       </div>
     </nav>
   );

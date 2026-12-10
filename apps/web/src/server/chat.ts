@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { isGitLibError } from "@gitlib/core";
 import { isRemoteSlug } from "../lib/chat-protocol";
+import { requireAi } from "./ai.server";
 import { getApp } from "./gitlib.server";
 import { syncRemote, type RemoteSync } from "./repo-snapshot.server";
 
@@ -27,6 +28,7 @@ export interface ChatStatus {
 /** Whether the model server answers and what it has installed; asked each time the chat panel opens. */
 export const getChatStatus = createServerFn({ method: "GET" }).handler(async (): Promise<ChatStatus> => {
   const app = getApp();
+  requireAi(app);
   const { host, model, numCtx, mode, hostFromEnv } = app.config.ollama;
   const base = { host, mode, hostFromEnv, numCtx, models: [], defaultModel: null };
   if (!app.chat) return { ...base, enabled: false, reachable: false, error: null };
@@ -59,6 +61,7 @@ export const saveOllamaConnection = createServerFn({ method: "POST" })
     return { mode: input.mode, host: typeof input.host === "string" ? input.host : undefined };
   })
   .handler(async ({ data }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    requireAi();
     try {
       getApp().setOllamaConnection(data);
       return { ok: true };
@@ -77,4 +80,7 @@ export const syncRemoteRepo = createServerFn({ method: "POST" })
     if (!input || !isRemoteSlug(input.slug)) throw new Error("Choose a GitHub repository as owner/repo.");
     return { slug: input.slug, force: input.force === true };
   })
-  .handler(({ data }): Promise<RemoteSync> => syncRemote(data.slug, data.force));
+  .handler(({ data }): Promise<RemoteSync> => {
+    requireAi();
+    return syncRemote(data.slug, data.force);
+  });
