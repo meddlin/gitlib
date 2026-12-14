@@ -1,20 +1,22 @@
 import { Link } from "@tanstack/react-router";
-import { FolderKanban, GitBranch, GitPullRequest, ListTodo, MessageSquare, Settings } from "lucide-react";
+import { FolderKanban, GitBranch, GitPullRequest, ListTodo, MessageSquare, Settings, ShieldCheck } from "lucide-react";
 import { BUCKET_LABELS, BUCKET_ORDER } from "#/lib/dependabot";
 import { useLibraryState } from "#/lib/library-state";
 import { useDependabotBadge } from "#/lib/use-dependabot-badge";
 import { cn } from "#/lib/utils";
 
+/** `appsec` links exist only while the appsec switch is on. */
 const LINKS = [
-  { to: "/", label: "Repositories", icon: GitBranch },
-  { to: "/projects", label: "Projects", icon: FolderKanban },
-  { to: "/planning", label: "Planning", icon: ListTodo },
-  { to: "/dependabot", label: "Dependabot", icon: GitPullRequest },
-  { to: "/settings", label: "Settings", icon: Settings },
+  { to: "/", label: "Repositories", icon: GitBranch, appsec: false },
+  { to: "/projects", label: "Projects", icon: FolderKanban, appsec: false },
+  { to: "/planning", label: "Planning", icon: ListTodo, appsec: false },
+  { to: "/dependabot", label: "Dependabot", icon: GitPullRequest, appsec: false },
+  { to: "/security", label: "Security", icon: ShieldCheck, appsec: true },
+  { to: "/settings", label: "Settings", icon: Settings, appsec: false },
 ] as const;
 
-/** `chat` is null while AI is off: there is no Ask button then. */
-export function NavBar({ chat }: { chat: { open: boolean; onToggle: () => void } | null }) {
+/** `chat` is null while AI is off: there is no Ask button then. `security` is false while appsec is off: no Security link. */
+export function NavBar({ chat, security }: { chat: { open: boolean; onToggle: () => void } | null; security: boolean }) {
   // Links back to Repositories bring the table's filters and sort with them.
   const library = useLibraryState();
   const dependabot = useDependabotBadge();
@@ -26,7 +28,7 @@ export function NavBar({ chat }: { chat: { open: boolean; onToggle: () => void }
         </Link>
         {/* On a phone the links scroll sideways rather than push the Ask button off screen. */}
         <ul className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-          {LINKS.map(({ to, label, icon: Icon }) => (
+          {LINKS.filter((link) => security || !link.appsec).map(({ to, label, icon: Icon }) => (
             <li key={to}>
               <Link
                 to={to}
@@ -38,7 +40,7 @@ export function NavBar({ chat }: { chat: { open: boolean; onToggle: () => void }
                 )}
                 activeProps={{ className: "bg-accent text-accent-foreground font-medium", "aria-current": "page" }}
               >
-                {/* Five labelled links don't fit a phone's width with their icons. */}
+                {/* Five or six labelled links don't fit a phone's width with their icons. */}
                 <Icon className="size-3.5 max-sm:hidden" aria-hidden />
                 {label}
                 {to === "/dependabot" && dependabot && dependabot.actionable > 0 ? (

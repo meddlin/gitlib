@@ -9,6 +9,7 @@ COPY package.json package-lock.json ./
 COPY apps/cli/package.json apps/cli/
 COPY apps/web/package.json apps/web/
 COPY packages/core/package.json packages/core/
+COPY packages/appsec/package.json packages/appsec/
 RUN npm ci
 
 COPY tsconfig.base.json tsconfig.json ./

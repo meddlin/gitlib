@@ -105,7 +105,9 @@ const chatRequest = () =>
 
 /** Renders the real root layout (nav bar, chat panel) around the real Settings page, with the given main switch. */
 async function renderSettings(ai: AiSettingsView): Promise<string> {
-  const root = createRootRoute({ loader: () => ai, component: RootRoute.options.component as ComponentType });
+  // Appsec is a separate switch, left off here (see appsec-flag.test.tsx).
+  const appsec = { enabled: false, source: "default", fromEnv: false } as const;
+  const root = createRootRoute({ loader: () => ({ ai, appsec }), component: RootRoute.options.component as ComponentType });
   const settings = createRoute({ getParentRoute: () => root, path: "/settings", component: SettingsRoute.options.component as ComponentType });
   const router = createRouter({ routeTree: root.addChildren([settings]), history: createMemoryHistory({ initialEntries: ["/settings"] }) });
   await router.load();

@@ -6,7 +6,9 @@ import { GitLibError } from "./errors.js";
 import { expandUser, resolvePath } from "./fsutil.js";
 import { defaultCloneDirectory, readCloneDirectory } from "./clone-directory.js";
 import { readAiSettings } from "./ai-settings.js";
+import { readAppsecSettings } from "./appsec-settings.js";
 import { hostFor, readOllamaConnection } from "./ollama-connection.js";
+import type { SavedSwitch } from "./saved-switch.js";
 
 export const DEFAULT_ROOTS = ["~/git"] as const;
 export const DEFAULT_VSCODE_COMMAND = ["code", "--new-window"] as const;
@@ -50,8 +52,11 @@ export interface SearchConfig {
   indexName: string;
 }
 
+/** Where a main switch (AI, appsec) got its value: the environment, the Settings page, config.toml, or nowhere (off). */
+export type SwitchSource = "env" | "settings" | "config" | "default";
+
 /** Where the AI main switch got its value: the environment, the Settings page, config.toml, or nowhere (off). */
-export type AiSettingSource = "env" | "settings" | "config" | "default";
+export type AiSettingSource = SwitchSource;
 
 /** The AI features as a whole. */
 export interface AiConfig {
@@ -63,6 +68,23 @@ export interface AiConfig {
   /** Where `enabled` came from; "default" means no AI setting exists anywhere yet. */
   source: AiSettingSource;
   /** True when GITLIB_AI_ENABLED sets the switch, which the Settings page cannot override. */
+  enabledFromEnv: boolean;
+}
+
+/** Where the appsec switch got its value: the environment, the Settings page, config.toml, or nowhere (off). */
+export type AppsecSettingSource = SwitchSource;
+
+/** Application security as a whole. It works like the AI main switch and is independent of it. */
+export interface AppsecConfig {
+  /**
+   * The switch. When false gitlib shows and runs nothing appsec: no Security page, nav entry or repository tab, no
+   * appsec server functions or CLI commands besides `gitlib appsec status`. Appsec data, once it exists, stays in the
+   * database. Off by default.
+   */
+  enabled: boolean;
+  /** Where `enabled` came from; "default" means no appsec setting exists anywhere yet. */
+  source: AppsecSettingSource;
+  /** True when GITLIB_APPSEC_ENABLED sets the switch, which the Settings page cannot override. */
   enabledFromEnv: boolean;
 }
 
@@ -97,6 +119,7 @@ export interface AppConfig {
   ignoreDirs: ReadonlySet<string>;
   search: SearchConfig;
   ai: AiConfig;
+  appsec: AppsecConfig;
   ollama: OllamaConfig;
 }
 
@@ -178,25 +201,61 @@ function envBoolean(env: Env, name: string): boolean | undefined {
   throw new ConfigError(`${name} must be true or false, not "${env[name]}".`);
 }
 
+/** One on/off value for a whole capability (AI, appsec), and where it came from. */
+interface MainSwitch {
+  enabled: boolean;
+  source: SwitchSource;
+  enabledFromEnv: boolean;
+}
+
+/** Where a main switch is set, apart from the Settings page's file. */
+interface MainSwitchSpec {
+  /** The config.toml table whose `enabled` key holds it, e.g. "ai" for `[ai] enabled`. */
+  table: string;
+  /** The environment variable that sets it and locks the Settings page's toggle. */
+  envVar: string;
+  /** What the Settings page saved, or null. */
+  readSaved: (appHome: string) => SavedSwitch | null;
+}
+
 /**
- * The AI main switch. Precedence follows the Ollama host: the environment, then what the Settings page saved, then
+ * Reads a main switch. Precedence follows the Ollama host: the environment, then what the Settings page saved, then
  * config.toml, then off.
  */
-export function loadAiConfig(raw: unknown, env: Env, configPath: string, appHome: string): AiConfig {
+function loadMainSwitch(spec: MainSwitchSpec, raw: unknown, env: Env, configPath: string, appHome: string): MainSwitch {
   if (raw !== undefined && (typeof raw !== "object" || raw === null || Array.isArray(raw))) {
-    throw new ConfigError(`Config key 'ai' must be a table in ${configPath}`);
+    throw new ConfigError(`Config key '${spec.table}' must be a table in ${configPath}`);
   }
   const fromFile = (raw as Record<string, unknown> | undefined)?.["enabled"];
   if (fromFile !== undefined && typeof fromFile !== "boolean") {
-    throw new ConfigError(`Config key 'ai.enabled' must be true or false in ${configPath}`);
+    throw new ConfigError(`Config key '${spec.table}.enabled' must be true or false in ${configPath}`);
   }
 
-  const fromEnv = envBoolean(env, "GITLIB_AI_ENABLED");
+  const fromEnv = envBoolean(env, spec.envVar);
   if (fromEnv !== undefined) return { enabled: fromEnv, source: "env", enabledFromEnv: true };
-  const saved = readAiSettings(appHome);
+  const saved = spec.readSaved(appHome);
   if (saved) return { enabled: saved.enabled, source: "settings", enabledFromEnv: false };
   if (fromFile !== undefined) return { enabled: fromFile, source: "config", enabledFromEnv: false };
   return { enabled: false, source: "default", enabledFromEnv: false };
+}
+
+/** The AI main switch: GITLIB_AI_ENABLED, then the Settings page, then `[ai] enabled` in config.toml, then off. */
+export function loadAiConfig(raw: unknown, env: Env, configPath: string, appHome: string): AiConfig {
+  return loadMainSwitch({ table: "ai", envVar: "GITLIB_AI_ENABLED", readSaved: readAiSettings }, raw, env, configPath, appHome);
+}
+
+/**
+ * The appsec switch: GITLIB_APPSEC_ENABLED, then the Settings page, then `[appsec] enabled` in config.toml, then off.
+ * Independent of the AI switch.
+ */
+export function loadAppsecConfig(raw: unknown, env: Env, configPath: string, appHome: string): AppsecConfig {
+  return loadMainSwitch(
+    { table: "appsec", envVar: "GITLIB_APPSEC_ENABLED", readSaved: readAppsecSettings },
+    raw,
+    env,
+    configPath,
+    appHome,
+  );
 }
 
 function loadOllamaConfig(raw: unknown, env: Env, configPath: string, appHome: string): OllamaConfig {
@@ -290,6 +349,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     ignoreDirs: new Set(ignoreDirsRaw),
     search: loadSearchConfig(data["search"], env, configPath),
     ai: loadAiConfig(data["ai"], env, configPath, appHome),
+    appsec: loadAppsecConfig(data["appsec"], env, configPath, appHome),
     ollama: loadOllamaConfig(data["ollama"], env, configPath, appHome),
   };
 }

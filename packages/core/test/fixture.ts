@@ -25,8 +25,8 @@ export class Fixture {
     fs.rmSync(this.base, { recursive: true, force: true });
   }
 
-  /** `ai` writes `[ai] enabled`; left out, there is no AI setting and AI is off. */
-  writeConfig(options: { roots?: string[]; vscodeCommand?: string[]; search?: string[]; ollama?: string[]; ai?: boolean } = {}): void {
+  /** `ai` and `appsec` write `[ai] enabled` and `[appsec] enabled`; left out, there is no such setting and it is off. */
+  writeConfig(options: { roots?: string[]; vscodeCommand?: string[]; search?: string[]; ollama?: string[]; ai?: boolean; appsec?: boolean } = {}): void {
     const roots = options.roots ?? [this.gitRoot];
     fs.mkdirSync(this.appHome, { recursive: true });
     const list = (items: readonly string[]) => items.map((item) => `  "${item}",`).join("\n");
@@ -38,6 +38,7 @@ export class Fixture {
     // Keep tests away from any Meilisearch running on the developer's machine unless they opt in.
     lines.push("[search]", ...(options.search ?? ["enabled = false"]), "");
     if (options.ai !== undefined) lines.push("[ai]", `enabled = ${options.ai}`, "");
+    if (options.appsec !== undefined) lines.push("[appsec]", `enabled = ${options.appsec}`, "");
     if (options.ollama) lines.push("[ollama]", ...options.ollama, "");
     fs.writeFileSync(path.join(this.appHome, "config.toml"), lines.join("\n"), "utf-8");
   }

@@ -8,6 +8,7 @@ import { cn } from "#/lib/utils";
 import { OPTIONAL_REPO_TABS, useRepoTabs } from "#/lib/repo-tabs";
 import { THEMES, useTheme, type ThemeId } from "#/lib/themes";
 import { saveAiSettings } from "#/server/ai";
+import { saveAppsecSettings } from "#/server/appsec";
 
 export const Route = createFileRoute("/settings")({
   head: () => ({ meta: [{ title: "Settings · Gitlib" }] }),
@@ -17,7 +18,7 @@ export const Route = createFileRoute("/settings")({
 function Settings() {
   const [theme, setTheme] = useTheme();
   const [repoTabs, setRepoTabVisible] = useRepoTabs();
-  const ai = useLoaderData({ from: "__root__" });
+  const { ai } = useLoaderData({ from: "__root__" });
 
   return (
     <div className="mx-auto flex w-full flex-1 max-w-3xl flex-col gap-8 px-4 py-8 sm:px-6">
@@ -95,6 +96,8 @@ function Settings() {
 
       {/* Everything AI below the main switch exists only while it is on. */}
       {ai.enabled ? <OllamaSettings /> : null}
+
+      <AppsecSettings />
     </div>
   );
 }
@@ -102,7 +105,7 @@ function Settings() {
 /** The AI main switch. It stays on the page when off: it is the way to turn AI back on. */
 function AiSettings() {
   const router = useRouter();
-  const ai = useLoaderData({ from: "__root__" });
+  const { ai } = useLoaderData({ from: "__root__" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -145,6 +148,67 @@ function AiSettings() {
           </div>
         </div>
         <Switch labelledBy="ai-enabled-label" checked={ai.enabled} disabled={ai.fromEnv || saving} onChange={(checked) => void save(checked)} />
+      </div>
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** The appsec switch, independent of AI. It stays on the page when off: it is the way to turn appsec back on. */
+function AppsecSettings() {
+  const router = useRouter();
+  const { appsec } = useLoaderData({ from: "__root__" });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async (enabled: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await saveAppsecSettings({ data: { enabled } });
+      if (!result.ok) setError(result.error);
+      // Reloads the root loader, so the Security link and tab appear or go at once.
+      await router.invalidate();
+    } catch {
+      setError("Could not save. See the server log.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="appsec-heading" className="flex flex-col gap-4">
+      <div>
+        <h2 id="appsec-heading" className="text-lg font-medium">
+          Application security
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          The Security page and each repository's Security tab. Saved on the server, so it applies in every browser.
+        </p>
+      </div>
+      <div className="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 text-card-foreground">
+        <div className="min-w-0">
+          <div id="appsec-enabled-label" className="text-sm font-medium">
+            Turn on application security
+          </div>
+          <div className="text-xs text-muted-foreground">
+            {appsec.fromEnv
+              ? `GITLIB_APPSEC_ENABLED is set to ${appsec.enabled ? "true" : "false"}, so it can only be changed there.`
+              : appsec.enabled
+                ? "On. Turning it off hides every appsec page and tab; anything appsec has saved stays."
+                : "Off. No appsec page or tab is shown and nothing appsec runs."}
+          </div>
+        </div>
+        <Switch
+          labelledBy="appsec-enabled-label"
+          checked={appsec.enabled}
+          disabled={appsec.fromEnv || saving}
+          onChange={(checked) => void save(checked)}
+        />
       </div>
       {error ? (
         <p role="alert" className="text-sm text-destructive">

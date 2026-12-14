@@ -1,5 +1,5 @@
-import { Link, createFileRoute, notFound } from "@tanstack/react-router";
-import { ArrowLeft, CircleDot, GitPullRequest, HeartPulse, Plus } from "lucide-react";
+import { Link, createFileRoute, notFound, useLoaderData } from "@tanstack/react-router";
+import { ArrowLeft, CircleDot, GitPullRequest, HeartPulse, Plus, ShieldCheck } from "lucide-react";
 import { RepoCommunity } from "#/components/repo-community";
 import { RepoIssues } from "#/components/repo-issues";
 import { RepoNewIssue } from "#/components/repo-new-issue";
@@ -13,7 +13,7 @@ import { TechBadge } from "#/components/tech-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { getRepo } from "#/server/repos";
 
-const TABS = ["overview", "issues", "pulls", "community", "new-issue"] as const;
+const TABS = ["overview", "issues", "pulls", "community", "security", "new-issue"] as const;
 type RepoTab = (typeof TABS)[number];
 
 /** Tailwind's `xl` breakpoint, where the page widens (`xl:max-w-6xl`) to fit the community column. */
@@ -63,10 +63,17 @@ function RepoDetail() {
   const { tab: requestedTab = "overview" } = Route.useSearch();
   const navigate = Route.useNavigate();
   const [visibleTabs] = useRepoTabs();
+  // The Security tab exists only while the appsec switch is on.
+  const { appsec } = useLoaderData({ from: "__root__" });
   // Planning issues can't be filed against a linked worktree, so it has no New issue tab.
   const canPlan = !repo.isWorktree;
   // A link to a tab that has since been switched off in Settings (or that this repo lacks) lands on Overview.
-  const shown = requestedTab === "new-issue" ? canPlan : requestedTab === "overview" || visibleTabs[requestedTab];
+  const shown =
+    requestedTab === "new-issue"
+      ? canPlan
+      : requestedTab === "security"
+        ? appsec.enabled
+        : requestedTab === "overview" || visibleTabs[requestedTab];
   const tab = shown ? requestedTab : "overview";
   // With room for it, Overview shows the community profile beside the README. Mounted only then, since
   // loading the profile can ask GitHub for it; narrower windows keep it on the Community tab alone.
@@ -101,7 +108,7 @@ function RepoDetail() {
           navigate({ search: { tab: TABS.find((t) => t === next && t !== "overview") }, replace: true })
         }
       >
-        {/* Five tabs don't fit a phone's width, so the row scrolls sideways there instead of clipping. */}
+        {/* Five or more tabs don't fit a phone's width, so the row scrolls sideways there instead of clipping. */}
         <TabsList
           aria-label="Repository sections"
           className="overflow-x-auto overflow-y-hidden [scrollbar-width:none] *:shrink-0 *:whitespace-nowrap"
@@ -123,6 +130,12 @@ function RepoDetail() {
             <TabsTrigger value="community">
               <HeartPulse className="size-3.5" aria-hidden />
               Community
+            </TabsTrigger>
+          ) : null}
+          {appsec.enabled ? (
+            <TabsTrigger value="security">
+              <ShieldCheck className="size-3.5" aria-hidden />
+              Security
             </TabsTrigger>
           ) : null}
           {canPlan ? (
@@ -158,6 +171,13 @@ function RepoDetail() {
         {visibleTabs.community ? (
           <TabsContent value="community">
             <RepoCommunity relativePath={repo.relativePath} canPlan={canPlan} />
+          </TabsContent>
+        ) : null}
+        {appsec.enabled ? (
+          <TabsContent value="security">
+            <p className="py-6 text-sm text-muted-foreground">
+              Security scanning isn't built yet. This tab will show what it finds in this repository.
+            </p>
           </TabsContent>
         ) : null}
         {canPlan ? (

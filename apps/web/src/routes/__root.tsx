@@ -5,6 +5,7 @@ import { NavBar } from "#/components/nav-bar";
 import { THEME_SCRIPT, useThemeSync } from "#/lib/themes";
 import { cn } from "#/lib/utils";
 import { getAiSettings } from "#/server/ai";
+import { getAppsecSettings } from "#/server/appsec";
 import appCss from "../styles.css?url";
 
 export const Route = createRootRoute({
@@ -16,9 +17,13 @@ export const Route = createRootRoute({
     ],
     links: [{ rel: "stylesheet", href: appCss }],
   }),
-  // The AI main switch decides whether the Ask button and panel exist. Loaded here so every page has it, and
-  // reloaded on navigation and after the Settings page saves it (router.invalidate), so a change shows without a restart.
-  loader: () => getAiSettings(),
+  // The main switches decide what exists: AI the Ask button and panel, appsec the Security entries. Loaded here so
+  // every page has them, and reloaded on navigation and after the Settings page saves one (router.invalidate), so a
+  // change shows without a restart.
+  loader: async () => {
+    const [ai, appsec] = await Promise.all([getAiSettings(), getAppsecSettings()]);
+    return { ai, appsec };
+  },
   shellComponent: RootDocument,
   component: RootComponent,
 });
@@ -31,13 +36,13 @@ function RootComponent() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   // The chat lives here, above the routes, so a conversation survives moving between pages.
   const [chatOpen, setChatOpen] = useState(false);
-  const ai = Route.useLoaderData();
+  const { ai, appsec } = Route.useLoaderData();
   const open = ai.enabled && chatOpen;
   if (STANDALONE_PATHS.includes(pathname)) return <Outlet />;
   return (
     // On wide screens the page makes room for the panel (28rem, as wide as it is) instead of hiding behind it.
     <div className={cn("flex min-h-screen flex-col transition-[padding] duration-200", open && "lg:pr-[28rem]")}>
-      <NavBar chat={ai.enabled ? { open, onToggle: () => setChatOpen((value) => !value) } : null} />
+      <NavBar chat={ai.enabled ? { open, onToggle: () => setChatOpen((value) => !value) } : null} security={appsec.enabled} />
       <Outlet />
       {ai.enabled ? <ChatPanel open={open} onOpenChange={setChatOpen} /> : null}
     </div>

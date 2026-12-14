@@ -10,6 +10,7 @@ import {
 } from "./ai/index.js";
 import { DEFAULT_OLLAMA_HOST, loadConfig, type AppConfig, type Env, type OllamaConnectionMode } from "./config.js";
 import { writeAiSettings } from "./ai-settings.js";
+import { writeAppsecSettings } from "./appsec-settings.js";
 import { normalizeCloneDirectory, writeCloneDirectory } from "./clone-directory.js";
 import {
   hostFor,
@@ -186,6 +187,19 @@ export class GitLibApp {
     writeAiSettings(this.config.appHome, { enabled });
     this.config.ai = { enabled, source: "settings", enabledFromEnv: false };
     if (!this.chatInjected) this.chatBackend = this.ollamaClient();
+  }
+
+  /**
+   * Turns application security on or off and remembers the choice in the app home, where it wins over config.toml.
+   * Takes effect at once and leaves the AI switch alone. Appsec data, once it exists, stays either way. Throws if
+   * GITLIB_APPSEC_ENABLED pins the switch.
+   */
+  setAppsecEnabled(enabled: boolean): void {
+    if (this.config.appsec.enabledFromEnv) {
+      throw new GitLibError("GITLIB_APPSEC_ENABLED is set, so application security can only be turned on or off there.");
+    }
+    writeAppsecSettings(this.config.appHome, { enabled });
+    this.config.appsec = { enabled, source: "settings", enabledFromEnv: false };
   }
 
   /**

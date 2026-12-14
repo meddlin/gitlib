@@ -1,0 +1,10 @@
+/**
+ * @gitlib/appsec: gitlib's application security capability.
+ *
+ * It may import @gitlib/core; core never imports it (test/core-boundary.test.ts fails if it does). Nothing here runs
+ * or shows unless the appsec switch is on: `AppConfig.appsec` in core, set by GITLIB_APPSEC_ENABLED, the Settings
+ * page or `[appsec] enabled` in config.toml.
+ *
+ * So far there is only the switch and an empty Security page; scanning and the appsec database come in later slices.
+ */
+export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
