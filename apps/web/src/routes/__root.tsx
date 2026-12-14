@@ -1,4 +1,4 @@
-import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import { HeadContent, Outlet, Scripts, createRootRoute, useRouterState } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { ChatPanel } from "#/components/chat-panel";
 import { NavBar } from "#/components/nav-bar";
@@ -23,12 +23,17 @@ export const Route = createRootRoute({
   component: RootComponent,
 });
 
+/** Pages that stand apart from the rest of gitlib: they bring their own header and get no nav bar or chat. */
+const STANDALONE_PATHS = ["/github-usage"];
+
 function RootComponent() {
   useThemeSync();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
   // The chat lives here, above the routes, so a conversation survives moving between pages.
   const [chatOpen, setChatOpen] = useState(false);
   const ai = Route.useLoaderData();
   const open = ai.enabled && chatOpen;
+  if (STANDALONE_PATHS.includes(pathname)) return <Outlet />;
   return (
     // On wide screens the page makes room for the panel (28rem, as wide as it is) instead of hiding behind it.
     <div className={cn("flex min-h-screen flex-col transition-[padding] duration-200", open && "lg:pr-[28rem]")}>

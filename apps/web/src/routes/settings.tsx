@@ -1,5 +1,5 @@
-import { createFileRoute, useLoaderData, useRouter } from "@tanstack/react-router";
-import { Check } from "lucide-react";
+import { Link, createFileRoute, useLoaderData, useRouter } from "@tanstack/react-router";
+import { ArrowRight, Check } from "lucide-react";
 import { useState } from "react";
 import { CloneDirectorySettings } from "#/components/clone-directory-settings";
 import { CommunityScoreSettings } from "#/components/community-score-settings";
@@ -72,6 +72,24 @@ function Settings() {
       <CommunityScoreSettings />
 
       <CloneDirectorySettings />
+
+      <section aria-labelledby="github-usage-heading" className="flex flex-col gap-4">
+        <div>
+          <h2 id="github-usage-heading" className="text-lg font-medium">
+            GitHub account usage
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Actions artifact storage, caches and billing across every repository your GitHub account owns, on a page of its own.
+          </p>
+        </div>
+        <Link
+          to="/github-usage"
+          className="inline-flex w-fit items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Open GitHub usage
+          <ArrowRight className="size-3.5" aria-hidden />
+        </Link>
+      </section>
 
       <AiSettings />
 
