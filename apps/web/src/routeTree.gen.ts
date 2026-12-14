@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DependabotRouteImport } from './routes/dependabot'
+import { Route as GithubUsageRouteImport } from './routes/github-usage'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ApiChatRouteImport } from './routes/api.chat'
 import { Route as ApiRepoAssetRouteImport } from './routes/api.repo-asset'
@@ -32,6 +33,11 @@ const IndexRoute = IndexRouteImport.update({
 const DependabotRoute = DependabotRouteImport.update({
   id: '/dependabot',
   path: '/dependabot',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GithubUsageRoute = GithubUsageRouteImport.update({
+  id: '/github-usage',
+  path: '/github-usage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -98,6 +104,7 @@ const RemotesProviderSplatRoute = RemotesProviderSplatRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dependabot': typeof DependabotRoute
+  '/github-usage': typeof GithubUsageRoute
   '/settings': typeof SettingsRoute
   '/api/chat': typeof ApiChatRoute
   '/api/repo-asset': typeof ApiRepoAssetRoute
@@ -114,6 +121,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/dependabot': typeof DependabotRoute
+  '/github-usage': typeof GithubUsageRoute
   '/settings': typeof SettingsRoute
   '/api/chat': typeof ApiChatRoute
   '/api/repo-asset': typeof ApiRepoAssetRoute
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/dependabot': typeof DependabotRoute
+  '/github-usage': typeof GithubUsageRoute
   '/settings': typeof SettingsRoute
   '/api/chat': typeof ApiChatRoute
   '/api/repo-asset': typeof ApiRepoAssetRoute
@@ -149,6 +158,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/dependabot'
+    | '/github-usage'
     | '/settings'
     | '/api/chat'
     | '/api/repo-asset'
@@ -165,6 +175,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/dependabot'
+    | '/github-usage'
     | '/settings'
     | '/api/chat'
     | '/api/repo-asset'
@@ -181,6 +192,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/dependabot'
+    | '/github-usage'
     | '/settings'
     | '/api/chat'
     | '/api/repo-asset'
@@ -198,6 +210,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DependabotRoute: typeof DependabotRoute
+  GithubUsageRoute: typeof GithubUsageRoute
   SettingsRoute: typeof SettingsRoute
   ApiChatRoute: typeof ApiChatRoute
   ApiRepoAssetRoute: typeof ApiRepoAssetRoute
@@ -226,6 +239,13 @@ declare module '@tanstack/react-router' {
       path: '/dependabot'
       fullPath: '/dependabot'
       preLoaderRoute: typeof DependabotRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/github-usage': {
+      id: '/github-usage'
+      path: '/github-usage'
+      fullPath: '/github-usage'
+      preLoaderRoute: typeof GithubUsageRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -318,6 +338,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DependabotRoute: DependabotRoute,
+  GithubUsageRoute: GithubUsageRoute,
   SettingsRoute: SettingsRoute,
   ApiChatRoute: ApiChatRoute,
   ApiRepoAssetRoute: ApiRepoAssetRoute,

@@ -249,6 +249,30 @@ cannot do, and whether GraphQL `statusCheckRollup` works with one is undocumente
 may see `CI unknown` on every PR. [`docs/dependabot-watch.md`](docs/dependabot-watch.md#verify-with-your-own-token)
 has the commands that settle it.
 
+## GitHub usage
+
+`/github-usage` in the web app (linked from **Settings**) shows how much of your personal GitHub account's Actions
+storage is in use, and where. It is a page of its own, without gitlib's nav bar, because it is about the account
+rather than about your repositories; GitHub only, since a self-hosted GitLab has no such quota.
+
+On a personal account, Actions artifacts in every private repository you own share one storage pool with GitHub
+Packages (500 MB on Free, 1 GB on Pro). When it fills, every workflow that uploads an artifact fails with
+`Artifact storage quota has been hit`, whichever repository used the space. The page lists:
+
+- **Shared storage**: artifacts stored right now in private repositories, against the plan. Public repositories'
+  artifacts are free and are shown apart.
+- **This month, as GitHub bills it**: the GB-hours GitHub has billed for artifact storage since the 1st, against
+  the plan's allowance for the whole month (0.5 GB × the month's hours on Free). GitHub charges storage by the hour,
+  so a month can use up its allowance even after the space is freed.
+- **Billed by GitHub**: this month's billing report (minutes, storage and the rest).
+- **By repository**: artifacts (biggest first, with when each expires and a link to the run where GitHub lets you
+  delete it) and Actions caches, which have their own 10 GB per repository and do not count toward the pool.
+
+It needs `GITLIB_GITHUB_TOKEN` and makes a few hundred requests per scan (two or more per repository you own). The
+billing sections also need the classic token's `user` scope (or **Plan: read** on a fine-grained token); without it
+the page says so and shows the rest. The last scan is kept in the web server's memory only; **Scan now** refreshes
+it. GitHub updates its own storage figures 6–12 hours after artifacts are added or deleted.
+
 ## Planning
 
 The web app's **Planning** page (`/planning`) is a place to file and track work against any
