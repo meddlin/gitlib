@@ -293,10 +293,17 @@ The first time an issue or project uses a repo, planning gives it a permanent id
 name, or its whole path if another repo already has that name). Issues and projects point at the id, not at the
 folder, so they follow the repo when it moves:
 
-- After each scan, a repo that has gone from where planning expects it is looked for elsewhere by its **first
-  commit**. If exactly one other repo has that first commit, planning follows it there on its own. Forks and second
-  clones share a first commit, so when more than one repo could be the one that moved, nothing changes until you
-  say which.
+- After each scan, a repo that has gone from where planning expects it is looked for elsewhere by its **root
+  commit**: the first commit you reach by following first parents back from its default branch (`origin/HEAD` in a
+  clone, otherwise `main`, otherwise `master`). The branch you have checked out doesn't change it, and neither does
+  merging in an unrelated history. If exactly one other repo has that root commit, planning follows it there on its
+  own. Forks and second clones share a root commit, so when more than one repo could be the one that moved, nothing
+  changes until you say which.
+- Planning can't follow a repo whose root commit it doesn't know: a shallow clone (until you fetch its full
+  history), a repo with no default branch it recognizes, or a repo with no commits yet. Relink those by hand.
+- Older versions of gitlib picked the root commit differently. Upgrading recomputes each repo's root commit the next
+  time a scan finds the repo. A repo that had already moved is followed only when nothing else could be it.
+  Otherwise it waits for you to relink it.
 - A repo planning cannot find keeps all its issues and project memberships; they are labelled "repository not
   found" until you relink it. New issues can only be filed against repos gitlib currently sees.
 

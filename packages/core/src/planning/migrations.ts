@@ -250,6 +250,19 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX local_issues_by_epic ON local_issues (epic_id);
     `,
   },
+  {
+    version: 11,
+    name: "lineage roots",
+    sql: `
+      -- root_commit was the lowest root commit reachable from HEAD, which changes with the branch checked out and
+      -- when an unrelated history is merged in. From here on it is the repo's lineage root: the root reached by
+      -- following first parents back from the default branch. Values recorded the old way move to
+      -- legacy_root_commit and are recomputed when the repo is next found at its path. Until then the old value is
+      -- only a hint for following a repo that had already moved, and it is cleared once the lineage root is known.
+      ALTER TABLE planning_repos ADD COLUMN legacy_root_commit TEXT;
+      UPDATE planning_repos SET legacy_root_commit = root_commit, root_commit = NULL;
+    `,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

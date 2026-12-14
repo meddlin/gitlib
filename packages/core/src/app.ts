@@ -37,6 +37,7 @@ import {
 } from "./dependabot/index.js";
 import { discoverRepos } from "./discovery.js";
 import { GitLibError } from "./errors.js";
+import { hasCommit, lineageRoot } from "./lineage.js";
 import type { DiscoveredRepo, RemoteTarget, RepoDetails, RepoRecord } from "./models.js";
 import {
   LocalIssueNotFoundError,
@@ -230,10 +231,10 @@ export class GitLibApp {
   }
 
   /**
-   * Keeps planning repos pointed at their repos after a scan. A planning repo whose path is gone is relinked
-   * to the scanned repo with the same first commit, but only when that match is unambiguous: exactly one
-   * lost planning repo and exactly one unclaimed, non-worktree repo share it (forks and second clones share a
-   * first commit too). Anything else is left for `relinkPlanningRepo`. Archived repos are left where they are.
+   * Keeps planning repos pointed at their repos after a scan. A planning repo whose path is gone is relinked to
+   * the scanned repo with the same lineage root, but only when that match is unambiguous: exactly one unclaimed,
+   * non-worktree repo has it and no other lost planning repo could be that repo (forks and second clones share a
+   * lineage root too). Anything else is left for `relinkPlanningRepo`. Archived repos are left where they are.
    */
   private reconcilePlanningRepos(repositories: readonly RepoRecord[]): void {
     const planned = this.planning.listRepos().filter((repo) => repo.archivedAt === null);
@@ -245,47 +246,69 @@ export class GitLibApp {
       if (record && repo.rootCommit === null) this.fingerprint(repo, record);
     }
 
-    const lost = planned.filter((repo) => !byPath.has(repo.path) && repo.rootCommit !== null);
+    // Read after fingerprinting: a repo found at its path has just swapped its old-style root for its lineage root.
+    const legacy = this.planning.legacyRootCommits();
+    const lost = planned.filter((repo) => !byPath.has(repo.path) && (repo.rootCommit !== null || legacy.has(repo.id)));
     if (lost.length === 0) return;
 
     // Archived repos still own their paths, so a repo that moved is never handed one of them.
     const claimed = new Set(this.planning.listRepos().map((repo) => repo.path));
-    const found = new Map<string, RepoRecord[]>();
-    for (const record of repositories) {
-      if (record.isWorktree || claimed.has(record.relativePath)) continue;
+    const candidates = repositories.filter((record) => !record.isWorktree && !claimed.has(record.relativePath));
+    const byRoot = new Map<string, RepoRecord[]>();
+    for (const record of candidates) {
       const root = this.rootCommitOf(record);
-      if (root) found.set(root, [...(found.get(root) ?? []), record]);
+      if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), record]);
     }
 
+    // Every repo each lost planning repo could be.
+    const options = lost.map((repo) => ({
+      repo,
+      matches:
+        repo.rootCommit !== null
+          ? (byRoot.get(repo.rootCommit) ?? [])
+          : this.legacyMatches(legacy.get(repo.id)!, byRoot, candidates),
+    }));
     const now = utcNow();
-    for (const repo of lost) {
-      const matches = found.get(repo.rootCommit!) ?? [];
-      const rivals = lost.filter((other) => other.rootCommit === repo.rootCommit);
-      if (matches.length === 1 && rivals.length === 1) this.planning.moveRepo(repo.id, matches[0]!.relativePath, null, now);
+    for (const { repo, matches } of options) {
+      const match = matches.length === 1 ? matches[0]! : null;
+      if (!match || options.filter((other) => other.matches.includes(match)).length !== 1) continue;
+      this.planning.moveRepo(repo.id, match.relativePath, this.rootCommitOf(match), now);
     }
   }
 
   /**
-   * The repo's first commit (the lowest, if unrelated histories were merged), cached in gitlib.db because
-   * walking a long history is slow. Null when git cannot tell, e.g. a repo with no commits yet.
+   * The repos a lost planning repo might be when all it has is a root commit recorded before lineage roots (the
+   * lowest root reachable from HEAD). For a repo with a single root that is also its lineage root, so the repo whose
+   * lineage root it is matches. But it may instead be the root of an unrelated history the repo had merged in, and
+   * then the repo that matches is a clone of that other history while the one that moved is elsewhere. So when one
+   * repo matches, every other repo holding that commit at all is returned with it, which leaves the choice to the
+   * user rather than attaching the planning repo to the wrong one.
    */
+  private legacyMatches(
+    legacyRoot: string,
+    byRoot: ReadonlyMap<string, readonly RepoRecord[]>,
+    candidates: readonly RepoRecord[],
+  ): RepoRecord[] {
+    const matches = [...(byRoot.get(legacyRoot) ?? [])];
+    if (matches.length !== 1) return matches;
+    const run = (command: readonly string[]) => this.system.runCommand(command);
+    const holders = candidates.filter((record) => record !== matches[0] && hasCommit(record.absolutePath, legacyRoot, run));
+    return [...matches, ...holders];
+  }
+
+  /** The repo's lineage root (see `lineageRoot`), cached in gitlib.db because walking a long history is slow. */
   private rootCommitOf(record: RepoRecord): string | null {
     const cached = this.store.rootCommit(record.id);
     if (cached) return cached;
-    let result;
-    try {
-      result = this.system.runCommand(["git", "-C", record.absolutePath, "rev-list", "--max-parents=0", "HEAD"]);
-    } catch {
-      return null;
-    }
-    if (result.status !== 0) return null;
-    const root = result.stdout.split("\n").map((line) => line.trim()).filter((line) => /^[0-9a-f]{40,64}$/.test(line)).sort()[0];
-    if (!root) return null;
-    this.store.saveRootCommit(record.id, root);
+    const root = lineageRoot(record.absolutePath, (command) => this.system.runCommand(command));
+    if (root) this.store.saveRootCommit(record.id, root);
     return root;
   }
 
-  /** Records the first commit of a planning repo that does not have one yet, so a later move can be followed. */
+  /**
+   * Records the lineage root of a planning repo that does not have one yet, so a later move can be followed. This is
+   * also what replaces a root recorded the old way, the next time the repo is found at its path.
+   */
   private fingerprint(repo: PlanningRepo, record: RepoRecord): void {
     if (repo.rootCommit !== null) return;
     const root = this.rootCommitOf(record);

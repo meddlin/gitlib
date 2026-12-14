@@ -782,7 +782,7 @@ export class PlanningStore {
   }
 
   /**
-   * Points a planning repo at the path the repo now lives at, with its first commit if known. Its issues and
+   * Points a planning repo at the path the repo now lives at, with its lineage root if known. Its issues and
    * project memberships follow it. Throws `RepoPathTakenError` if another planning repo has that path.
    */
   moveRepo(id: number, repoPath: string, rootCommit: string | null, now: string): PlanningRepo {
@@ -790,12 +790,12 @@ export class PlanningStore {
       const current = this.requireRepo(db, id);
       if (current.path === repoPath && (rootCommit === null || current.rootCommit === rootCommit)) return current;
       try {
-        db.prepare("UPDATE planning_repos SET path = ?, root_commit = COALESCE(?, root_commit), updated_at = ? WHERE id = ?").run(
-          repoPath,
-          rootCommit,
-          now,
-          id,
-        );
+        db.prepare(
+          `UPDATE planning_repos
+           SET path = ?1, root_commit = COALESCE(?2, root_commit),
+               legacy_root_commit = CASE WHEN ?2 IS NULL THEN legacy_root_commit END, updated_at = ?3
+           WHERE id = ?4`,
+        ).run(repoPath, rootCommit, now, id);
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
         const holder = db.prepare("SELECT slug FROM planning_repos WHERE path = ?").get(repoPath) as { slug: string } | undefined;
@@ -805,11 +805,27 @@ export class PlanningStore {
     });
   }
 
-  /** Records the repo's first commit, which is how it is recognized after a move. Not a user edit, so no timestamp. */
+  /**
+   * Records the repo's lineage root, which is how it is recognized after a move, and drops any root recorded the
+   * old way. Not a user edit, so no timestamp.
+   */
   setRepoRootCommit(id: number, rootCommit: string): void {
     this.transaction((db) => {
       this.requireRepo(db, id);
-      db.prepare("UPDATE planning_repos SET root_commit = ? WHERE id = ?").run(rootCommit, id);
+      db.prepare("UPDATE planning_repos SET root_commit = ?, legacy_root_commit = NULL WHERE id = ?").run(rootCommit, id);
+    });
+  }
+
+  /**
+   * Root commits recorded before planning used lineage roots (schema 11), by planning repo id, for repos whose
+   * lineage root is not known yet. Each is the lowest root that was reachable from HEAD, so it is only a hint.
+   */
+  legacyRootCommits(): Map<number, string> {
+    return this.withConnection((db) => {
+      const rows = db
+        .prepare("SELECT id, legacy_root_commit FROM planning_repos WHERE legacy_root_commit IS NOT NULL AND root_commit IS NULL")
+        .all() as { id: number; legacy_root_commit: string }[];
+      return new Map(rows.map((row) => [Number(row.id), row.legacy_root_commit]));
     });
   }
 
