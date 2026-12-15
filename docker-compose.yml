@@ -57,8 +57,11 @@ services:
 
   # Full-text search. Its index is derived from the scan, so it is not part of backups: a fresh volume is
   # rebuilt the first time the web app loads (or with `gitlib reindex`).
+  # Pinned by digest, resolved from Docker Hub's official `getmeili/meilisearch` repository. Docker uses the digest; the
+  # tag says which release it is, for people and for Dependabot. To upgrade, replace both together, taking the digest
+  # from the official registry (`docker buildx imagetools inspect getmeili/meilisearch:vX.Y.Z`), never from a mirror.
   meilisearch:
-    image: getmeili/meilisearch:v1.60.0
+    image: getmeili/meilisearch:v1.60.0@sha256:baad19324a589607f2d3782923ebbfecc20c1fd57e09a2491234256d35f269c3
     container_name: gitlib-meilisearch
     restart: unless-stopped
     environment:
