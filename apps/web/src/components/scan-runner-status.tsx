@@ -66,7 +66,12 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
           <Dot ok={false} />
           <span>
             <span className="font-medium text-red-700 dark:text-red-400">Not reachable.</span> {status.error}
-            {where}
+            {status.urlFromEnv ? (
+              <>
+                {" "}
+                The address comes from <code className={code}>GITLIB_SCAN_RUNNER_URL</code>.
+              </>
+            ) : null}
           </span>
         </p>
         <p className="text-muted-foreground">

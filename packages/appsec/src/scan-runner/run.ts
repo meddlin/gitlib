@@ -38,8 +38,9 @@ export async function runScanJob(runner: ScanRunner, request: JobRequest, option
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options: RunScanJobOptions = {}): Promise<JobResult> {
   const { signal, onLog } = options;
   const { jobId } = request;
-  await runner.submit(request, signal);
   try {
+    // Inside the try: an abort while the request is in flight may still leave the job on the runner.
+    await runner.submit(request, signal);
     const done = await followToDone(runner, jobId, options);
     if (done.state !== "succeeded") throw new ScanJobFailedError(jobId, done.state, done.error ?? null);
     const result = await runner.result(jobId, signal);

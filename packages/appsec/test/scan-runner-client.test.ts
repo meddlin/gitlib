@@ -279,6 +279,28 @@ describe("runScanJob", () => {
     await expect(pending).rejects.toThrow("page closed");
     expect(runner.cancelled).toEqual(["sbom-1"]);
   });
+
+  it("cancels too when the caller aborts while the job is being handed over", async () => {
+    const runner = new FakeScanRunner();
+    const controller = new AbortController();
+    const submit = runner.submit.bind(runner);
+    runner.submit = async (request) => {
+      await submit(request);
+      controller.abort(new Error("page closed"));
+      throw new DOMException("aborted", "AbortError");
+    };
+    await expect(runScanJob(runner, SBOM_JOB, { signal: controller.signal })).rejects.toThrow("aborted");
+    expect(runner.cancelled).toEqual(["sbom-1"]);
+  });
+
+  it("does not cancel anything when the runner refuses the job", async () => {
+    const runner = new FakeScanRunner();
+    runner.submit = async () => {
+      throw new ScanRunnerBusyError("The scan runner refused job sbom-1: Job sbom-1 already exists.");
+    };
+    await expect(runScanJob(runner, SBOM_JOB)).rejects.toBeInstanceOf(ScanRunnerBusyError);
+    expect(runner.cancelled).toEqual([]);
+  });
 });
 
 describe("runnerRepoPath", () => {
