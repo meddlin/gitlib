@@ -127,7 +127,8 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
       {tags.length > 0 ? (
         <section className="grid gap-2" aria-labelledby="tags-heading">
           <h3 id="tags-heading" className="text-sm font-semibold">
-            Tags ({tags.reduce((sum, commit) => sum + commit.refs.filter((ref) => ref.kind === "tag").length, 0)})
+            {tipIsBranch && tip!.refs.some((ref) => ref.kind === "tag") ? "Other tags" : "Tags"} (
+            {tags.reduce((sum, commit) => sum + commit.refs.filter((ref) => ref.kind === "tag").length, 0)})
           </h3>
           <div className="divide-y border-y">
             {tags.map((commit) => (

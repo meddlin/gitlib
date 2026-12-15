@@ -10,8 +10,13 @@ export const Route = createFileRoute("/api/dependabot/start")({
       POST: async (): Promise<Response> => {
         const { ensureBackground } = await import("../server/dependabot.server");
         ensureBackground();
-        const { syncAppsecBackground } = await import("../server/appsec-scan.server");
-        syncAppsecBackground();
+        try {
+          const { syncAppsecBackground } = await import("../server/appsec-scan.server");
+          syncAppsecBackground();
+        } catch (error) {
+          // The Dependabot schedule is started either way; the Security pages start the scan schedule when opened.
+          console.warn("Could not start the appsec scan schedule:", error instanceof Error ? error.message : error);
+        }
         return new Response(null, { status: 204 });
       },
     },

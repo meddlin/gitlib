@@ -348,7 +348,8 @@ describe("the scan schedule", () => {
 
     expect(await schedule.tick()).toBe("scanned");
     expect(synced).toEqual(["all"]);
-    expect(lastCompletedScheduledPass(fx.db)).toMatchObject({ outcome: "ok" });
+    const full = lastCompletedScheduledPass(fx.db);
+    expect(full).toMatchObject({ outcome: "ok" });
     expect(await schedule.tick()).toBe("idle");
 
     // Watched since the last pass and never scanned: a pass for it alone.
@@ -357,6 +358,8 @@ describe("the scan schedule", () => {
     expect(await schedule.tick()).toBe("scanned");
     expect(synced).toEqual(["all", [beta]]);
     expect(scanAttemptsOf(fx.db, beta!)).toHaveLength(1);
+    // A pass over new copies alone does not move the next full pass.
+    expect(lastCompletedScheduledPass(fx.db)?.id).toBe(full!.id);
     expect(await schedule.tick()).toBe("idle");
 
     later(SCAN_INTERVAL_MS);

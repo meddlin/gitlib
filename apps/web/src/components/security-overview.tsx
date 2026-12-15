@@ -266,7 +266,7 @@ function CoverageRow({ row }: { row: CoverageRowView }) {
           <span className="font-mono font-medium">{row.path}</span>
         )}
         <Badge variant={status.variant}>{status.text}</Badge>
-        {row.tip && row.status !== "cant-scan" && row.tip.state !== "not-scanned" && row.tip.state !== "scan-failed" ? (
+        {row.tip && row.status !== "cant-scan" && !["not-scanned", "scan-failed", "scanning"].includes(row.tip.state) ? (
           <StateBadge state={row.tip.state} count={row.tip.vulnerable} />
         ) : null}
       </p>

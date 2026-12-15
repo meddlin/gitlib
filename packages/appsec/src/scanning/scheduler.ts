@@ -58,7 +58,10 @@ export interface ScanSchedulerState {
   running: "scan" | "rematch" | null;
 }
 
-/** The newest scheduled pass that ran to its end without stopping early: what the interval counts from. */
+/**
+ * The newest scheduled pass over every watched copy that ran to its end without stopping early: what the interval
+ * counts from. A pass over newly watched copies only does not count.
+ */
 export function lastCompletedScheduledPass(db: AppsecDatabase): RecordedRun | null {
   const id = db.read(
     (conn) =>
@@ -66,6 +69,7 @@ export function lastCompletedScheduledPass(db: AppsecDatabase): RecordedRun | nu
         .prepare(
           `SELECT id FROM recording_runs
            WHERE kind = 'job' AND source = ? AND json_extract(detail, '$.trigger') = 'schedule'
+             AND json_extract(detail, '$.copies') IS NULL
              AND outcome IN ('ok', 'partial') AND json_extract(outcome_detail, '$.stopped') IS NULL
            ORDER BY started_at DESC LIMIT 1`,
         )
