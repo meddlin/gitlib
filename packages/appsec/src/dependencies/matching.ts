@@ -347,7 +347,7 @@ interface ResultRow {
 export function matchesAsOf(db: AppsecDatabase, query: MatchesQuery = {}): SbomMatch[] {
   const { sql, params } = asOfSql(SBOM_MATCHES, {
     asOf: query.asOf,
-    ...(query.sbom === undefined ? {} : { where: "sbom_sha256 = ?", params: [query.sbom] }),
+    ...(query.sbom === undefined ? {} : { keys: { sbom_sha256: query.sbom } }),
   });
   return db.read((conn) => {
     const matches = conn.prepare(sql).all(...params) as unknown as MatchRow[];

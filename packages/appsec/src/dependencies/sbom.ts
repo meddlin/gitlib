@@ -332,15 +332,15 @@ const toSbomRecord = (row: SbomRow): SbomRecord => ({
 
 type AsOf = Pick<AsOfQuery, "asOf">;
 
-function readSboms(db: AppsecDatabase, query: AsOf, where?: string, params: SQLInputValue[] = []): SbomRecord[] {
+function readSboms(db: AppsecDatabase, query: AsOf, keys?: Record<string, SQLInputValue>): SbomRecord[] {
   // Not SELECT *: the documents can be large, and listing SBOMs does not need them.
-  const { sql, params: all } = asOfSql(SBOMS, { ...query, ...(where ? { where, params } : {}) });
+  const { sql, params: all } = asOfSql(SBOMS, { ...query, ...(keys ? { keys } : {}) });
   return db.read((conn) => (conn.prepare(`SELECT ${SBOM_COLUMNS} FROM (${sql})`).all(...all) as unknown as SbomRow[]).map(toSbomRecord));
 }
 
 /** The SBOM stored under `sha256`, if gitlib had stored it by `query.asOf` (default: now). */
 export function getSbom(db: AppsecDatabase, sha256: string, query: AsOf = {}): SbomRecord | null {
-  return readSboms(db, query, "sha256 = ?", [sha256])[0] ?? null;
+  return readSboms(db, query, { sha256 })[0] ?? null;
 }
 
 /** Every SBOM stored by `query.asOf` (default: now), oldest first. */
@@ -350,7 +350,7 @@ export function listSboms(db: AppsecDatabase, query: AsOf = {}): SbomRecord[] {
 
 /** The document stored under `sha256` (credentials taken out of its URLs), or null. */
 export function getSbomDocument(db: AppsecDatabase, sha256: string, query: AsOf = {}): CycloneDxDocument | null {
-  const { sql, params } = asOfSql(SBOMS, { ...query, where: "sha256 = ?", params: [sha256] });
+  const { sql, params } = asOfSql(SBOMS, { ...query, keys: { sha256 } });
   const row = db.read((conn) => conn.prepare(`SELECT document FROM (${sql})`).get(...params) as { document: string } | undefined);
   return row ? (JSON.parse(row.document) as CycloneDxDocument) : null;
 }
@@ -372,7 +372,7 @@ interface ComponentRow {
 
 /** The normalised component list of the SBOM stored under `sha256`, in order; empty if it is not stored. */
 export function getSbomComponents(db: AppsecDatabase, sha256: string, query: AsOf = {}): SbomComponent[] {
-  const rows = db.readAsOf<ComponentRow>(SBOM_COMPONENTS, { ...query, where: "sbom_sha256 = ?", params: [sha256] });
+  const rows = db.readAsOf<ComponentRow>(SBOM_COMPONENTS, { ...query, keys: { sbom_sha256: sha256 } });
   return rows
     .map((row) => ({
       position: Number(row.position),
