@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Stopped } from "../src/exec.js";
 import { CopyTooLarge, Git, RepoError } from "../src/repo.js";
-import { BASE_ENV, cleanTemps, fake, FAKE_GIT, git, tempDir } from "./helpers.js";
+import { BASE_ENV, cleanTemps, fake, FAKE_GIT, FAKE_TAR, git, NODE, tempDir } from "./helpers.js";
 
 let mount: string;
 let repo: string;
@@ -204,6 +204,20 @@ describe("Git.copyCommit", () => {
     git(repo, "add", ".");
     git(repo, "commit", "-qm", "big");
     await expect(copy(plainGit(), git(repo, "rev-parse", "HEAD"), "octo/demo", 64 * 1024)).rejects.toThrow(CopyTooLarge);
+  });
+
+  it("lets git finish when tar stops reading at the end of the archive", async () => {
+    // bsdtar exits at the end-of-archive marker, and on a busy machine git can still be running then, or writing its
+    // padding. Neither may fail the copy: git is read to its end, and its own exit code counts.
+    const g = new Git({
+      command: await fake(FAKE_GIT, work, { archive: "slow-exit" }),
+      tar: [NODE, FAKE_TAR],
+      baseEnv: BASE_ENV,
+      killGraceMs: 200,
+    });
+    const result = await copy(g, second);
+    expect(await listFiles(result.dir)).toEqual(["package.json", "requirements.txt"]);
+    expect(await readFile(join(result.dir, "requirements.txt"), "utf8")).toBe("jinja2==2.10\n");
   });
 
   it("reports a failing git archive", async () => {

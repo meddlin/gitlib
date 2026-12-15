@@ -1,9 +1,9 @@
 // A wrapper around the real `git` that records every call and can make `git archive` misbehave. Takes its script from
 // `--fake-script <path>` (see fake-syft.mjs).
 //
-// Script: { log: path (one JSON line per call), archive?: "fail" | "hang" | "flood" }
+// Script: { log: path (one JSON line per call), archive?: "fail" | "hang" | "flood" | "slow-exit" }
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeSync } from "node:fs";
 
 const argv = process.argv.slice(2);
 const scriptPath = argv[argv.indexOf("--fake-script") + 1];
@@ -36,6 +36,15 @@ if (args.includes("archive") && script.archive) {
     };
     write();
     await new Promise(() => {});
+  }
+  if (script.archive === "slow-exit") {
+    // The real archive, then, a moment later, another record of zero padding and a clean exit: a git that is slow to
+    // finish, as on a busy machine, and still writing after a tar that stops at the end-of-archive marker has exited.
+    const real = spawnSync("git", args, { stdio: "inherit" });
+    if (real.status !== 0) process.exit(real.status ?? 1);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    writeSync(1, Buffer.alloc(10240));
+    process.exit(0);
   }
 }
 

@@ -20,7 +20,7 @@ import { mkdir, mkdtemp, readdir, readlink, realpath, rm, stat, unlink, writeFil
 import { tmpdir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import type { Readable } from "node:stream";
-import { Transform, type TransformCallback } from "node:stream";
+import { Transform, Writable, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { formatBytes, groupStopper, runTool, Stopped, tail, toolEnv, type Env } from "./exec.js";
 
@@ -200,12 +200,18 @@ export class Git {
     const stoppers = [groupStopper(git, this.killGraceMs), groupStopper(tar, this.killGraceMs)];
     const stopAll = () => stoppers.forEach((s) => s.stop());
     signal.addEventListener("abort", stopAll, { once: true });
+    // A tar that failed has no use for the rest of the archive. One that exited cleanly may only have stopped reading
+    // at the end-of-archive marker, and git is left to finish (see TarInput).
+    tar.once("error", stopAll);
+    tar.once("exit", (code) => {
+      if (code !== 0) stopAll();
+    });
     const gitErr = stderrTail(git.stderr!);
     const tarErr = stderrTail(tar.stderr!);
 
     const limit = new ByteLimit(maxBytes);
     let pipeError: unknown;
-    const piping = pipeline(git.stdout!, limit, tar.stdin!).catch((error: unknown) => {
+    const piping = pipeline(git.stdout!, limit, new TarInput(tar.stdin!)).catch((error: unknown) => {
       pipeError = error;
       stopAll();
     });
@@ -222,9 +228,9 @@ export class Git {
       throw new Error(`git archive failed: ${tail(gitErr()) || `exit code ${gitExit.code}`}`);
     }
     if (tarExit.code !== 0) throw new Error(`tar failed: ${tail(tarErr()) || `exit code ${tarExit.code}`}`);
-    if (gitExit.code !== 0) throw new Error("git archive was stopped");
-    // Both exited cleanly. A broken pipe at this point only means tar stopped reading after the end of the archive,
-    // before git's trailing padding.
+    if (gitExit.code !== 0) throw new Error(`git archive was stopped by ${gitExit.signal}`);
+    // TarInput never fails, so this is reading git's output going wrong.
+    if (pipeError) throw new Error(`Reading git archive's output failed: ${(pipeError as Error).message}`);
     return limit.bytes;
   }
 
@@ -325,11 +331,47 @@ class ByteLimit extends Transform {
   }
 }
 
-function exitOf(child: ChildProcess): Promise<{ code: number | null; error?: Error }> {
+/**
+ * The end of the pipe from git into tar's stdin. tar may stop reading and exit as soon as it has read the end-of-archive
+ * marker, before git has written the padding after it or exited: bsdtar (macOS, libarchive) does, GNU tar reads on to
+ * the end. That is not an error, and git must not pay for it. Once tar's stdin is closed, what git still writes is read
+ * and dropped (ByteLimit still counts it), so git finishes on its own and its exit code is what says how it went.
+ * Closing git's stdout instead would kill git with SIGPIPE mid-write, and stopping git would kill it with SIGTERM if it
+ * had not exited yet: a complete copy reported as "git archive was stopped".
+ */
+class TarInput extends Writable {
+  constructor(private readonly stdin: Writable) {
+    super();
+    // EPIPE once tar has exited. The stream is destroyed with it, which is all that _write needs to know.
+    stdin.on("error", () => {});
+  }
+
+  override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    // `writable` turns false when tar's stdin is closed: tar has exited (Node destroys the stream) or the pipe broke.
+    if (!this.stdin.writable || this.stdin.write(chunk)) {
+      callback();
+      return;
+    }
+    const resume = () => {
+      this.stdin.off("drain", resume);
+      this.stdin.off("close", resume);
+      callback();
+    };
+    this.stdin.on("drain", resume);
+    this.stdin.on("close", resume);
+  }
+
+  override _final(callback: (error?: Error | null) => void): void {
+    if (this.stdin.writable) this.stdin.end();
+    callback();
+  }
+}
+
+function exitOf(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }> {
   return new Promise((resolve) => {
     let error: Error | undefined;
     child.on("error", (e) => (error = e));
-    child.on("close", (code) => resolve(error ? { code, error } : { code }));
+    child.on("close", (code, signal) => resolve(error ? { code, signal, error } : { code, signal }));
   });
 }
 
