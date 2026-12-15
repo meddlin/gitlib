@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { appsecSettingsPath, createApplication, loadConfig, writeAiSettings, writeAppsecSettings } from "../src/index.js";
+import { APPSEC_DATABASE_FILE, appsecSettingsPath, createApplication, loadConfig, writeAiSettings, writeAppsecSettings } from "../src/index.js";
 import { Fixture } from "./fixture.js";
 
 let fx: Fixture;
@@ -107,5 +107,17 @@ describe("setAppsecEnabled", () => {
     const app = createApplication(fx.env({ GITLIB_APPSEC_ENABLED: "false" }));
     expect(() => app.setAppsecEnabled(true)).toThrow(/GITLIB_APPSEC_ENABLED/);
     expect(fs.existsSync(appsecSettingsPath(fx.appHome))).toBe(false);
+  });
+});
+
+describe("appsec.db", () => {
+  it("is named in the app home, but core never creates it, whatever the switch says", () => {
+    fx.writeConfig({ appsec: true });
+    const app = createApplication(fx.env());
+    app.refresh();
+    app.setAppsecEnabled(false);
+    app.setAppsecEnabled(true);
+    expect(app.config.appsecDbPath).toBe(`${fx.appHome}/${APPSEC_DATABASE_FILE}`);
+    expect(fs.existsSync(app.config.appsecDbPath)).toBe(false);
   });
 });

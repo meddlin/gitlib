@@ -231,5 +231,28 @@ been open longer than the policy in force when it opened allows. (SLAs are not i
    snapshots. OSV does publish a change feed, `modified_id.csv`.
 3. **Retention.** Fact tables grow for good. Decide later whether old scan observations are summarised, and how that
    is recorded.
-4. **Scans in progress.** Whether a scan's recording is written when it starts (and its outcome added as a second
-   row) or only when it finishes.
+4. **Scans in progress:** answered 2026-12-14 by `docs/appsec-v1-plan.md`, and built as described under "As built".
+   A job writes a start row when it begins and an outcome row when it ends.
+
+## As built (E2)
+
+The storage above is built in `packages/appsec/src/db` (`@gitlib/appsec`). Where it differs from the sketches:
+
+- **A job's outcome is its own `recordings` row.** `AppsecDatabase.start` writes a start row (`outcome` NULL) and
+  `finish` appends an outcome row whose `start_id` names it, with the job's facts in the same transaction. Facts
+  reference the row written with them, so a scan's results are recorded when it finished, not when it started. A
+  start row with no outcome row is a job that has not finished. Something done in one write (your decision, a
+  skipped attempt) is one row with its outcome. The `recording_runs` view gives one row per job.
+- **The database enforces the clock.** A trigger refuses a `recorded_at` that is not later than every earlier one,
+  and a `CHECK` refuses any time not in `toISOString()` form, which would sort wrongly as text.
+- **`INSERT OR REPLACE` gets past the sketch's triggers.** SQLite deletes the replaced row without firing delete
+  triggers unless `recursive_triggers` is on, so every appsec connection turns it on.
+- **A purge cannot skip its recording.** `purge_in_progress` holds the purge's start row. Triggers refuse to open
+  the gate without that row and to close it before the outcome row (what went from which table, and why) is
+  written.
+- **Fact tables are checked.** Every table but `purge_in_progress` and derived tables (named `derived_…`) must get
+  `appendOnlySql(table)` and have `id` and `recording_id`, or the migration that adds it rolls back.
+  `currentViewSql` makes the `*_current` view, and `readAsOf` / `asOfSql` read as of any recorded and valid time.
+- **Backups include `appsec.db`** whenever it exists, whether appsec is on or off. Core names the file
+  (`APPSEC_DATABASE_FILE`) and never imports appsec. A restore of a backup without it leaves the current file.
+

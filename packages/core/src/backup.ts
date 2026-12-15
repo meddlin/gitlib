@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import { getAppHome, type Env } from "./config.js";
+import { APPSEC_DATABASE_FILE, getAppHome, type Env } from "./config.js";
 import { GitLibError } from "./errors.js";
 import { expandUser } from "./fsutil.js";
 import { LATEST_SCHEMA_VERSION, schemaVersion } from "./planning/migrations.js";
@@ -20,10 +20,20 @@ export const BACKUP_FORMAT_VERSION = 1;
 
 const MANIFEST_FILE = "manifest.json";
 const CONFIG_FILE = "config.toml";
-/** Both hold user data: `gitlib.db` has notes, descriptions and favorites next to the rebuildable scan tables. */
-const DATABASE_FILES = ["gitlib.db", "planning.db"] as const;
+/**
+ * All hold user data: `gitlib.db` has notes, descriptions and favorites next to the rebuildable scan tables, and
+ * `appsec.db` holds appsec's facts, which record when gitlib learned something and cannot be recreated later.
+ */
+const DATABASE_FILES: readonly string[] = ["gitlib.db", "planning.db", APPSEC_DATABASE_FILE];
+/** Every gitlib home has these once the app has been opened, so a full backup without one of them is refused. */
+const REQUIRED_DATA_FILES: readonly string[] = [CONFIG_FILE, "gitlib.db", "planning.db"];
+/**
+ * Backed up whenever they exist, and not missed when they don't. `appsec.db` only exists once appsec has stored
+ * something, and it is backed up whether appsec is on or off now: turning appsec off keeps its data.
+ */
+const OPTIONAL_DATA_FILES: readonly string[] = [APPSEC_DATABASE_FILE];
 /** Everything a backup captures. The search index is derived (`gitlib reindex`) and is not included. */
-export const BACKUP_DATA_FILES: readonly string[] = [CONFIG_FILE, ...DATABASE_FILES];
+export const BACKUP_DATA_FILES: readonly string[] = [...REQUIRED_DATA_FILES, ...OPTIONAL_DATA_FILES];
 
 const ARCHIVE_MEMBERS: ReadonlySet<string> = new Set([MANIFEST_FILE, ...BACKUP_DATA_FILES]);
 const ARCHIVE_NAME = /^gitlib-backup-\d{8}T\d{6}Z\.tar\.gz$/;
@@ -44,6 +54,11 @@ export interface BackupManifest {
   appHome: string;
   /** `PRAGMA user_version` of the planning database, or null when it was not captured. */
   planningSchemaVersion: number | null;
+  /**
+   * `PRAGMA user_version` of `appsec.db`, or null when the backup has none. Missing from backups made before appsec
+   * had a database. Restore does not check it: appsec refuses to open a database newer than it understands.
+   */
+  appsecSchemaVersion?: number | null;
   files: BackupFileEntry[];
   /** Row counts, so a restore can be eyeballed: `{ issues: 12, projects: 3, notes: 5, … }`. */
   summary: Record<string, number>;
@@ -73,6 +88,11 @@ export interface RestoreResult {
   /** The archive holding what was there before, or null when the target was empty. */
   safetyBackup: string | null;
   restored: string[];
+  /**
+   * Data files in the app home that the archive does not hold, left as they were: say, an `appsec.db` when the
+   * backup was taken before appsec stored anything. They are in the safety copy too.
+   */
+  kept: string[];
 }
 
 /** Where `gitlib backup create` writes and `restore` saves what it replaces: `GITLIB_BACKUP_DIR`, else `<app home>/backups`. */
@@ -121,12 +141,19 @@ function count(db: DatabaseSync, sql: string): number | undefined {
   }
 }
 
-function summarize(dir: string, present: ReadonlySet<string>): { summary: Record<string, number>; planningVersion: number | null } {
+interface Summary {
+  summary: Record<string, number>;
+  planningVersion: number | null;
+  appsecVersion: number | null;
+}
+
+function summarize(dir: string, present: ReadonlySet<string>): Summary {
   const summary: Record<string, number> = {};
   const add = (key: string, value: number | undefined) => {
     if (value !== undefined) summary[key] = value;
   };
   let planningVersion: number | null = null;
+  let appsecVersion: number | null = null;
 
   if (present.has("gitlib.db")) {
     withDatabase(path.join(dir, "gitlib.db"), (db) => {
@@ -143,12 +170,19 @@ function summarize(dir: string, present: ReadonlySet<string>): { summary: Record
       add("projects", count(db, "SELECT COUNT(*) AS n FROM projects"));
     });
   }
-  return { summary, planningVersion };
+  if (present.has(APPSEC_DATABASE_FILE)) {
+    // Read as a plain SQLite file: core never imports @gitlib/appsec. A renamed table only drops the count.
+    withDatabase(path.join(dir, APPSEC_DATABASE_FILE), (db) => {
+      appsecVersion = schemaVersion(db);
+      add("recordings", count(db, "SELECT COUNT(*) AS n FROM recordings"));
+    });
+  }
+  return { summary, planningVersion, appsecVersion };
 }
 
 /**
- * Writes a verified `.tar.gz` of gitlib's user data (`config.toml`, `gitlib.db`, `planning.db`) plus a
- * `manifest.json` with checksums and row counts. The databases are snapshotted with SQLite's
+ * Writes a verified `.tar.gz` of gitlib's user data (`config.toml`, `gitlib.db`, `planning.db`, and `appsec.db`
+ * when it exists) plus a `manifest.json` with checksums and row counts. The databases are snapshotted with SQLite's
  * `VACUUM INTO`, so this is safe while the web app is running. The finished archive is verified before it
  * is moved into place. Never overwrites an existing file.
  */
@@ -157,7 +191,7 @@ export function createBackup(appHome: string, destination: string, options: Back
   if (fs.existsSync(target)) throw new BackupError(`Cannot back up to ${target}: the file already exists.`);
 
   const present = BACKUP_DATA_FILES.filter((name) => fs.existsSync(path.join(appHome, name)));
-  const missing = BACKUP_DATA_FILES.filter((name) => !present.includes(name));
+  const missing = REQUIRED_DATA_FILES.filter((name) => !present.includes(name));
   if (present.length === 0 || (missing.length > 0 && !options.partial)) {
     throw new BackupError(
       `Nothing to back up in ${appHome}: missing ${missing.join(", ")}. Is GITLIB_HOME pointing at the right place?`,
@@ -170,11 +204,11 @@ export function createBackup(appHome: string, destination: string, options: Back
     for (const name of present) {
       const source = path.join(appHome, name);
       const staged = path.join(staging, name);
-      if ((DATABASE_FILES as readonly string[]).includes(name)) snapshotDatabase(source, staged);
+      if (DATABASE_FILES.includes(name)) snapshotDatabase(source, staged);
       else fs.copyFileSync(source, staged);
     }
 
-    const { summary, planningVersion } = summarize(staging, new Set(present));
+    const { summary, planningVersion, appsecVersion } = summarize(staging, new Set(present));
     const manifest: BackupManifest = {
       format: BACKUP_FORMAT_VERSION,
       createdAt: (options.now ?? new Date()).toISOString(),
@@ -182,6 +216,7 @@ export function createBackup(appHome: string, destination: string, options: Back
       hostname: os.hostname(),
       appHome,
       planningSchemaVersion: planningVersion,
+      appsecSchemaVersion: appsecVersion,
       files: present.map((name) => {
         const file = path.join(staging, name);
         return { name, bytes: fs.statSync(file).size, sha256: sha256(file) };
@@ -269,7 +304,7 @@ function openBackup(archive: string, { checkSchema = true } = {}): OpenedBackup 
       if (fs.statSync(file).size !== entry.bytes || sha256(file) !== entry.sha256) {
         throw new BackupError(`${entry.name} does not match its checksum; the archive is corrupt or was modified.`);
       }
-      if ((DATABASE_FILES as readonly string[]).includes(entry.name)) {
+      if (DATABASE_FILES.includes(entry.name)) {
         const result = withDatabase(file, (db) => (db.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check);
         if (result !== "ok") throw new BackupError(`${entry.name} failed SQLite's integrity check: ${result}`);
       }
@@ -326,14 +361,17 @@ export function restoreBackup(archive: string, appHome: string, options: Restore
     for (const { name } of opened.manifest.files) {
       const staged = path.join(appHome, `.${name}.restoring`);
       fs.copyFileSync(path.join(opened.dir, name), staged);
-      if ((DATABASE_FILES as readonly string[]).includes(name)) {
+      if (DATABASE_FILES.includes(name)) {
         // A leftover journal from the old database must never be replayed into the new one.
         for (const suffix of ["-wal", "-shm", "-journal"]) fs.rmSync(path.join(appHome, `${name}${suffix}`), { force: true });
       }
       fs.renameSync(staged, path.join(appHome, name));
       restored.push(name);
     }
-    return { manifest: opened.manifest, safetyBackup, restored };
+    // Files the archive does not hold stay as they are. Deleting an appsec.db the archive never had would lose
+    // appsec history outside its one recorded purge path, and the safety copy above holds them either way.
+    const kept = BACKUP_DATA_FILES.filter((name) => !restored.includes(name) && fs.existsSync(path.join(appHome, name)));
+    return { manifest: opened.manifest, safetyBackup, restored, kept };
   } finally {
     opened.cleanup();
   }

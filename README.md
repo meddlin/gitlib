@@ -154,8 +154,14 @@ places; the first one that is set wins:
    enabled = true
    ```
 
-`gitlib appsec status` says whether appsec is on and which of these set it. Turning the switch off only hides appsec:
-once appsec keeps data of its own, that data stays in the database and is there again when you turn it back on. The
+`gitlib appsec status` says whether appsec is on and which of these set it.
+
+Appsec keeps its data in its own file, `appsec.db`, next to `planning.db` in the app home (`~/.git-library`, or the
+`gitlib-data` volume in Docker). Nothing writes to it yet: it is created the first time appsec stores something
+(scans come in the next slice), and it is opened only while the switch is on. Turning the switch off only hides
+appsec: the file stays where it is, its data is there again when you turn appsec back on, and backups include it
+either way. Appsec never changes or deletes what it has recorded; it adds new rows, so it can say what it knew at
+any past time (see [`docs/appsec-time-model.md`](docs/appsec-time-model.md)). The
 design is in [`docs/appsec-platform.md`](docs/appsec-platform.md), and the build plan in
 [`docs/appsec-v1-plan.md`](docs/appsec-v1-plan.md).
 
@@ -565,7 +571,8 @@ scripts/backup.sh                           # -> backups/gitlib-backup-<timestam
 scripts/restore.sh backups/gitlib-backup-<timestamp>.tar.gz
 ```
 
-A backup holds `config.toml`, `gitlib.db` (notes, descriptions, favorites) and `planning.db`, with checksums.
+A backup holds `config.toml`, `gitlib.db` (notes, descriptions, favorites), `planning.db` and, once appsec has
+stored something, `appsec.db`, with checksums.
 Archives are verified when written and again before a restore, and a restore first saves what it replaces.
 Restoring a local backup into the homelab instance is the intended way to promote data between them. The full
 procedure, scheduling, off-site copies, disaster recovery and troubleshooting are in
