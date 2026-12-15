@@ -136,8 +136,51 @@ services:
       # One clone per job, deleted when the job ends.
       - agent-scratch:/scratch
 
+  # Runs the appsec scanners: Syft makes an SBOM of a clean copy of one commit, OSV-Scanner matches SBOMs against OSV
+  # database snapshots the runner keeps (see docs/runbook.md, "Appsec scan runner"). Only started with the appsec
+  # profile: COMPOSE_PROFILES=appsec in .env. Like agent-worker it publishes no port; only `web` talks to it, over the
+  # Compose network, at http://scan-runner:4200. It sees the repositories read-only, has none of gitlib's tokens and no
+  # Docker socket, and runs as an unprivileged user with every capability dropped and a read-only root filesystem.
+  scan-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.scan-runner
+    image: gitlib-scan-runner:latest
+    container_name: gitlib-scan-runner
+    profiles: [appsec]
+    restart: unless-stopped
+    # tini as PID 1 reaps the scanner processes the runner stops on cancel or timeout.
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    environment:
+      TZ: ${TZ:-UTC}
+      # Blank = the defaults described in .env.example.
+      GITLIB_SCAN_OSV_ECOSYSTEMS: ${GITLIB_SCAN_OSV_ECOSYSTEMS:-}
+      GITLIB_SCAN_OSV_REFRESH_HOURS: ${GITLIB_SCAN_OSV_REFRESH_HOURS:-}
+      GITLIB_SCAN_JOB_TIMEOUT_SECONDS: ${GITLIB_SCAN_JOB_TIMEOUT_SECONDS:-}
+      GITLIB_SCAN_MAX_OUTPUT_MB: ${GITLIB_SCAN_MAX_OUTPUT_MB:-}
+      GITLIB_SCAN_MAX_COPY_MB: ${GITLIB_SCAN_MAX_COPY_MB:-}
+    volumes:
+      # The same folder `web` mounts at /home/node/git, read-only: scans never write to your repositories. Jobs name a
+      # repository by its path inside this folder.
+      - ${GITLIB_REPOS:-${HOME}/git}:/repos:ro
+      # OSV database snapshots (one all.zip per ecosystem, refreshed at most daily). Not part of gitlib backups: a
+      # fresh volume downloads them again.
+      - scan-osv-db:/osv-db
+      # One clean copy of a commit per job, deleted when the job ends, and recent job results.
+      - scan-scratch:/scratch
+
 volumes:
   gitlib-data:
   meili-data:
   agent-home:
   agent-scratch:
+  scan-osv-db:
+  scan-scratch:
