@@ -128,7 +128,7 @@ describe("appsec migrations", () => {
   });
 
   it("requires migrations numbered 1, 2, 3 in order", () => {
-    const skipped = [...APPSEC_MIGRATIONS, { ...WITH_EXAMPLE[WITH_EXAMPLE.length - 1]!, version: 5 }];
+    const skipped = [...APPSEC_MIGRATIONS, { ...WITH_EXAMPLE[WITH_EXAMPLE.length - 1]!, version: APPSEC_MIGRATIONS.length + 2 }];
     expect(() => fx.open(skipped)).toThrow(/numbered 1, 2, 3/);
   });
 });

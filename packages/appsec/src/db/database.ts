@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from "node:sqlite";
 import { GitLibError, type AppConfig } from "@gitlib/core";
-import { isAppendOnly, PURGE_GATE_TABLE, readAsOf, sqlIdentifier, type AsOfQuery, type FactTable } from "./facts.js";
+import { isAppendOnly, PURGE_GATE_TABLE, readAsOf, SCAN_LEASES_TABLE, sqlIdentifier, type AsOfQuery, type FactTable } from "./facts.js";
 import { ACTOR_KINDS, APPSEC_MIGRATIONS, appsecSchemaVersion, migrateAppsec, type AppsecMigration } from "./migrations.js";
 import { nextRecordedAt } from "./time.js";
 
@@ -112,6 +112,19 @@ export interface PurgeResult {
   removed: { table: string; rows: number }[];
 }
 
+/** A live claim on something, such as the scans of one copy. */
+export interface Lease {
+  /** What is claimed: a copy key, or the name of a job that must not run twice at once (`rematch`). */
+  subject: string;
+  /** Who holds it: the actor, the process and a random part, so two holders in one process differ. */
+  holder: string;
+  takenAt: string;
+  /** When the claim lapses unless its holder renews it. */
+  expiresAt: string;
+}
+
+export type LeaseResult = { acquired: true; lease: Lease } | { acquired: false; heldBy: Lease };
+
 /** The parts of `AppConfig` appsec.db needs. The switch is read again before every operation. */
 export type AppsecDatabaseConfig = Pick<AppConfig, "appsec" | "appsecDbPath">;
 
@@ -163,6 +176,20 @@ const toRecording = (row: RecordingRow): Recording => ({
   startId: row.start_id === null ? null : Number(row.start_id),
   detail: parseDetail(row.detail),
 });
+
+interface LeaseRow {
+  subject: string;
+  holder: string;
+  taken_at: string;
+  expires_at: string;
+}
+
+const toLease = (row: LeaseRow): Lease => ({ subject: row.subject, holder: row.holder, takenAt: row.taken_at, expiresAt: row.expires_at });
+
+function readLease(db: DatabaseSync, subject: string): Lease | null {
+  const row = db.prepare(`SELECT * FROM ${SCAN_LEASES_TABLE} WHERE subject = ?`).get(subject) as LeaseRow | undefined;
+  return row ? toLease(row) : null;
+}
 
 /**
  * Opens appsec.db, creating it and bringing its schema up to date on first use. Throws `AppsecDisabledError`
@@ -241,6 +268,11 @@ export class AppsecDatabase {
 
   schemaVersion(): number {
     return this.read(appsecSchemaVersion);
+  }
+
+  /** gitlib's clock as appsec.db uses it: for comparing with recorded times (a test's clock in tests). */
+  now(): Date {
+    return this.clock();
   }
 
   /** Must run inside `transaction`: the newest time is read and the row written under the same write lock. */
@@ -329,6 +361,52 @@ export class AppsecDatabase {
       const recording = this.insertRecording(db, { ...rest, outcome, startId: null });
       const result = write ? write(this.factWriter(db, recording)) : (undefined as T);
       return { recording, result };
+    });
+  }
+
+  // ---- leases: who is scanning what now, shared by the CLI and the web server (`lease_scans`) ----
+
+  /**
+   * Claims `subject` for `holder` until `ttlMs` from now, unless someone else holds a claim that has not lapsed. A
+   * holder that crashed cannot block the subject for longer than its claim. Taken inside `BEGIN IMMEDIATE`, so two
+   * processes cannot both get it.
+   */
+  acquireLease(subject: string, holder: string, ttlMs: number): LeaseResult {
+    const now = this.clock();
+    return this.transaction((db) => {
+      const current = readLease(db, subject);
+      if (current && current.holder !== holder && Date.parse(current.expiresAt) > now.getTime()) return { acquired: false, heldBy: current };
+      const lease: Lease = { subject, holder, takenAt: now.toISOString(), expiresAt: new Date(now.getTime() + ttlMs).toISOString() };
+      db.prepare(
+        `INSERT INTO ${SCAN_LEASES_TABLE} (subject, holder, taken_at, expires_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (subject) DO UPDATE SET holder = excluded.holder, taken_at = excluded.taken_at, expires_at = excluded.expires_at`,
+      ).run(lease.subject, lease.holder, lease.takenAt, lease.expiresAt);
+      return { acquired: true, lease };
+    });
+  }
+
+  /** Extends `holder`'s claim on `subject` to `ttlMs` from now. False when it no longer holds it (it lapsed and was taken). */
+  renewLease(subject: string, holder: string, ttlMs: number): boolean {
+    const now = this.clock();
+    return this.transaction((db) => {
+      const result = db
+        .prepare(`UPDATE ${SCAN_LEASES_TABLE} SET expires_at = ? WHERE subject = ? AND holder = ?`)
+        .run(new Date(now.getTime() + ttlMs).toISOString(), subject, holder);
+      return Number(result.changes) > 0;
+    });
+  }
+
+  /** Gives the claim back. Does nothing when `holder` no longer holds it. */
+  releaseLease(subject: string, holder: string): void {
+    this.transaction((db) => void db.prepare(`DELETE FROM ${SCAN_LEASES_TABLE} WHERE subject = ? AND holder = ?`).run(subject, holder));
+  }
+
+  /** The claims that have not lapsed, by subject. */
+  currentLeases(): Map<string, Lease> {
+    const now = this.clock().toISOString();
+    return this.read((db) => {
+      const rows = db.prepare(`SELECT * FROM ${SCAN_LEASES_TABLE} WHERE expires_at > ? ORDER BY subject`).all(now) as unknown as LeaseRow[];
+      return new Map(rows.map((row) => [row.subject, toLease(row)]));
     });
   }
 

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { GitLibError } from "@gitlib/core";
 import { DEPENDENCIES_SCHEMA_SQL } from "../dependencies/schema.js";
+import { SCANNING_SCHEMA_SQL } from "../scanning/schema.js";
 import {
   COPY_LINEAGES,
   COPY_REMOTES,
@@ -240,6 +241,12 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
     version: 3,
     name: "SBOMs, advisory versions and match runs (E5a)",
     sql: DEPENDENCIES_SCHEMA_SQL,
+  },
+  // ---- E5b (dependencies and SBOM, commit half): which SBOM each scanned commit has, and scan leases ----
+  {
+    version: 4,
+    name: "SBOM observations and scan leases (E5b)",
+    sql: SCANNING_SCHEMA_SQL,
   },
 ];
 

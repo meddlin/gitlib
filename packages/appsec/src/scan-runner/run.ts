@@ -8,6 +8,17 @@ import { ScanJobFailedError, ScanRunnerError, type ScanRunner } from "./client.j
 export const WEB_REPOS_DIR = "/home/node/git";
 
 /**
+ * The folder the runner mounts at /repos, as this process sees it: GITLIB_SCAN_REPOS_DIR, else `WEB_REPOS_DIR`. Only
+ * set it when gitlib runs outside its container (development) against a runner that mounts some other folder.
+ */
+export function scanReposDirFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const raw = env["GITLIB_SCAN_REPOS_DIR"]?.trim();
+  if (!raw) return WEB_REPOS_DIR;
+  if (!path.posix.isAbsolute(raw)) throw new ScanRunnerError(`GITLIB_SCAN_REPOS_DIR must be an absolute path, like ${WEB_REPOS_DIR}.`);
+  return raw;
+}
+
+/**
  * A repository's path as the runner names it: relative to the repos folder both containers mount. Null when the
  * repository is not inside `reposDir`, or its path is one the runner refuses (see `isSafeRepoPath`).
  */

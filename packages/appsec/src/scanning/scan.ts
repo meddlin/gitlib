@@ -1,0 +1,504 @@
+// The scan pipeline (E5 step 1): scans the default-branch tip and every tag of watched copies, once per commit, through
+// the scan runner, and matches each new SBOM.
+//
+// A pass is one `job` recording (start row, then an outcome row saying what happened to each copy). Within it:
+//
+// - the identities are synced first (lineage, refs, moved clones), so the pass scans the refs as they are now;
+// - a copy that can't be scanned (no lineage, not found, outside the folder the runner reads) gets a one-shot `scan`
+//   recording with outcome `skipped` and the reason, so coverage shows it; it is not recorded again while the reason
+//   stays the same;
+// - a copy that can is claimed with a lease (shared with the CLI), so two scans of one copy never overlap;
+// - each commit a ref points at that has no SBOM yet (from any copy: a commit's tree is the same in every clone) is one
+//   `scan` job recording: the start row when the runner's job is handed over, then `ok` with the SBOM (stored once per
+//   content) and an `sbom_observations` row written in the same transaction, or `failed` with why;
+// - each new SBOM is matched at once (`matchSbom`, its own `match` recordings).
+//
+// Scans always read a clean copy of the commit (`git archive` in the runner), never the working folder.
+
+import { randomBytes } from "node:crypto";
+import { GitLibError, type RepoRecord } from "@gitlib/core";
+import { AppsecDisabledError, type Actor, type Lease, type RecordingOutcome } from "../db/database.js";
+import { normaliseSbom, writeSbom } from "../dependencies/sbom.js";
+import { AppsecMatchError, latestMatch, matchSbom } from "../dependencies/matching.js";
+import { clientActor, listWatched, type WatchedRepo } from "../identities/watch.js";
+import { copyLineages, readerOf, refsOf, type FactReader } from "../identities/read.js";
+import { syncIdentities, type IdentityContext } from "../identities/sync.js";
+import type { LocalCopyKey } from "../identities/keys.js";
+import { ScanJobFailedError, type ScanRunner } from "../scan-runner/client.js";
+import type { SbomResult } from "../scan-runner/contract.js";
+import { runnerRepoPath, runScanJob, WEB_REPOS_DIR } from "../scan-runner/run.js";
+import { latestMatchAttempts, sbomsOfCommits, scanAttemptsOf, type ScanFailure, type ScanTrigger } from "./attempts.js";
+import { SBOM_OBSERVATIONS } from "./schema.js";
+
+/** What scanning needs: identity work's context plus the scan runner and the folder it reads repositories from. */
+export interface ScanContext extends IdentityContext {
+  runner: ScanRunner;
+  /** The folder the runner mounts at /repos, as this process sees it. Default: `WEB_REPOS_DIR` (/home/node/git). */
+  reposDir?: string;
+}
+
+/** Scheduled passes are gitlib's own work; Scan now is the person who pressed it. */
+export const SCAN_JOB_ACTOR: Actor = "job:scan";
+export const MATCH_JOB_ACTOR: Actor = "job:match";
+export const SCAN_PASS_SOURCE = "gitlib scan (default-branch tips and tags)";
+
+/** A copy's lease lapses this long after its holder last renewed it; a running pass renews it every third of that. */
+export const SCAN_LEASE_TTL_MS = 15 * 60_000;
+/** At most this many commits of one copy per pass, tip first and then the newest tags; the rest wait for the next. */
+export const MAX_COMMITS_PER_PASS = 20;
+/** A scheduled pass leaves a commit the scanner failed on alone for this long; Scan now tries again at once. */
+export const FAILED_COMMIT_RETRY_MS = 24 * 60 * 60_000;
+
+/** The actor of a pass started by `trigger`. */
+export const scanActorFor = (trigger: ScanTrigger): Actor => (trigger === "schedule" ? SCAN_JOB_ACTOR : clientActor(trigger));
+const matchActorFor = (trigger: ScanTrigger): Actor => (trigger === "schedule" ? MATCH_JOB_ACTOR : clientActor(trigger));
+
+export interface ScanPassOptions {
+  trigger: ScanTrigger;
+  /** Only these watched copies. Default: every watched copy. */
+  copies?: readonly LocalCopyKey[];
+  /**
+   * The identity sync to run first. Default: `syncIdentities` for the same copies. The web app passes its own, which
+   * waits for a Sync now already running instead of running beside it. Null skips the sync.
+   */
+  sync?: ((copies: readonly LocalCopyKey[] | undefined) => Promise<unknown>) | null;
+  signal?: AbortSignal;
+  /** Each thing the pass does, as it happens (the CLI prints them). */
+  onEvent?: (event: ScanEvent) => void;
+  maxCommitsPerCopy?: number;
+  leaseTtlMs?: number;
+}
+
+export type ScanEvent =
+  | { type: "copy"; copy: string; path: string; commits: number; remaining: number }
+  | { type: "commit"; copy: string; path: string; commit: string; refs: string[]; outcome: "ok" | "failed"; sbom: string | null; error: string | null }
+  | { type: "match"; sbom: string; outcome: RecordingOutcome; results: number | null; error: string | null }
+  | { type: "skipped"; copy: string; path: string; reason: string }
+  | { type: "busy"; copy: string; path: string; heldBy: Lease }
+  | { type: "up-to-date"; copy: string; path: string };
+
+export type CopyScanStatus =
+  /** Scanned at least one commit, or matched a stored SBOM. */
+  | "scanned"
+  /** Every ref's commit already had an SBOM. */
+  | "up-to-date"
+  /** It can't be scanned; `reason` says why. */
+  | "skipped"
+  /** Someone else (the CLI, another pass) holds its lease. */
+  | "busy"
+  /** Nothing it tried worked. */
+  | "failed"
+  /** The pass stopped before its turn. */
+  | "not-attempted";
+
+export interface CopyScanSummary {
+  copy: string;
+  path: string;
+  status: CopyScanStatus;
+  reason: string | null;
+  scanned: { commit: string; refs: string[]; sbom: string }[];
+  failed: { commit: string; refs: string[]; error: string; failure: ScanFailure }[];
+  matched: { sbom: string; outcome: RecordingOutcome; results: number }[];
+  matchFailed: { sbom: string; error: string }[];
+  /** Commits left for a later pass: over the per-pass limit, or waiting after a recent failure. */
+  remaining: number;
+}
+
+export interface ScanPassSummary {
+  /** The pass's start row. */
+  passId: number;
+  trigger: ScanTrigger;
+  outcome: RecordingOutcome;
+  copies: CopyScanSummary[];
+  /** Why the pass stopped before the end (the runner could not be reached), or null. */
+  stopped: string | null;
+}
+
+/** The pass could not go on: the runner did not answer, refused work, or the pass was aborted. */
+class StopPass extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** A job id the runner accepts ([A-Za-z0-9_-], at most 128), unique per scan. */
+export const sbomJobId = (commit: string): string => `sbom-${commit.slice(0, 12)}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+
+const tagOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
+/** A commit to scan and the refs that point at it. */
+export interface RefTarget {
+  commit: string;
+  refs: string[];
+}
+
+/**
+ * The commits a copy's followed refs point at, default-branch tip first, then tags newest version first (by name,
+ * numbers compared as numbers), each with every ref that points at it.
+ */
+export function refTargets(read: FactReader, copy: string): RefTarget[] {
+  const lineage = copyLineages(read).get(copy);
+  if (!lineage) return [];
+  const refs = refsOf(read, copy);
+  const ordered = [
+    ...(refs.has(lineage.default_branch) ? [lineage.default_branch] : []),
+    ...[...refs.keys()].filter((ref) => ref.startsWith("refs/tags/")).sort((a, b) => tagOrder.compare(b, a)),
+  ];
+  const byCommit = new Map<string, string[]>();
+  for (const ref of ordered) {
+    const commit = refs.get(ref)!.commit_sha;
+    byCommit.set(commit, [...(byCommit.get(commit) ?? []), ref]);
+  }
+  return [...byCommit].map(([commit, list]) => ({ commit, refs: list }));
+}
+
+/** Why a found repository can't be scanned through the runner, or null when it can. */
+function runnerPathProblem(record: RepoRecord | undefined, reposDir: string): { path: string } | { problem: string } {
+  if (!record) return { problem: "can't be scanned: it was not found where gitlib last saw it." };
+  const path = runnerRepoPath(record.absolutePath, reposDir);
+  if (path === null) {
+    return {
+      problem: `can't be scanned: it is not inside ${reposDir}, the repository folder the scan runner reads (GITLIB_REPOS on the host).`,
+    };
+  }
+  return { path };
+}
+
+interface PassState {
+  ctx: ScanContext;
+  passId: number;
+  trigger: ScanTrigger;
+  actor: Actor;
+  matchActor: Actor;
+  signal: AbortSignal | undefined;
+  onEvent: (event: ScanEvent) => void;
+  maxCommits: number;
+  leaseTtlMs: number;
+  holder: string;
+}
+
+/**
+ * One scan pass over the watched copies (or `options.copies`): sync identities, then scan each copy's tip and tags
+ * whose commits have no SBOM yet, and match the new SBOMs. Recorded as a job; returns what happened to each copy. When
+ * the runner cannot be reached the pass stops (`stopped`), recording the commit it was on as failed and leaving the
+ * remaining copies for the next pass. Throws only when the pass itself cannot run: appsec turned off, or aborted.
+ */
+export async function runScanPass(ctx: ScanContext, options: ScanPassOptions): Promise<ScanPassSummary> {
+  const { trigger } = options;
+  const actor = scanActorFor(trigger);
+  const start = ctx.db.start({
+    kind: "job",
+    actor,
+    source: SCAN_PASS_SOURCE,
+    detail: { trigger, ...(options.copies ? { copies: [...options.copies] } : {}) },
+  });
+  const state: PassState = {
+    ctx,
+    passId: start.id,
+    trigger,
+    actor,
+    matchActor: matchActorFor(trigger),
+    signal: options.signal,
+    onEvent: options.onEvent ?? (() => undefined),
+    maxCommits: options.maxCommitsPerCopy ?? MAX_COMMITS_PER_PASS,
+    leaseTtlMs: options.leaseTtlMs ?? SCAN_LEASE_TTL_MS,
+    holder: `${actor}:${process.pid}:${randomBytes(4).toString("hex")}`,
+  };
+
+  const copies: CopyScanSummary[] = [];
+  let stopped: string | null = null;
+  try {
+    const sync = options.sync === undefined ? (copies?: readonly LocalCopyKey[]) => syncIdentities(ctx, { copies, trigger }) : options.sync;
+    if (sync) await sync(options.copies);
+    options.signal?.throwIfAborted();
+
+    const wanted = options.copies ? new Set<string>(options.copies) : null;
+    const repos = listWatched(ctx).filter((repo) => !wanted || wanted.has(repo.copy));
+    const records = new Map(ctx.app.loadRepositories().map((record) => [record.relativePath, record]));
+    for (const repo of repos) {
+      if (stopped !== null) {
+        copies.push(emptySummary(repo, "not-attempted", stopped));
+        continue;
+      }
+      try {
+        copies.push(await scanCopy(state, repo, records.get(repo.path)));
+      } catch (error) {
+        if (!(error instanceof StopPass)) throw error;
+        stopped = error.reason;
+        const summary = (error as StopPass & { summary?: CopyScanSummary }).summary;
+        copies.push(summary ?? emptySummary(repo, "failed", stopped));
+      }
+    }
+  } catch (error) {
+    try {
+      ctx.db.finish(start, "failed", { detail: { trigger, error: message(error), copies: compact(copies) } });
+    } catch {
+      // Appsec was switched off meanwhile: the start row with no outcome says the pass stopped.
+    }
+    throw error;
+  }
+
+  const scannedAny = copies.some((copy) => copy.scanned.length > 0 || copy.matched.length > 0);
+  const failedAny = copies.some((copy) => copy.failed.length > 0 || copy.matchFailed.length > 0);
+  const outcome: RecordingOutcome = stopped !== null ? (scannedAny ? "partial" : "failed") : failedAny ? "partial" : "ok";
+  ctx.db.finish(start, outcome, { detail: { trigger, copies: compact(copies), ...(stopped === null ? {} : { stopped }) } });
+  return { passId: start.id, trigger, outcome, copies, stopped };
+}
+
+const emptySummary = (repo: Pick<WatchedRepo, "copy" | "path">, status: CopyScanStatus, reason: string | null): CopyScanSummary => ({
+  copy: repo.copy,
+  path: repo.path,
+  status,
+  reason,
+  scanned: [],
+  failed: [],
+  matched: [],
+  matchFailed: [],
+  remaining: 0,
+});
+
+/** What a pass's outcome row says about each copy: enough for coverage, not every commit. */
+function compact(copies: readonly CopyScanSummary[]) {
+  return copies.slice(0, 500).map((copy) => ({
+    copy: copy.copy,
+    path: copy.path,
+    status: copy.status,
+    ...(copy.reason ? { reason: copy.reason } : {}),
+    scanned: copy.scanned.length,
+    failed: copy.failed.length,
+    matched: copy.matched.length,
+    matchFailed: copy.matchFailed.length,
+    ...(copy.remaining > 0 ? { remaining: copy.remaining } : {}),
+  }));
+}
+
+/** Records that `copy` was skipped, unless its newest scan recording already says so for the same reason. */
+function recordSkip(state: PassState, repo: WatchedRepo, reason: string): void {
+  const { db } = state.ctx;
+  const newest = scanAttemptsOf(db, repo.copy, { limit: 1 })[0];
+  if (newest?.outcome === "skipped" && newest.reason === reason) return;
+  db.record({
+    kind: "scan",
+    actor: state.actor,
+    source: SCAN_PASS_SOURCE,
+    outcome: "skipped",
+    detail: { copy: repo.copy, path: repo.path, reason, trigger: state.trigger, pass: state.passId },
+  });
+}
+
+interface Plan {
+  targets: RefTarget[];
+  /** Commits left for later: over the limit, or waiting after a recent failure. */
+  remaining: number;
+  /** SBOMs at the copy's refs that should be matched now. */
+  unmatched: string[];
+}
+
+/** What a copy needs, read from the facts as they stand. */
+function planCopy(state: PassState, copy: string): Plan {
+  const { db } = state.ctx;
+  const all = refTargets(readerOf(db), copy);
+  const observed = sbomsOfCommits(db, all.map((target) => target.commit));
+  const missing = all.filter((target) => !observed.has(target.commit));
+
+  // A scheduled pass leaves alone commits the scanner itself failed on recently; they would only fail again.
+  let waiting = 0;
+  let due = missing;
+  if (state.trigger === "schedule" && missing.length > 0) {
+    const newest = new Map<string, { outcome: RecordingOutcome | null; failure: ScanFailure | null; endedAt: string | null }>();
+    for (const attempt of scanAttemptsOf(db, copy, { limit: 1000 })) {
+      if (attempt.commit && !newest.has(attempt.commit)) newest.set(attempt.commit, attempt);
+    }
+    const cutoff = db.now().getTime() - FAILED_COMMIT_RETRY_MS;
+    due = missing.filter((target) => {
+      const last = newest.get(target.commit);
+      const recent = last?.outcome === "failed" && last.failure === "job" && last.endedAt !== null && Date.parse(last.endedAt) > cutoff;
+      if (recent) waiting++;
+      return !recent;
+    });
+  }
+
+  const targets = due.slice(0, state.maxCommits);
+  return { targets, remaining: due.length - targets.length + waiting, unmatched: needsMatch(state, [...observed.values()].map((o) => o.sbom)) };
+}
+
+/**
+ * Which of `sboms` (already stored) to match now: those never matched successfully. A scheduled pass leaves out one
+ * whose match was tried and failed (the daily re-match tries it again); Scan now tries every one.
+ */
+function needsMatch(state: PassState, sboms: readonly string[]): string[] {
+  const { db } = state.ctx;
+  const unmatched = [...new Set(sboms)].filter((sbom) => latestMatch(db, sbom) === null);
+  if (state.trigger !== "schedule") return unmatched;
+  const tried = latestMatchAttempts(db, unmatched);
+  return unmatched.filter((sbom) => !tried.has(sbom));
+}
+
+/** Scans one watched copy under its lease. Throws StopPass (with the copy's summary so far) when the runner fails. */
+async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord | undefined): Promise<CopyScanSummary> {
+  const { ctx } = state;
+  state.signal?.throwIfAborted();
+  if (!repo.canScan) {
+    const reason = repo.problem ?? "can't be scanned.";
+    recordSkip(state, repo, reason);
+    state.onEvent({ type: "skipped", copy: repo.copy, path: repo.path, reason });
+    return emptySummary(repo, "skipped", reason);
+  }
+  const where = runnerPathProblem(record, ctx.reposDir ?? WEB_REPOS_DIR);
+  if ("problem" in where) {
+    recordSkip(state, repo, where.problem);
+    state.onEvent({ type: "skipped", copy: repo.copy, path: repo.path, reason: where.problem });
+    return emptySummary(repo, "skipped", where.problem);
+  }
+
+  const first = planCopy(state, repo.copy);
+  if (first.targets.length === 0 && first.unmatched.length === 0) {
+    state.onEvent({ type: "up-to-date", copy: repo.copy, path: repo.path });
+    return { ...emptySummary(repo, "up-to-date", null), remaining: first.remaining };
+  }
+
+  const lease = ctx.db.acquireLease(repo.copy, state.holder, state.leaseTtlMs);
+  if (!lease.acquired) {
+    state.onEvent({ type: "busy", copy: repo.copy, path: repo.path, heldBy: lease.heldBy });
+    return emptySummary(repo, "busy", `${lease.heldBy.holder.split(":").slice(0, 2).join(":")} is scanning it`);
+  }
+
+  // Renew the lease while the copy is scanned; if it was lost (this process stalled past it), stop.
+  const lost = new AbortController();
+  const heartbeat = setInterval(() => {
+    try {
+      if (!ctx.db.renewLease(repo.copy, state.holder, state.leaseTtlMs)) lost.abort(new GitLibError(`Lost the scan lease on ${repo.path}.`));
+    } catch (error) {
+      lost.abort(error);
+    }
+  }, Math.max(1_000, Math.floor(state.leaseTtlMs / 3)));
+  heartbeat.unref();
+  const signal = state.signal ? AbortSignal.any([state.signal, lost.signal]) : lost.signal;
+
+  const summary = emptySummary(repo, "scanned", null);
+  try {
+    // Planned again under the lease: another holder may have scanned some of it meanwhile.
+    const plan = planCopy(state, repo.copy);
+    summary.remaining = plan.remaining;
+    state.onEvent({ type: "copy", copy: repo.copy, path: repo.path, commits: plan.targets.length, remaining: plan.remaining });
+    const fresh: string[] = [];
+    const known: string[] = [...plan.unmatched];
+    for (const target of plan.targets) {
+      const scanned = await scanCommit(state, repo, where.path, target, signal, summary);
+      if (scanned) (scanned.stored ? fresh : known).push(scanned.sbom);
+    }
+    // A new SBOM is matched at once; one already stored only when it was never matched (see needsMatch).
+    for (const sbom of new Set([...fresh, ...needsMatch(state, known)])) await matchOne(state, sbom, signal, summary);
+  } catch (error) {
+    if (error instanceof StopPass) {
+      summary.status = summary.scanned.length > 0 || summary.matched.length > 0 ? "scanned" : "failed";
+      throw Object.assign(error, { summary });
+    }
+    throw error;
+  } finally {
+    clearInterval(heartbeat);
+    try {
+      ctx.db.releaseLease(repo.copy, state.holder);
+    } catch {
+      // Appsec switched off: the lease lapses on its own.
+    }
+  }
+  if (summary.scanned.length === 0 && summary.matched.length === 0 && (summary.failed.length > 0 || summary.matchFailed.length > 0)) summary.status = "failed";
+  return summary;
+}
+
+/** Errors that mean the runner, not this commit, is the problem; the pass stops on them. */
+const isJobError = (error: unknown): boolean => error instanceof ScanJobFailedError || error instanceof AppsecMatchError;
+
+/**
+ * Scans one commit: a `scan` job recording around the runner's sbom job, ended with the SBOM and its observation, or
+ * as failed. Returns the SBOM's hash and whether this scan stored it, or null when it failed on this commit.
+ */
+async function scanCommit(
+  state: PassState,
+  repo: WatchedRepo,
+  runnerPath: string,
+  target: RefTarget,
+  signal: AbortSignal,
+  summary: CopyScanSummary,
+): Promise<{ sbom: string; stored: boolean } | null> {
+  const { db, runner } = state.ctx;
+  const jobId = sbomJobId(target.commit);
+  const base = { copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, trigger: state.trigger, pass: state.passId, jobId };
+  const start = db.start({ kind: "scan", actor: state.actor, source: "syft", detail: base });
+  const fail = (error: unknown, failure: ScanFailure) => {
+    const text = message(error);
+    try {
+      db.finish(start, "failed", { detail: { ...base, error: text, failure } });
+    } catch (finishError) {
+      if (finishError instanceof AppsecDisabledError) throw finishError;
+    }
+    summary.failed.push({ commit: target.commit, refs: target.refs, error: text, failure });
+    state.onEvent({ type: "commit", copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, outcome: "failed", sbom: null, error: text });
+  };
+
+  let result: SbomResult;
+  try {
+    result = await runScanJob(runner, { jobId, type: "sbom", repo: { path: runnerPath }, commit: target.commit }, { signal });
+  } catch (error) {
+    if (error instanceof AppsecDisabledError) throw error;
+    if (signal.aborted) {
+      fail(signal.reason ?? error, "runner");
+      throw signal.reason instanceof Error ? signal.reason : error;
+    }
+    if (isJobError(error)) {
+      fail(error, "job");
+      return null;
+    }
+    fail(error, "runner");
+    throw new StopPass(`The scan runner could not scan ${repo.path}: ${message(error)}`);
+  }
+
+  try {
+    const sbom = normaliseSbom(result.sbom);
+    const written = db.finish(start, "ok", {
+      source: `${result.tool.name} ${result.tool.version}`,
+      detail: { ...base, sbom: sbom.sha256, components: sbom.components.length, unmatchable: sbom.unmatchableCount },
+      write: (facts) => {
+        const stored = writeSbom(facts, sbom, result.tool);
+        facts.insert(SBOM_OBSERVATIONS.table, {
+          copy: repo.copy,
+          commit_sha: target.commit,
+          sbom_sha256: sbom.sha256,
+          generator: result.tool.name,
+          generator_version: result.tool.version,
+          job_id: jobId,
+          skipped_symlinks: result.skippedSymlinks,
+          started_at: result.startedAt,
+          finished_at: result.finishedAt,
+        });
+        return stored;
+      },
+    });
+    summary.scanned.push({ commit: target.commit, refs: target.refs, sbom: sbom.sha256 });
+    state.onEvent({ type: "commit", copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, outcome: "ok", sbom: sbom.sha256, error: null });
+    return { sbom: sbom.sha256, stored: written.result.stored };
+  } catch (error) {
+    if (error instanceof AppsecDisabledError) throw error;
+    // The SBOM could not be read or stored: a problem with what the scanner made of this commit.
+    fail(error, "job");
+    return null;
+  }
+}
+
+/** Matches one SBOM (its own recordings, by `matchSbom`). A failed job is noted; an unreachable runner stops the pass. */
+async function matchOne(state: PassState, sbom: string, signal: AbortSignal, summary: CopyScanSummary): Promise<void> {
+  try {
+    const run = await matchSbom(state.ctx.db, state.ctx.runner, sbom, { actor: state.matchActor, signal });
+    summary.matched.push({ sbom, outcome: run.outcome, results: run.results });
+    state.onEvent({ type: "match", sbom, outcome: run.outcome, results: run.results, error: null });
+  } catch (error) {
+    if (error instanceof AppsecDisabledError) throw error;
+    summary.matchFailed.push({ sbom, error: message(error) });
+    state.onEvent({ type: "match", sbom, outcome: "failed", results: null, error: message(error) });
+    if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : error;
+    if (!isJobError(error)) throw new StopPass(`The scan runner could not match an SBOM: ${message(error)}`);
+  }
+}
