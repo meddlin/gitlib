@@ -1,4 +1,4 @@
-import type { GitLibApp } from "@gitlib/core";
+import { GitLibError, type GitLibApp } from "@gitlib/core";
 import {
   clientActor,
   listReleases,
@@ -171,9 +171,8 @@ export async function runAppsecCommand(invocation: AppsecInvocation, app: GitLib
       return 0;
     }
     case "appsec-ship-time": {
-      if (invocation.clear === Boolean(invocation.time)) {
-        print("Give a time (e.g. 2026-12-01T15:00:00Z) or --clear, not both.");
-        return 1;
+      if (Boolean(invocation.clear) === Boolean(invocation.time)) {
+        throw new GitLibError("Give a time (e.g. 2026-12-01T15:00:00Z) or --clear, not both.");
       }
       const release = setShipTime(ctx, invocation.repo, invocation.tag, invocation.clear ? null : invocation.time!, { actor });
       print(

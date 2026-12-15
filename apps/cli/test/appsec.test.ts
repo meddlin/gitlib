@@ -80,6 +80,9 @@ describe("gitlib appsec watch", () => {
     expect(JSON.parse(releases.stdout)).toEqual([
       { tag: "v1.0", commit: expect.any(String), shipped_at: expect.any(String), source: "tag_seen", approximate: true, forge_release_id: null },
     ]);
+    const neither = await fx.runCli(["appsec", "ship-time", "alpha", "v1.0"], { env: ON });
+    expect(neither.code).toBe(1);
+    expect(neither.stderr).toContain("Give a time");
     const set = await fx.runCli(["appsec", "ship-time", "alpha", "v1.0", "2026-11-30T12:00:00Z"], { env: ON });
     expect(set.stdout.trim()).toBe("v1.0 shipped at 2026-11-30T12:00:00.000Z (set by hand).");
     expect((await fx.runCli(["appsec", "releases", "alpha"], { env: ON })).stdout).toContain("2026-11-30T12:00:00.000Z");
