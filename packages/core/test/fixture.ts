@@ -63,10 +63,11 @@ export class Fixture {
     return this.writeFiles(directory, files);
   }
 
+  /** A real repository on branch `main`, whatever the machine's `init.defaultBranch` says. */
   initRealGitRepo(relativePath: string, files: Record<string, string> = {}): string {
     const repoPath = path.join(this.gitRoot, relativePath);
     fs.mkdirSync(repoPath, { recursive: true });
-    execFileSync("git", ["init", repoPath], { stdio: "pipe" });
+    execFileSync("git", ["init", "--initial-branch=main", repoPath], { stdio: "pipe" });
     return this.writeFiles(repoPath, files);
   }
 

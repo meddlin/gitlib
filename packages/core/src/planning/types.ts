@@ -102,7 +102,10 @@ export interface PlanningRepo {
   slug: string;
   /** `relativePath` where gitlib last found the repo. */
   path: string;
-  /** The repo's first commit, used to recognize it at a new path after a move; null until it is known. */
+  /**
+   * The repo's lineage root (the root commit reached by following first parents from its default branch), used to
+   * recognize it at a new path after a move; null until it is known.
+   */
   rootCommit: string | null;
   /**
    * When the user archived it, or null. An archived repo keeps its issues and memberships but hides its issues

@@ -157,9 +157,12 @@ export class Store {
     if (!columns.some((column) => column.name === "is_worktree")) {
       db.exec("ALTER TABLE repos ADD COLUMN is_worktree INTEGER NOT NULL DEFAULT 0");
     }
-    if (!columns.some((column) => column.name === "root_commit")) {
-      // A cache of the repo's first commit, which is slow to find in a long history; see `rootCommit`.
-      db.exec("ALTER TABLE repos ADD COLUMN root_commit TEXT");
+    if (!columns.some((column) => column.name === "lineage_root")) {
+      // A cache of the repo's lineage root, which is slow to find in a long history; see `rootCommit`. It replaces
+      // root_commit, which held the lowest root reachable from HEAD and so changed with the branch checked out.
+      // A database from an older version keeps that column, in case an older build still opens it, but nothing
+      // here reads it; starting this column empty is what recomputes every cached root the new way.
+      db.exec("ALTER TABLE repos ADD COLUMN lineage_root TEXT");
     }
   }
 
@@ -208,7 +211,7 @@ export class Store {
           name = excluded.name,
           last_seen_at = excluded.last_seen_at,
           -- A repo that went away and came back may be a different repo at the same path.
-          root_commit = CASE WHEN repos.is_missing = 1 THEN NULL ELSE repos.root_commit END,
+          lineage_root = CASE WHEN repos.is_missing = 1 THEN NULL ELSE repos.lineage_root END,
           is_missing = 0,
           is_worktree = excluded.is_worktree
       `);
@@ -340,16 +343,16 @@ export class Store {
     });
   }
 
-  /** The cached first commit of a scanned repo, or null when it has not been looked up (or has no commits). */
+  /** The cached lineage root of a scanned repo (see `lineageRoot`), or null when it has not been found yet. */
   rootCommit(repoId: number): string | null {
     return this.withConnection((db) => {
-      const row = db.prepare("SELECT root_commit FROM repos WHERE id = ?").get(repoId) as { root_commit: string | null } | undefined;
-      return row?.root_commit || null;
+      const row = db.prepare("SELECT lineage_root FROM repos WHERE id = ?").get(repoId) as { lineage_root: string | null } | undefined;
+      return row?.lineage_root || null;
     });
   }
 
   saveRootCommit(repoId: number, rootCommit: string): void {
-    this.transaction((db) => void db.prepare("UPDATE repos SET root_commit = ? WHERE id = ?").run(rootCommit, repoId));
+    this.transaction((db) => void db.prepare("UPDATE repos SET lineage_root = ? WHERE id = ?").run(rootCommit, repoId));
   }
 
   updateFavorite(repoId: number, favorite: boolean): void {
