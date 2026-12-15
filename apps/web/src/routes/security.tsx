@@ -1,4 +1,5 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
+import { WatchedRepos } from "#/components/watched-repos";
 import { getAppsecSettings } from "#/server/appsec";
 
 export const Route = createFileRoute("/security")({
@@ -14,12 +15,15 @@ export const Route = createFileRoute("/security")({
   component: Security,
 });
 
-/** A placeholder until the appsec slices that scan repositories land. */
+/** The watched list for now; what scans find comes with the appsec slices that scan repositories. */
 function Security() {
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-2 px-4 py-8 sm:px-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Security</h1>
-      <p className="text-sm text-muted-foreground">Security scanning isn't built yet. This page will list what it finds across your repositories.</p>
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-8 sm:px-6">
+      <header className="grid gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Security</h1>
+        <p className="text-sm text-muted-foreground">Security scanning isn't built yet. This page will list what it finds across your repositories.</p>
+      </header>
+      <WatchedRepos />
     </div>
   );
 }

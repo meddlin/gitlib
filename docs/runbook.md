@@ -741,6 +741,31 @@ docker compose logs -f agent-worker       # the agent worker
 
 **Danger:** `docker compose down -v` deletes the volumes, which is your data. `docker compose down` (no `-v`) is safe.
 
+### Appsec watched list
+
+With appsec on, the repositories appsec watches are on the **Security** page; add them from the repository list
+(**Local** tab, **Watch for security…**). The same from the CLI (README, "Watched repositories"):
+
+```bash
+docker compose exec web gitlib appsec watch add <repo>...   # as `gitlib list` names them
+docker compose exec web gitlib appsec watch list            # rescans, follows moved repos, lists
+docker compose exec web gitlib appsec watch remove <repo>
+docker compose exec web gitlib appsec releases <repo>
+```
+
+What the Security page (or `watch list`) can say about a watched repository, and what to do:
+
+| It says | Meaning and fix |
+| ------- | --------------- |
+| **can't be scanned:** it is a shallow clone | Cloned with `--depth`, so its first commit is unknown. In the repository on the host: `git fetch --unshallow`, then **Sync now** |
+| **can't be scanned:** it has no default branch | No `origin/HEAD`, `main` or `master`. For a clone, `git remote set-head origin --auto` sets `origin/HEAD`. A local-only repository needs a `main` (or `master`) branch |
+| **can't be scanned:** it has no commits yet | Commit something, then **Sync now** |
+| **Not found** at its old path | It moved or was deleted. After a move gitlib follows it on the next rescan, unless two clones could be the one that moved. Then run `gitlib appsec watch relink <old path> <new path>` |
+| No GitHub or GitLab repository listed | The remote is on another host, the forge did not answer (the page says so under **Sync now**), or the repository is private and `GITLIB_GITHUB_TOKEN` / `GITLIB_GITLAB_TOKEN` is not set. A forge that answers "not found" removes the link |
+
+Removing a repository from the list keeps everything recorded about it; adding it again picks that up. With appsec
+off, every `gitlib appsec` command except `status` refuses and the Security page does not exist.
+
 ## 8. Troubleshooting
 
 | Symptom                                                         | Likely cause and fix                                                                                                                                              |

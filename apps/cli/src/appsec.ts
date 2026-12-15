@@ -1,0 +1,186 @@
+import { GitLibError, type GitLibApp } from "@gitlib/core";
+import {
+  clientActor,
+  listReleases,
+  listWatched,
+  openAppsecDatabase,
+  relinkCopy,
+  resolveWatchedCopy,
+  setShipTime,
+  syncIdentities,
+  unwatchRepos,
+  watchRepos,
+  type IdentityContext,
+  type ReleaseView,
+  type SyncResult,
+  type WatchedRepo,
+} from "@gitlib/appsec";
+import { renderJson } from "./render.js";
+
+/** What to say when an appsec command runs with appsec off; `gitlib appsec status` says the same. */
+export const APPSEC_TURN_ON =
+  "Turn it on in Settings > Application security, with [appsec] enabled = true in config.toml, or with GITLIB_APPSEC_ENABLED=true.";
+
+export type AppsecInvocation =
+  | { name: "appsec-watch-add"; repos: string[] }
+  | { name: "appsec-watch-remove"; repos: string[] }
+  | { name: "appsec-watch-list"; json?: boolean; sync: boolean }
+  | { name: "appsec-watch-relink"; repo: string; path: string }
+  | { name: "appsec-releases"; repo: string; json?: boolean }
+  | { name: "appsec-ship-time"; repo: string; tag: string; time?: string; clear?: boolean };
+
+/** The words a person types for each appsec command, for the "appsec is off" message. */
+export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
+  "appsec-watch-add": "appsec watch add",
+  "appsec-watch-remove": "appsec watch remove",
+  "appsec-watch-list": "appsec watch list",
+  "appsec-watch-relink": "appsec watch relink",
+  "appsec-releases": "appsec releases",
+  "appsec-ship-time": "appsec ship-time",
+};
+
+export const isAppsecInvocation = (invocation: { name: string }): invocation is AppsecInvocation => invocation.name in APPSEC_COMMAND_WORDS;
+
+const short = (commit: string) => commit.slice(0, 12);
+const branchName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "");
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+function watchedToDict(repo: WatchedRepo): Record<string, unknown> {
+  return {
+    copy: repo.copy,
+    path: repo.path,
+    watched_since: repo.watchedSince,
+    found: repo.found,
+    can_scan: repo.canScan,
+    problem: repo.problem,
+    lineage_root: repo.lineage?.root ?? null,
+    default_branch: repo.lineage?.defaultBranch ?? null,
+    default_tip: repo.defaultTip?.commit ?? null,
+    tags: repo.tags,
+    releases: repo.releases,
+    forge_copies: repo.forgeCopies.map((forge) => ({
+      remote: forge.remote,
+      copy: forge.copy,
+      provider: forge.provider,
+      host: forge.host,
+      repo_id: forge.repoId,
+      slug: forge.slug,
+    })),
+  };
+}
+
+export function renderWatched(repos: readonly WatchedRepo[]): string {
+  if (repos.length === 0) return "No repositories are watched. Add one with `gitlib appsec watch add <repo>`.";
+  const width = Math.max(...repos.map((repo) => repo.path.length));
+  return repos
+    .map((repo) => {
+      const name = repo.path.padEnd(width);
+      if (repo.problem) return `${name}  ${repo.problem}`;
+      const parts = [`lineage ${short(repo.lineage!.root)}`];
+      if (repo.defaultTip) parts.push(`${branchName(repo.defaultTip.ref)} @ ${short(repo.defaultTip.commit)}`);
+      parts.push(plural(repo.tags, "tag"), plural(repo.releases, "release"));
+      for (const forge of repo.forgeCopies) parts.push(`${forge.remote}: ${forge.host}/${forge.slug ?? `#${forge.repoId}`}`);
+      return `${name}  ${parts.join("  ")}`;
+    })
+    .join("\n");
+}
+
+function renderReleases(releases: readonly ReleaseView[]): string {
+  if (releases.length === 0) return "No releases yet: gitlib records one for each tag it sees.";
+  const width = Math.max(...releases.map((release) => release.tag.length));
+  const SOURCES = { manual: "set by hand", forge: "forge release", tag_seen: "first seen by gitlib (approximate)" } as const;
+  return releases
+    .map((release) => `${release.tag.padEnd(width)}  ${release.shippedAt}  ${release.commit ? short(release.commit) : "(tag gone)".padEnd(12)}  ${SOURCES[release.source]}`)
+    .join("\n");
+}
+
+/** One line per watched copy the sync could not fully use, so problems show where they happen. */
+function syncNotes(sync: SyncResult | null): string[] {
+  if (!sync) return [];
+  return sync.copies.flatMap((copy) => [
+    ...(copy.movedFrom ? [`${copy.movedFrom} moved to ${copy.path}; followed it.`] : []),
+    ...(copy.found ? [] : [`${copy.path} was not found; if it moved, relink it with \`gitlib appsec watch relink ${copy.path} <new path>\`.`]),
+    ...copy.errors.map((error) => `${copy.path}: ${error}`),
+  ]);
+}
+
+/**
+ * Runs an appsec command; the caller has checked the switch. The CLI has no GitHub or GitLab client, so forge copies
+ * and forge release times are left to the web app, and nothing here removes what it found.
+ */
+export async function runAppsecCommand(invocation: AppsecInvocation, app: GitLibApp, print: (text: string) => void): Promise<number> {
+  const ctx: IdentityContext = { app, db: openAppsecDatabase(app.config), forge: null };
+  const actor = clientActor("cli");
+  switch (invocation.name) {
+    case "appsec-watch-add": {
+      app.refresh();
+      const result = await watchRepos(ctx, invocation.repos, { actor, trigger: "cli" });
+      for (const { path } of result.added) print(`Watching ${path}.`);
+      for (const path of result.alreadyWatched) print(`${path} was already watched.`);
+      const added = new Set(result.added.map((entry) => entry.copy));
+      for (const repo of listWatched(ctx).filter((repo) => added.has(repo.copy) && repo.problem)) print(`${repo.path} ${repo.problem}`);
+      for (const note of syncNotes(result.sync)) print(note);
+      return 0;
+    }
+    case "appsec-watch-remove": {
+      for (const { path } of unwatchRepos(ctx, invocation.repos, { actor }).removed) {
+        print(`Stopped watching ${path}. What gitlib recorded about it is kept.`);
+      }
+      return 0;
+    }
+    case "appsec-watch-list": {
+      let sync: SyncResult | null = null;
+      if (invocation.sync) {
+        // Scanning first lets the sync follow repos that moved, as `gitlib planning repos` does.
+        app.refresh();
+        sync = await syncIdentities(ctx, { trigger: "cli" });
+      }
+      const repos = listWatched(ctx);
+      if (invocation.json) {
+        print(renderJson(repos.map(watchedToDict)));
+        return 0;
+      }
+      print(renderWatched(repos));
+      const notes = syncNotes(sync).filter((note) => !note.includes("was not found"));
+      if (notes.length > 0) print(["", ...notes].join("\n"));
+      return 0;
+    }
+    case "appsec-watch-relink": {
+      app.refresh();
+      const sync = await relinkCopy(ctx, invocation.repo, invocation.path, { actor });
+      const copy = sync.copies[0];
+      print(`Relinked ${invocation.repo} to ${copy?.path ?? invocation.path}; what gitlib recorded about it moved with it.`);
+      return 0;
+    }
+    case "appsec-releases": {
+      const releases = listReleases(ctx.db, resolveWatchedCopy(ctx, invocation.repo));
+      print(
+        invocation.json
+          ? renderJson(
+              releases.map((release) => ({
+                tag: release.tag,
+                commit: release.commit,
+                shipped_at: release.shippedAt,
+                source: release.source,
+                approximate: release.approximate,
+                forge_release_id: release.forgeReleaseId,
+              })),
+            )
+          : renderReleases(releases),
+      );
+      return 0;
+    }
+    case "appsec-ship-time": {
+      if (Boolean(invocation.clear) === Boolean(invocation.time)) {
+        throw new GitLibError("Give a time (e.g. 2026-12-01T15:00:00Z) or --clear, not both.");
+      }
+      const release = setShipTime(ctx, invocation.repo, invocation.tag, invocation.clear ? null : invocation.time!, { actor });
+      print(
+        invocation.clear
+          ? `Cleared the hand-set ship time of ${invocation.tag}; it now reads ${release?.shippedAt} (${release?.source}).`
+          : `${invocation.tag} shipped at ${release?.shippedAt} (set by hand).`,
+      );
+      return 0;
+    }
+  }
+}

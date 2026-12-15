@@ -1,5 +1,5 @@
-import { createFileRoute, useRouter, useRouterState } from "@tanstack/react-router";
-import { RefreshCw, X } from "lucide-react";
+import { createFileRoute, useLoaderData, useRouter, useRouterState } from "@tanstack/react-router";
+import { RefreshCw, ShieldPlus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CatalogTable, favoriteTarget } from "#/components/catalog-table";
 import { ContributionGraph, type ContributionSource } from "#/components/contribution-graph";
@@ -17,6 +17,7 @@ import {
 } from "#/components/repo-table";
 import { SearchBar } from "#/components/search-bar";
 import { TechBadge } from "#/components/tech-badge";
+import { WatchReposDialog } from "#/components/watch-repos-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { CATALOG_SOURCES, entriesForSource, matchesQuery, type CatalogEntry, type CatalogSource } from "#/lib/catalog";
 import { DEFAULT_COMMUNITY_SCOPE, oldestFetchedAt } from "#/lib/community";
@@ -283,6 +284,8 @@ function RepoLibrary() {
   const navigate = Route.useNavigate();
   const router = useRouter();
   const [scanning, setScanning] = useState(false);
+  // Bulk add to appsec's watched list exists only while appsec is on.
+  const { appsec } = useLoaderData({ from: "__root__" });
 
   const contributions = useContributions(allRepos);
   const issueCountsResult = useBackgroundView(getIssueCounts, issueCountsFailed, allRepos);
@@ -471,6 +474,18 @@ function RepoLibrary() {
                 <RefreshCw className={cn("size-3.5", community.busy && "animate-spin")} aria-hidden />
                 {community.busy ? "Refreshing scores…" : "Refresh scores"}
               </button>
+              {appsec.enabled ? (
+                <WatchReposDialog repos={allRepos}>
+                  <button
+                    type="button"
+                    title="Add repositories to appsec's watched list"
+                    className="inline-flex h-8 items-center gap-1.5 border px-3 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ShieldPlus className="size-3.5" aria-hidden />
+                    Watch for security…
+                  </button>
+                </WatchReposDialog>
+              ) : null}
               </>
             ) : (
               <>

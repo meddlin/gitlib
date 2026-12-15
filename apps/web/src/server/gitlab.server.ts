@@ -123,3 +123,23 @@ export async function fetchGitLabReadme(fullName: string): Promise<RemoteReadme>
 
 /** Which host and account a stored listing was made for, so changing either never shows the old one's repos. */
 export const gitlabScope = (): string => `${gitlabBase()}|${gitlabToken() ? "member" : `user:${gitlabUsername() ?? ""}`}`;
+
+/**
+ * One GET against GitLab's API outside a repository's files (a project, its releases), with the same base URL and
+ * token as the listing: the JSON body, or null for a 404 (no such project, or not visible to the token). Every other
+ * failure is thrown as a message worth showing.
+ */
+export async function gitlabApiGet<T>(path: string, params: Record<string, string> = {}): Promise<T | null> {
+  const token = gitlabToken();
+  const url = new URL(`${gitlabBase()}/api/v4${path}`);
+  url.search = new URLSearchParams(params).toString();
+  const response = await fetch(url, {
+    headers: { Accept: "application/json", "User-Agent": "gitlib", ...(token ? { "PRIVATE-TOKEN": token } : {}) },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status === 404) return null;
+  if (response.status === 401) throw new Error("GitLab rejected the token (401).");
+  if (response.status === 429) throw new Error("GitLab rate limit reached. Try again later.");
+  if (!response.ok) throw new Error(`GitLab responded with ${response.status}.`);
+  return (await response.json()) as T;
+}

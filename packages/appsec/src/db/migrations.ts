@@ -1,6 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { GitLibError } from "@gitlib/core";
-import { appendOnlySql, factTableProblems, PURGE_GATE_TABLE } from "./facts.js";
+import {
+  COPY_LINEAGES,
+  COPY_REMOTES,
+  FORGE_COPIES,
+  LOCAL_COPIES,
+  REF_OBSERVATIONS,
+  RELEASES,
+  WATCHED_COPIES,
+} from "../identities/schema.js";
+import { appendOnlySql, currentViewSql, factTableProblems, PURGE_GATE_TABLE } from "./facts.js";
 import { ISO_TIME_GLOB } from "./time.js";
 
 export class AppsecSchemaError extends GitLibError {}
@@ -16,6 +25,11 @@ export interface AppsecMigration {
 export const ACTOR_KINDS = ["user", "job", "scanner", "agent"] as const;
 
 const actorCheck = ACTOR_KINDS.map((kind) => `actor GLOB '${kind}:?*'`).join(" OR ");
+
+/** A full lowercase commit id, SHA-1 or SHA-256 (docs/appsec-identities.md, "Other identities"). */
+const commitCheck = (column: string) => `length(${column}) IN (40, 64) AND ${column} NOT GLOB '*[^0-9a-f]*'`;
+const LOCAL_COPY = "GLOB 'local:?*'";
+const ANY_COPY = "GLOB '?*:?*'";
 
 /**
  * Append-only, like planning's: a migration that has shipped is never edited, because appsec's facts cannot be
@@ -106,6 +120,118 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
       FROM recordings run
       LEFT JOIN recordings done ON done.start_id = run.id
       WHERE run.start_id IS NULL;
+    `,
+  },
+  {
+    version: 2,
+    name: "identities and the watched list",
+    sql: `
+      -- E3 (docs/appsec-identities.md). A copy is one place a history lives, named by a copy key: local:<uuid> for a
+      -- clone on this machine (an ID gitlib assigns, kept across moves) and <provider>:<host>:<numeric id> for a
+      -- repository on GitHub or GitLab. Paths and slugs are data, never keys.
+
+      -- Where each local copy is, by its path under a scan root as \`gitlib list\` shows it. A new row per move.
+      CREATE TABLE local_copies (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL CHECK (copy ${LOCAL_COPY}),
+        path TEXT NOT NULL CHECK (path <> '')
+      ) STRICT;
+      ${appendOnlySql("local_copies")}
+      ${currentViewSql(LOCAL_COPIES)}
+      CREATE INDEX local_copies_by_copy ON local_copies (copy);
+
+      -- A repository on a forge, keyed by the forge's numeric repository ID. The slug (owner/repo) is what it was
+      -- called when gitlib looked; a new row when the slug, default branch or address changes.
+      CREATE TABLE forge_copies (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK (provider IN ('github', 'gitlab')),
+        host TEXT NOT NULL CHECK (host <> '' AND host = lower(host)),
+        repo_id INTEGER NOT NULL CHECK (repo_id > 0),
+        slug TEXT NOT NULL CHECK (slug <> ''),
+        default_branch TEXT,
+        web_url TEXT,
+        CHECK (copy = provider || ':' || host || ':' || repo_id)
+      ) STRICT;
+      ${appendOnlySql("forge_copies")}
+      ${currentViewSql(FORGE_COPIES)}
+      CREATE INDEX forge_copies_by_copy ON forge_copies (copy);
+
+      -- Which forge repository a local copy's remote names: how a clone is linked to the repository it tracks
+      -- (origin) and any others (upstream). Remote URLs are never stored: they can carry credentials.
+      CREATE TABLE copy_remotes (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL CHECK (copy ${LOCAL_COPY}),
+        remote TEXT NOT NULL CHECK (remote <> ''),
+        forge_copy TEXT NOT NULL CHECK (forge_copy ${ANY_COPY} AND forge_copy NOT ${LOCAL_COPY}),
+        unlinked INTEGER NOT NULL DEFAULT 0 CHECK (unlinked IN (0, 1))
+      ) STRICT;
+      ${appendOnlySql("copy_remotes")}
+      ${currentViewSql(COPY_REMOTES)}
+      CREATE INDEX copy_remotes_by_copy ON copy_remotes (copy, remote);
+
+      -- Which lineage a copy belongs to: the first-parent root of its default branch (decision 1), the branch it was
+      -- reached from, and every root reachable from that branch (a JSON array, kept as data). A copy without a
+      -- lineage root (shallow, no default branch, no commits) has no row: a fact with no stable key is not recorded.
+      CREATE TABLE copy_lineages (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL CHECK (copy ${ANY_COPY}),
+        lineage_root TEXT NOT NULL CHECK (${commitCheck("lineage_root")}),
+        default_branch TEXT NOT NULL CHECK (default_branch GLOB 'refs/?*'),
+        roots TEXT NOT NULL CHECK (json_valid(roots) AND json_type(roots) = 'array')
+      ) STRICT;
+      ${appendOnlySql("copy_lineages")}
+      ${currentViewSql(COPY_LINEAGES)}
+      CREATE INDEX copy_lineages_by_copy ON copy_lineages (copy);
+      CREATE INDEX copy_lineages_by_root ON copy_lineages (lineage_root);
+
+      -- The watched list (v1.0 watches only repos you add). Removing a repo is a row with removed = 1.
+      CREATE TABLE watched_copies (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL CHECK (copy ${LOCAL_COPY}),
+        removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1))
+      ) STRICT;
+      ${appendOnlySql("watched_copies")}
+      ${currentViewSql(WATCHED_COPIES)}
+      CREATE INDEX watched_copies_by_copy ON watched_copies (copy);
+
+      -- The refs followed on each copy (the default branch and every tag) and the commit each points at. A row when a
+      -- ref is first seen, points somewhere new, or goes (gone = 1, with the commit it last pointed at). Which syncs
+      -- looked, and when, are their recordings.
+      CREATE TABLE ref_observations (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL CHECK (copy ${ANY_COPY}),
+        ref TEXT NOT NULL CHECK (ref GLOB 'refs/?*'),
+        commit_sha TEXT NOT NULL CHECK (${commitCheck("commit_sha")}),
+        gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1))
+      ) STRICT;
+      ${appendOnlySql("ref_observations")}
+      ${currentViewSql(REF_OBSERVATIONS)}
+      CREATE INDEX ref_observations_by_copy ON ref_observations (copy, ref);
+
+      -- Releases (copy + tag name, plus the forge's release ID where there is one) and their ship time, one row per
+      -- source (time model decision 2). Precedence is by source, manual > forge > tag_seen, not by the newest row.
+      -- Only tag_seen is approximate.
+      CREATE TABLE releases (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL CHECK (copy ${ANY_COPY}),
+        tag TEXT NOT NULL CHECK (tag <> ''),
+        source TEXT NOT NULL CHECK (source IN ('manual', 'forge', 'tag_seen')),
+        shipped_at TEXT NOT NULL CHECK (shipped_at GLOB '${ISO_TIME_GLOB}'),
+        approximate INTEGER NOT NULL CHECK (approximate = (source = 'tag_seen')),
+        forge_release_id INTEGER CHECK (forge_release_id IS NULL OR (source = 'forge' AND forge_release_id > 0)),
+        retracted INTEGER NOT NULL DEFAULT 0 CHECK (retracted IN (0, 1))
+      ) STRICT;
+      ${appendOnlySql("releases")}
+      ${currentViewSql(RELEASES)}
+      CREATE INDEX releases_by_copy ON releases (copy, tag);
     `,
   },
 ];

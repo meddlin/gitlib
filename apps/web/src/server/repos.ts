@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { loadRepoReadme, technologyCategory, type RepoRecord, type TechnologyCategory } from "@gitlib/core";
 import { MAX_README_LENGTH } from "#/lib/readme";
+import { syncAfterRescan } from "./appsec-watch.server";
 import { getApp, loadAndIndexRepositories } from "./gitlib.server";
 import { clearCatalogClones } from "./catalog.server";
 import { clearContributions } from "./contributions";
@@ -72,7 +73,10 @@ export const rescanRepos = createServerFn({ method: "POST" }).handler(async () =
   clearSyncStatus();
   clearContributions();
   clearCatalogClones();
-  return listing(true);
+  const result = await listing(true);
+  // With appsec on, follows watched clones that moved and records what changed, in the background.
+  syncAfterRescan();
+  return result;
 });
 
 export const saveDescription = createServerFn({ method: "POST" })

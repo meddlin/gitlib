@@ -9,6 +9,7 @@ export * from "./config.js";
 export * from "./dependabot/index.js";
 export * from "./discovery.js";
 export * from "./errors.js";
+export * from "./follow.js";
 export * from "./lineage.js";
 export * from "./models.js";
 export * from "./ollama-connection.js";
