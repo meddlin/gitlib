@@ -245,6 +245,8 @@ docker compose up -d --build agent-worker
 docker compose ps agent-worker            # "healthy"
 ```
 
+After that, every `scripts/deploy.sh` rebuilds it and moves it to the new version with the web app.
+
 **3. Log in to Claude Code** with your subscription account. This opens Claude Code inside the container:
 
 ```bash
@@ -317,6 +319,8 @@ docker compose up -d --build scan-runner
 docker compose ps scan-runner             # "healthy"
 ```
 
+Or run `scripts/deploy.sh`, which builds and starts it whenever the profile is on.
+
 **3. Check it.** This prints the scanner versions and each ecosystem's snapshot:
 
 ```bash
@@ -341,10 +345,11 @@ switch. It asks the runner when the page opens, and again on **Check again**:
 
 With appsec off there is no Scan runner line, and `web` never contacts the runner (its status request answers 404).
 
-**After an upgrade.** `scripts/deploy.sh` builds only the web image. When a release changes the runner
-(`apps/scan-runner`, `Dockerfile.scan-runner` or the contract in `packages/appsec/src/scan-runner/contract.ts`),
-rebuild it as well: `docker compose up -d --build scan-runner`. The deploy then warns if appsec is on and the runner
-is not running: see [The scan runner isn't running](#the-scan-runner-isnt-running).
+**Upgrades.** While `COMPOSE_PROFILES` has `appsec`, `scripts/deploy.sh` rebuilds the runner with every deploy and
+moves it to the new version once the new web app is healthy, so both use the same contract
+(`packages/appsec/src/scan-runner/contract.ts`). If only the runner's build fails, the deploy still succeeds and warns:
+the runner keeps its previous image, which may not work with the new web app. Without the profile the deploy leaves
+the runner alone. See [Upgrades and rollback](#6-upgrades-and-rollback).
 
 **What it can reach.** The repositories, read-only, at `/repos` (the same `GITLIB_REPOS` folder `web` mounts). No
 gitlib tokens, no Docker socket, no published port. It runs as its own user (uid 10001, not the uid that owns your
@@ -379,8 +384,8 @@ the one it started with. A failed download is retried after an hour, and the old
 
 **Upgrading a scanner.** The scanner binaries come from their official images, pinned by digest in
 `Dockerfile.scan-runner` (Dependabot proposes bumps). Change tag and digest together, taking the digest from the
-official registry (`docker buildx imagetools inspect ghcr.io/anchore/syft:vX.Y.Z`), then
-`docker compose up -d --build scan-runner`. Results name the scanner version that made them.
+official registry (`docker buildx imagetools inspect ghcr.io/anchore/syft:vX.Y.Z`), then deploy as usual (or
+`docker compose up -d --build scan-runner` for just the runner). Results name the scanner version that made them.
 
 **Starting over.** `docker compose rm -sf scan-runner && docker volume rm gitlib_scan-osv-db gitlib_scan-scratch`, then
 start it again; the snapshots are downloaded afresh.
@@ -573,17 +578,29 @@ git pull && scripts/deploy.sh
    the GitHub/GitLab tokens, and free disk space. It also says what changed since the last deploy.
 2. **Backs up the data** with `scripts/backup.sh`. If that fails the deploy stops, because a database migration
    cannot be undone without a backup.
-3. **Builds the new image while the current version keeps serving**, so a build that fails costs no downtime. It
-   also pulls the pinned Meilisearch image and the newest Node base image (security fixes).
+3. **Builds the new images while the current version keeps serving**, so a build that fails costs no downtime: `web`,
+   then `agent-worker`, then `scan-runner` if `COMPOSE_PROFILES` has `appsec`, one at a time. It also pulls the pinned
+   Meilisearch image and the newest Node base image (security fixes). If `web` does not build, the deploy stops. If
+   `agent-worker` or `scan-runner` does not, the deploy warns (with the cause and the fix) and carries on: that
+   container keeps its previous image, which may not work with the new web app, and one that never had an image is
+   not started. Those two are optional parts of gitlib, so a problem with one of them does not hold back the web app.
 4. **Stops the web app.**
 5. **Applies database migrations** (`gitlib migrate`) and reports the planning schema version.
-6. **Starts everything** with `docker compose up -d`, which also applies changes to `docker-compose.yml` and `.env`.
+6. **Starts the app** (`web` and Meilisearch) with `docker compose up -d`, which also applies changes to
+   `docker-compose.yml` and `.env`.
 7. **Waits until the app reports healthy** (up to 180 s), checks that the port answers, and says whether the AI
    features are on (`gitlib ai status`). When no AI setting exists anywhere it warns; see
-   [AI is off after an upgrade](#ai-is-off-after-an-upgrade). With appsec on (`gitlib appsec status`) it also checks
-   that the scan runner is running, and warns if not; see [The scan runner isn't running](#the-scan-runner-isnt-running).
-8. **Tidies up**: keeps the image that was running before as `gitlib-web:previous`, removes the one before that,
-   and records the deployed commit in `logs/.last-deploy`, so the next run can list what's new.
+   [AI is off after an upgrade](#ai-is-off-after-an-upgrade).
+8. **Moves `agent-worker` and `scan-runner` to the new version.** Only now, so that if the new web app fails and the
+   previous one is started again, they stay on the version that goes with it. A container that does not start is a
+   warning, not a failed deploy. With appsec on (`gitlib appsec status`) it then checks that the scan runner is
+   running, and warns if not; see [The scan runner isn't running](#the-scan-runner-isnt-running).
+9. **Tidies up**: keeps the image that was running before as `gitlib-web:previous`, removes the one before that,
+   and records the deployed commit in `logs/.last-deploy`, so the next run can list what's new. (Step 8 already
+   removed the images `agent-worker` and `scan-runner` ran before.)
+
+Without the `appsec` profile the deploy neither builds nor starts `scan-runner`, and leaves a runner container from
+earlier alone.
 
 | Option          | Use it when                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------- |
@@ -637,9 +654,10 @@ with one of these warnings (only a warning; the deploy has succeeded):
 ! Appsec is on, but the scan runner's health check fails, so scans can't run.
 ```
 
-The profile is on, but the container stopped, was never built, or does not answer. `docker compose up -d --build
-scan-runner` starts it; if it stops again, `docker compose logs --tail 50 scan-runner` says why (a common one: running
-the image as root, which the runner refuses).
+The profile is on, but the container stopped, could not be built, or does not answer. If the deploy could not build
+it, the warning in its step 3 says why. `docker compose up -d --build scan-runner` starts it; if it stops again,
+`docker compose logs --tail 50 scan-runner` says why (a common one: running the image as root, which the runner
+refuses).
 
 If you do not want scans, turn appsec off instead (Settings > Application security); with appsec off the deploy says
 nothing about the runner. **Settings > Application security** shows the same status at any time.
@@ -673,7 +691,9 @@ still up, and where the full log is.
 | Migrations                | The previous version is started again. Each migration runs in a transaction, so a failed one leaves no trace. |
 | Start or health check     | If this deploy did not change the database schema, the previous version is started again automatically. If it did, the new version is left as it is (older code refuses an upgraded database) and the message gives the commands to go back. |
 
-Then fix the cause and run `scripts/deploy.sh` again.
+Then fix the cause and run `scripts/deploy.sh` again. In every row above, `agent-worker` and `scan-runner` still run
+the version from before the deploy: they only move once the new web app is healthy. A failed build or start of one of
+those two does not fail the deploy; it ends with a warning (step 3 or 8 above).
 
 ### Going back to an older version
 

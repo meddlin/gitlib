@@ -6,11 +6,12 @@
 #   --check        Only run the checks (git credentials, Docker, .env, disk space). Changes nothing.
 #   --offline      Skip what needs the internet: the git remote and token checks, and pulling images.
 #   --skip-backup  Don't back up the data first. Only when a backup can't be taken and you accept the risk.
-#   --no-cache     Rebuild the image from scratch instead of reusing cached layers.
+#   --no-cache     Rebuild the images from scratch instead of reusing cached layers.
 #   -h, --help     Show this help.
 #
 # Steps: check everything -> back up the data -> build the new version while the old one keeps serving ->
-# stop the web app -> apply database migrations -> start everything -> wait until healthy -> tidy up.
+# stop the web app -> apply database migrations -> start it -> wait until healthy -> move agent-worker (and
+# scan-runner, with the appsec profile) to the new version -> tidy up.
 # If the new version fails and the database schema did not change, the previous version is started again.
 #
 # Every run writes a full log to logs/deploy-<time>.log (logs/deploy-latest.log is the newest one).
@@ -64,7 +65,7 @@ esac
 LOG=""
 TMP_OUT=""
 STEP=0
-TOTAL_STEPS=8
+TOTAL_STEPS=9
 STEP_NAME=""
 PROBLEMS=0
 WARNINGS=0
@@ -178,6 +179,14 @@ app_status() {
   esac
 }
 
+# The helper containers move to the new version only once the new web app is healthy (step 8). Says so when a deploy
+# stops after changing something but before that.
+helpers_status() {
+  if ((HELPERS_PENDING)) && [[ "$APP_STATE" != untouched ]]; then
+    echo "$(helper_list) still run the version from before this deploy."
+  fi
+}
+
 # Prints the failure report and exits. The first argument is what went wrong in one sentence; the rest are lines
 # with the likely cause and the fix.
 fail() {
@@ -202,6 +211,9 @@ fail() {
   fi
   emit ""
   emit "  $(app_status)"
+  local helpers
+  helpers="$(helpers_status)"
+  if [[ -n "$helpers" ]]; then emit "  $helpers"; fi
   emit ""
   emit "  ${BOLD}Full log:${RESET} $LOG"
   exit 1
@@ -218,7 +230,7 @@ on_error() {
 on_interrupt() {
   trap - ERR INT TERM
   emit ""
-  emit "${YELLOW}${BOLD}Deploy interrupted.${RESET} $(app_status)"
+  emit "${YELLOW}${BOLD}Deploy interrupted.${RESET} $(app_status) $(helpers_status)"
   if [[ "$APP_STATE" == stopped ]]; then emit "To start it again as it is: docker compose up -d --no-build"; fi
   emit "Full log: $LOG"
   exit 130
@@ -281,6 +293,24 @@ web_running() {
 }
 
 image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+
+# The image a service's container runs (empty if it has no container).
+container_image() {
+  local cid
+  cid="$(docker compose ps -a -q "$1" 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$cid" ]]; then docker inspect -f '{{.Image}}' "$cid" 2>/dev/null || true; fi
+}
+
+# "a", "a and b", "a, b and c".
+join_names() {
+  local out="" i
+  for ((i = 1; i <= $#; i++)); do
+    if ((i == 1)); then out="${!i}"; elif ((i == $#)); then out="$out and ${!i}"; else out="$out, ${!i}"; fi
+  done
+  printf '%s' "$out"
+}
+
+helper_list() { join_names ${HELPER_NAMES[@]+"${HELPER_NAMES[@]}"}; }
 
 # The host part of a git URL: git@github.com:o/r.git, ssh://git@host:22/o/r, https://user:pw@host/o/r -> host.
 url_host() {
@@ -598,6 +628,25 @@ check_env() {
       IMAGE_REF="$(awk '/^services:/ { s = 1; next } s && /^  web:/ { w = 1; next } w && /^  [^ ]/ { exit } w && /^    image:/ { print $2; exit }' <<<"$config")"
       PROJECT="${PROJECT:-gitlib}" IMAGE_REF="${IMAGE_REF:-gitlib-web:latest}"
       PREVIOUS_REF="${IMAGE_REF%:*}:previous" HOLD_REF="${IMAGE_REF%:*}:deploy-hold"
+      # The services `docker compose up` starts, as "name image built". The config lists only those of the active
+      # profiles, so scan-runner is among them only with COMPOSE_PROFILES=appsec. Every one built from this checkout
+      # with an image other than web's is a helper (agent-worker, scan-runner): built after web, started after it.
+      local name image built
+      while read -r name image built; do
+        if [[ "$built" == 1 && "$image" != "$IMAGE_REF" ]]; then
+          HELPER_NAMES+=("$name")
+          HELPER_IMAGES+=("$image")
+        else
+          CORE_SERVICES+=("$name")
+        fi
+      done < <(awk -v project="$PROJECT" '
+        function flush() { if (name != "") print name, (image != "" ? image : project "-" name), built; name = "" }
+        /^services:/ { s = 1; next }
+        s && /^[^ ]/ { flush(); exit }
+        s && /^  [^ ]/ { flush(); name = $1; sub(/:$/, "", name); image = ""; built = 0; next }
+        s && /^    build:/ { built = 1 }
+        s && /^    image:/ { image = $2 }
+        END { flush() }' <<<"$config")
     fi
   fi
 }
@@ -694,9 +743,12 @@ describe_changes() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------
-# Steps 2-8
+# Steps 2-9
 
 OLD_IMAGE_ID="" NEW_IMAGE_ID="" OLD_PREVIOUS_ID="" SCHEMA_CHANGED=0 HOLDING=0 HAVE_PREVIOUS=0
+# The helpers (see check_env) and what step 3 left each one with: built (the new image), stale (its build failed, so it
+# keeps the image it had) or missing (its build failed and it never had an image, so it can't be started).
+HELPER_NAMES=() HELPER_IMAGES=() HELPER_STATE=() CORE_SERVICES=() HELPERS_PENDING=0
 
 # Removes the temporary tag do_build puts on the image that was serving. Only the tag goes; the image keeps its others.
 release_hold() {
@@ -735,9 +787,46 @@ do_backup() {
   fi
 }
 
+# Why a `docker compose build` failed, from its output: sets BUILD_CAUSE (one sentence) and BUILD_FIX (what to do).
+# $1 is the service. Only web's failure stops the deploy, so only web gets the advice to deploy an older commit.
+BUILD_CAUSE="" BUILD_FIX=()
+explain_build_failure() {
+  local code_error='error during build|Build failed with|error TS[0-9]+|SyntaxError|[[]ERROR[]]'
+  if output_has 'no space left on device'; then
+    BUILD_CAUSE="The build ran out of disk space."
+    BUILD_FIX=("Free some: docker builder prune (build cache), docker image prune (unused images). See: docker system df")
+  elif output_has 'exit code: 137|killed|heap out of memory|ENOMEM|cannot allocate memory'; then
+    BUILD_CAUSE="The build ran out of memory."
+    BUILD_FIX=("The build needs about 2 GB of RAM. Give the VM more memory, or add swap:"
+      "  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile")
+  elif output_has 'EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|i/o timeout|TLS handshake timeout|failed to resolve source metadata|dial tcp|network is unreachable'; then
+    BUILD_CAUSE="The build couldn't download what it needs (the Node base image or npm packages)."
+    BUILD_FIX=("Check this machine's internet access: curl -sI https://registry.npmjs.org | head -1"
+      "If only Docker Hub is the problem and the base image is already here: scripts/deploy.sh --offline")
+  elif output_has 'can only install packages when your package.json and package-lock.json'; then
+    BUILD_CAUSE="npm refused to install: package.json and package-lock.json disagree in this commit."
+    BUILD_FIX=("That's a problem in the commit itself. Check that CI passed for it on GitHub, or go back to the last one that"
+      "deployed (${LAST_SHORT:-see logs/.last-deploy}): git checkout <commit>, then run this script again.")
+  elif output_has "$code_error"; then
+    keep_output_from "$code_error"
+    BUILD_CAUSE="This commit doesn't build (a code error, not a problem with this machine)."
+    if [[ "$1" == web ]]; then
+      BUILD_FIX=("Check that CI passed for $(short HEAD) on GitHub. To deploy the previous version instead:"
+        "  git checkout ${LAST_SHORT:-<last good commit>} && scripts/deploy.sh"
+        "  (and git checkout main once a fix is pushed).")
+    else
+      BUILD_FIX=("Check that CI passed for $(short HEAD) on GitHub.")
+    fi
+  else
+    BUILD_CAUSE="Building the image failed."
+    BUILD_FIX=("The output below says why; the full log has all of it."
+      "Running it with --no-cache sometimes helps after an interrupted build.")
+  fi
+}
+
 do_build() {
   step "Building the new version (the current one keeps running)"
-  note "This usually takes a few minutes. To watch: tail -f $LOG"
+  note "Builds $(join_names web ${HELPER_NAMES[@]+"${HELPER_NAMES[@]}"}). This usually takes a few minutes. To watch: tail -f $LOG"
   OLD_IMAGE_ID="$(image_id "$IMAGE_REF")"
   OLD_PREVIOUS_ID="$(image_id "$PREVIOUS_REF")"
   # Hold on to the image that is serving now with a tag. Docker's containerd image store (the default for new installs
@@ -754,34 +843,10 @@ do_build() {
   local -a args=(build)
   if ((!OFFLINE)); then args+=(--pull); fi
   if ((NO_CACHE)); then args+=(--no-cache); fi
-  args+=(web)
   local started=$SECONDS
-  if ! run_logged docker compose "${args[@]}"; then
-    if output_has 'no space left on device'; then
-      fail "The build ran out of disk space." \
-        "Free some: docker builder prune (build cache), docker image prune (unused images). See: docker system df"
-    elif output_has 'exit code: 137|killed|heap out of memory|ENOMEM|cannot allocate memory'; then
-      fail "The build ran out of memory." \
-        "The build needs about 2 GB of RAM. Give the VM more memory, or add swap:" \
-        "  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
-    elif output_has 'EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|i/o timeout|TLS handshake timeout|failed to resolve source metadata|dial tcp|network is unreachable'; then
-      fail "The build couldn't download what it needs (the Node base image or npm packages)." \
-        "Check this machine's internet access: curl -sI https://registry.npmjs.org | head -1" \
-        "If only Docker Hub is the problem and the base image is already here: scripts/deploy.sh --offline"
-    elif output_has 'can only install packages when your package.json and package-lock.json'; then
-      fail "npm refused to install: package.json and package-lock.json disagree in this commit." \
-        "That's a problem in the commit itself. Check that CI passed for it on GitHub, or go back to the last one that" \
-        "deployed (${LAST_SHORT:-see logs/.last-deploy}): git checkout <commit>, then run this script again."
-    elif output_has 'error during build|Build failed with|error TS[0-9]+|SyntaxError|[[]ERROR[]]'; then
-      keep_output_from 'error during build|Build failed with|error TS[0-9]+|SyntaxError|[[]ERROR[]]'
-      fail "This commit doesn't build (a code error, not a problem with this machine)." \
-        "Check that CI passed for $(short HEAD) on GitHub. To deploy the previous version instead:" \
-        "  git checkout ${LAST_SHORT:-<last good commit>} && scripts/deploy.sh" \
-        "  (and git checkout main once a fix is pushed)."
-    else
-      fail "Building the image failed." "The output below says why; the full log has all of it." \
-        "Running it with --no-cache sometimes helps after an interrupted build."
-    fi
+  if ! run_logged docker compose "${args[@]}" web; then
+    explain_build_failure web
+    fail "$BUILD_CAUSE" "${BUILD_FIX[@]}"
   fi
   NEW_IMAGE_ID="$(image_id "$IMAGE_REF")"
   # Keep the image that was serving until now as :previous, to go back to it if the new one fails.
@@ -790,10 +855,45 @@ do_build() {
   fi
   release_hold
   if [[ -n "$OLD_IMAGE_ID" && "$OLD_IMAGE_ID" == "$NEW_IMAGE_ID" ]]; then
-    ok "Built in $(duration $((SECONDS - started))); the image is unchanged (nothing in the app changed)."
+    ok "Built web in $(duration $((SECONDS - started))); the image is unchanged (nothing in the app changed)."
   else
-    ok "Built in $(duration $((SECONDS - started)))"
+    ok "Built web in $(duration $((SECONDS - started)))"
   fi
+  build_helpers "${args[@]}"
+}
+
+# Builds the helpers' images, after web and one at a time (a 2 GB VM can't build two at once). Their containers keep
+# running the old image until step 8. The helpers are optional parts of gitlib, so a failed build warns instead of
+# stopping the deploy: the web app still gets its upgrade, and the helper keeps the image it had. That image may not
+# work with the new web app (scan-runner shares its HTTP contract with it), which the warning says.
+build_helpers() {
+  local i name image before started line
+  local -a lines
+  if ((${#HELPER_NAMES[@]} > 0)); then HELPERS_PENDING=1; fi
+  for ((i = 0; i < ${#HELPER_NAMES[@]}; i++)); do
+    name="${HELPER_NAMES[$i]}" image="${HELPER_IMAGES[$i]}"
+    before="$(image_id "$image")"
+    started=$SECONDS
+    if run_logged docker compose "$@" "$name"; then
+      HELPER_STATE[$i]=built
+      if [[ -n "$before" && "$before" == "$(image_id "$image")" ]]; then
+        ok "Built $name in $(duration $((SECONDS - started))); the image is unchanged."
+      else
+        ok "Built $name in $(duration $((SECONDS - started)))"
+      fi
+      continue
+    fi
+    explain_build_failure "$name"
+    lines=("$BUILD_CAUSE" "${BUILD_FIX[@]}" "Once it is fixed: docker compose up -d --build $name   (or run scripts/deploy.sh again)")
+    while IFS= read -r line; do lines+=("${DIM}|${RESET} $line"); done < <(clean_output | tail -n 8)
+    if [[ -n "$before" ]]; then
+      HELPER_STATE[$i]=stale
+      warn "$name couldn't be rebuilt, so it stays on its previous version, which may not work with the new web app." "${lines[@]}"
+    else
+      HELPER_STATE[$i]=missing
+      warn "$name couldn't be built, and there is no earlier image of it, so it won't be started." "${lines[@]}"
+    fi
+  done
 }
 
 do_stop() {
@@ -871,7 +971,11 @@ do_migrate() {
 
 do_start() {
   step "Starting the app"
-  if run_logged docker compose up -d --no-build; then
+  # Everything but the helpers, which follow in step 8 once the new web app is healthy. If it isn't and the previous
+  # version is started again, they are then still on the version that goes with it.
+  local -a services=()
+  if ((${#HELPER_NAMES[@]} > 0 && ${#CORE_SERVICES[@]} > 0)); then services=("${CORE_SERVICES[@]}"); fi
+  if run_logged docker compose up -d --no-build ${services[@]+"${services[@]}"}; then
     APP_STATE=unhealthy # until the health check says otherwise
     ok "Started"
     return
@@ -933,7 +1037,6 @@ do_health() {
     ok "Healthy after $(duration $((SECONDS - started)))"
     http_check
     check_ai_setting
-    check_scan_runner
     return
   fi
 
@@ -960,6 +1063,9 @@ do_health() {
   if [[ "$HEALTH_RESULT" == timeout ]]; then
     hints+=("It may just be slow. Check again in a minute: docker compose ps"
       "To wait longer next time: GITLIB_DEPLOY_HEALTH_TIMEOUT=300 scripts/deploy.sh")
+    if ((HELPERS_PENDING)); then
+      hints+=("Once it is healthy, run scripts/deploy.sh again to move $(helper_list) to the new version too.")
+    fi
     fail "$headline" "${hints[@]}"
   fi
 
@@ -1083,6 +1189,46 @@ check_scan_runner() {
   return 0
 }
 
+# Moves the helpers to the images built in step 3, now that the new web app is healthy, then checks the scan runner.
+# Like their builds, a failure here is a warning: the app itself is up. When a container was recreated, the image it ran
+# is removed unless something still tags or uses it (Docker's classic image store would keep it, untagged, for good).
+do_helpers() {
+  local names
+  names="$(helper_list)"
+  step "Starting ${names:-the other containers} on the new version"
+  HELPERS_PENDING=0
+  local i name state old new line
+  local -a lines
+  for ((i = 0; i < ${#HELPER_NAMES[@]}; i++)); do
+    name="${HELPER_NAMES[$i]}" state="${HELPER_STATE[$i]:-built}"
+    if [[ "$state" == missing ]]; then
+      note "$name isn't started: it couldn't be built (see step 3)."
+      continue
+    fi
+    old="$(container_image "$name")"
+    if ! run_logged docker compose up -d --no-build "$name"; then
+      lines=("The web app is up without it. Status: docker compose ps $name   Log: docker compose logs --tail 50 $name")
+      while IFS= read -r line; do lines+=("${DIM}|${RESET} $line"); done < <(clean_output | tail -n 8)
+      warn "Docker couldn't start $name." "${lines[@]}"
+      continue
+    fi
+    new="$(container_image "$name")"
+    if [[ "$state" == stale ]]; then
+      note "$name is running its previous version (it couldn't be rebuilt, see step 3)."
+    elif [[ -z "$old" ]]; then
+      ok "Started $name"
+    elif [[ "$old" == "$new" ]]; then
+      ok "$name was already on this version"
+    else
+      ok "$name now runs the new version"
+    fi
+    if [[ -n "$old" && "$old" != "$new" && "$(docker image inspect -f '{{len .RepoTags}}' "$old" 2>/dev/null || true)" == 0 ]]; then
+      docker image rm "$old" >>"$LOG" 2>&1 || true
+    fi
+  done
+  check_scan_runner
+}
+
 do_cleanup() {
   step "Tidying up"
   # The image that was "previous" before this deploy has just been replaced by the one that was serving.
@@ -1178,6 +1324,7 @@ do_stop
 do_migrate
 do_start
 do_health
+do_helpers
 do_cleanup
 
 emit ""

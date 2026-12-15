@@ -159,8 +159,8 @@ places; the first one that is set wins:
 **Scan runner.** Scanners run in their own container, `scan-runner` (Syft makes SBOMs, OSV-Scanner matches them
 against OSV's vulnerability databases). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
 `.env`. With appsec on, **Settings > Application security** shows whether the web app can reach it, the scanner
-versions and how many OSV databases it has downloaded, and `scripts/deploy.sh` warns when appsec is on but the runner
-isn't running. With appsec off the web app sends it nothing. Nothing is scanned on its own yet: scheduled scans and a
+versions and how many OSV databases it has downloaded. With the profile on, `scripts/deploy.sh` rebuilds the runner
+with every deploy, and it warns when appsec is on but the runner isn't running. With appsec off the web app sends it nothing. Nothing is scanned on its own yet: scheduled scans and a
 "Scan now" button come with the next slice. Setup and the meaning of each status: [`docs/runbook.md`](docs/runbook.md),
 "Appsec scan runner".
 
@@ -563,7 +563,8 @@ proxy. See [docs/runbook.md](docs/runbook.md#3-homelab-install) if the page stil
 
 On the server, after each `git pull`, run the deploy script. It checks git credentials, Docker and `.env`, backs up
 the data, builds the new version while the old one keeps serving, then stops the app, applies database migrations,
-starts it and waits until it is healthy. Problems come with the fix and the path of a full log in `logs/`.
+starts it and waits until it is healthy. Then it moves the `agent-worker` and `scan-runner` containers to the new
+version too. Problems come with the fix and the path of a full log in `logs/`.
 
 ```bash
 git pull && scripts/deploy.sh
