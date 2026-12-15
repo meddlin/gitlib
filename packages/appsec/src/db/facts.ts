@@ -5,12 +5,20 @@ import { isoTime } from "./time.js";
 export class AppsecFactError extends GitLibError {}
 
 /**
- * Appsec's tables are fact tables unless they are one of these: the purge gate, or derived data. Derived tables
- * (precomputed "current" tables, caches) can be deleted and rebuilt from the facts at any time, so they are not
- * append-only; name them `derived_…`. Every other table must get `appendOnlySql`, or its migration fails.
+ * Appsec's tables are fact tables unless they are one of these: the purge gate, derived data, or leases. Derived
+ * tables (precomputed "current" tables, caches) can be deleted and rebuilt from the facts at any time, so they are not
+ * append-only; name them `derived_…`. Lease tables hold who is working on what right now (a scan of one copy, say), a
+ * claim that lapses on its own: coordination between the CLI and the web server, never history, so name them
+ * `lease_…`. Every other table must get `appendOnlySql`, or its migration fails.
  */
 export const PURGE_GATE_TABLE = "purge_in_progress";
 export const DERIVED_TABLE_PREFIX = "derived_";
+export const LEASE_TABLE_PREFIX = "lease_";
+/**
+ * The table that holds scan leases (created by appsec migration 4): who is scanning which copy now. Not a fact: a
+ * claim lapses on its own, so it is a `lease_…` table, outside the append-only rules.
+ */
+export const SCAN_LEASES_TABLE = `${LEASE_TABLE_PREFIX}scans`;
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
@@ -44,7 +52,7 @@ export function appendOnlySql(table: string): string {
   `;
 }
 
-const isExempt = (table: string) => table === PURGE_GATE_TABLE || table.startsWith(DERIVED_TABLE_PREFIX);
+const isExempt = (table: string) => table === PURGE_GATE_TABLE || table.startsWith(DERIVED_TABLE_PREFIX) || table.startsWith(LEASE_TABLE_PREFIX);
 
 /** True when `table` has the triggers `appendOnlySql` adds. */
 export function isAppendOnly(db: DatabaseSync, table: string): boolean {
@@ -55,8 +63,8 @@ export function isAppendOnly(db: DatabaseSync, table: string): boolean {
 }
 
 /**
- * What is wrong with the schema's fact tables, or nothing. Every table but the purge gate and `derived_…` tables
- * must be append-only, and every fact table but `recordings` must have an `id` and a `recording_id` (the recording
+ * What is wrong with the schema's fact tables, or nothing. Every table but the purge gate, `derived_…` and `lease_…`
+ * tables must be append-only, and every fact table but `recordings` must have an `id` and a `recording_id` (the recording
  * that wrote the row, which holds its recorded time). The migrations runner applies this to every migration.
  */
 export function factTableProblems(db: DatabaseSync): string[] {
@@ -69,7 +77,9 @@ export function factTableProblems(db: DatabaseSync): string[] {
   for (const table of tables) {
     if (isExempt(table)) continue;
     if (!isAppendOnly(db, table)) {
-      problems.push(`${table} is not append-only: add appendOnlySql("${table}"), or name it ${DERIVED_TABLE_PREFIX}… if it is derived data`);
+      problems.push(
+        `${table} is not append-only: add appendOnlySql("${table}"), or name it ${DERIVED_TABLE_PREFIX}… if it is derived data (${LEASE_TABLE_PREFIX}… for leases)`,
+      );
     }
     if (table === "recordings") continue;
     const columns = new Set((db.prepare(`PRAGMA table_info(${sqlIdentifier(table)})`).all() as { name: string }[]).map((c) => c.name));

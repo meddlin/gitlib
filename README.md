@@ -28,7 +28,7 @@ apps/
   web/    @gitlib/web  – TanStack Start web app (Tailwind + shadcn/ui)
 packages/
   core/   @gitlib/core   – discovery, tech scanning, SQLite store, config, remotes (UI-agnostic)
-  appsec/ @gitlib/appsec – application security, behind its own switch (see below; a skeleton so far)
+  appsec/ @gitlib/appsec – application security, behind its own switch (see below)
 ```
 
 Apps are deployable entry points; packages are libraries they share. `@gitlib/core` has no
@@ -140,10 +140,11 @@ set. The design, including the coding-agent hand-off still to come behind the sa
 ## Application security (appsec)
 
 gitlib is growing an application security capability, behind its own switch, **off by default** and independent of
-the AI switch. Today the switch only shows or hides an empty skeleton: a **Security** link in the top bar, a
-`/security` page and a **Security** tab on each repository's page, all saying that scanning isn't built yet. With it
-off none of these exist (`/security` is not found) and appsec server functions answer 404. Turn it on in any of these
-places; the first one that is set wins:
+the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies: a
+**Security** link in the top bar opens the `/security` page, and each repository's page has a **Security** tab (see
+[Scanning](#scanning) below). With it off none of these exist (`/security` is not found), appsec server functions
+answer 404, no scan is scheduled and the scan runner is sent nothing. Turn it on in any of these places; the first one
+that is set wins:
 
 1. `GITLIB_APPSEC_ENABLED=true` in the environment (`.env` in Docker). The Settings page then shows the switch locked.
 2. **Settings > Application security** in the web app. Saved on the server, and applied at once, without a restart.
@@ -160,9 +161,8 @@ places; the first one that is set wins:
 against OSV's vulnerability databases). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
 `.env`. With appsec on, **Settings > Application security** shows whether the web app can reach it, the scanner
 versions and how many OSV databases it has downloaded. With the profile on, `scripts/deploy.sh` rebuilds the runner
-with every deploy, and it warns when appsec is on but the runner isn't running. With appsec off the web app sends it nothing. Nothing is scanned on its own yet: scheduled scans and a
-"Scan now" button come with the next slice. Setup and the meaning of each status: [`docs/runbook.md`](docs/runbook.md),
-"Appsec scan runner".
+with every deploy, and it warns when appsec is on but the runner isn't running. With appsec off the web app sends it
+nothing. Setup and the meaning of each status: [`docs/runbook.md`](docs/runbook.md), "Appsec scan runner".
 
 Appsec keeps its data in its own file, `appsec.db`, next to `planning.db` in the app home (`~/.git-library`, or the
 `gitlib-data` volume in Docker). It is created the first time appsec needs it (the Security page, or the first
@@ -208,7 +208,43 @@ With appsec off, each of these stops with "Application security is off" and how 
 - **Releases:** one per tag, with when it shipped. That is a time you set (`gitlib appsec ship-time`), else the GitHub or
   GitLab release's time, else the first time gitlib saw the tag, marked approximate.
 
-Nothing is scanned yet: scheduled scans of each default branch and tag come with the next slice.
+### Scanning
+
+gitlib scans each watched repository's **default-branch tip and every tag**, always from a clean copy of the commit
+(`git archive` in the scan runner), never from the working folder, so uncommitted files and build output are not in
+it. It makes an **SBOM once per commit** (CycloneDX, by Syft) and matches it against OSV's advisory databases (by
+OSV-Scanner, offline, against snapshots the runner keeps). A commit that already has an SBOM is not scanned again,
+even from another clone of the same repository; many commits share one SBOM when their dependencies are the same.
+
+- **When:** every 6 hours, a repository you just added within a minute, and whenever you press **Scan now** (on the
+  Security page for every repository, on a repository's Security tab for that one) or run `gitlib appsec scan`. Each
+  scan first syncs the watched list (follows moved clones, records new tips and tags). It scans at most 20 commits of
+  one repository at a time, the tip first and then the newest tags; the rest follow on the next scan.
+- **Re-matching:** about once a day, every SBOM at a current tip or tag is matched again against the newest
+  databases, so an advisory published today shows up on last month's release without rescanning it.
+- **Failures** are recorded and shown, not hidden: a commit the scanner failed on is tried again a day later by the
+  schedule (at once by Scan now); when the runner can't be reached the scan stops and the schedule tries again in 30
+  minutes. A repository that can't be scanned (no lineage, not found, or outside the folder the runner reads) is
+  shown as such, with the reason.
+- **One at a time:** the CLI and the web app share a lease per repository, so two scans of one repository never
+  overlap; the second says who is scanning it.
+
+The **Security** page shows the vulnerable packages at each watched repository's default-branch tip, most severe
+first, with each vulnerability once (by its CVE when it has one, else its GitHub advisory id) and the repositories it
+is in; ecosystems the runner had no database for, listed rather than counted as clean; and **coverage**: for each
+repository whether it is scanned, not scanned yet, failed or can't be scanned, its tags scanned, and its last
+failure. A repository's **Security** tab shows its default-branch tip and each tag: the SBOM (its packages, and the
+components that can't be matched because they have no package URL), the vulnerable packages with their advisories,
+and the match run with the OSV database snapshot it used and when. "No known vulnerabilities" appears only when the
+matcher checked every ecosystem and found nothing.
+
+```bash
+gitlib appsec scan [repo]            # scan every watched repository now (or one), then match new SBOMs
+gitlib appsec results <repo> [--json] # each tip and tag: SBOM, match run, vulnerable packages
+gitlib appsec rematch                # match every SBOM at a current tip or tag again now
+```
+
+In Docker these run in the `web` container (`docker compose exec web gitlib appsec scan`), which reaches the runner.
 
 ## Chat
 

@@ -5,7 +5,8 @@
  * or shows unless the appsec switch is on: `AppConfig.appsec` in core, set by GITLIB_APPSEC_ENABLED, the Settings
  * page or `[appsec] enabled` in config.toml.
  *
- * So far there is only the switch and an empty Security page; scanning and the appsec database come in later slices.
+ * Slice 2 ("first scan, end to end") is built: the watched list, scans of each watched repo's default-branch tip and
+ * tags through the scan runner, SBOMs, match runs and the reads the Security pages show.
  */
 export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
 
@@ -21,3 +22,7 @@ export * from "./identities/index.js";
 // ---- dependencies and SBOM, content-keyed half (E5a): SBOMs once per content, advisory versions, match runs,
 // vulnerability groups ----
 export * from "./dependencies/index.js";
+
+// ---- dependencies and SBOM, commit half (E5b): the scan pipeline, its schedule, SBOM observations, and what the
+// Security pages read ----
+export * from "./scanning/index.js";

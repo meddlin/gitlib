@@ -4,6 +4,7 @@ import { RepoCommunity } from "#/components/repo-community";
 import { RepoIssues } from "#/components/repo-issues";
 import { RepoNewIssue } from "#/components/repo-new-issue";
 import { RepoPulls } from "#/components/repo-pulls";
+import { RepoSecurity } from "#/components/repo-security";
 import { RepoOverview } from "#/components/repo-overview";
 import { useLibraryState } from "#/lib/library-state";
 import { useMediaQuery } from "#/lib/use-media-query";
@@ -175,9 +176,7 @@ function RepoDetail() {
         ) : null}
         {appsec.enabled ? (
           <TabsContent value="security">
-            <p className="py-6 text-sm text-muted-foreground">
-              Security scanning isn't built yet. This tab will show what it finds in this repository.
-            </p>
+            <RepoSecurity relativePath={repo.relativePath} />
           </TabsContent>
         ) : null}
         {canPlan ? (

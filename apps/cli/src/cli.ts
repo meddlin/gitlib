@@ -20,6 +20,7 @@ import {
   type SystemDeps,
 } from "@gitlib/core";
 import { Command, CommanderError, InvalidArgumentError } from "commander";
+import type { ScanRunner } from "@gitlib/appsec";
 import { APPSEC_COMMAND_WORDS, APPSEC_TURN_ON, isAppsecInvocation, runAppsecCommand, type AppsecInvocation } from "./appsec.js";
 import { editNotes } from "./notes.js";
 import {
@@ -48,6 +49,8 @@ export interface CliIo {
   searchBackend?: SearchBackend | null;
   /** Replaces the GitHub backend of `dependabot check`; tests use this to avoid the network. */
   dependabotBackend?: DependabotBackend | null;
+  /** Replaces the scan runner of `appsec scan` and `appsec rematch`; tests use a fake. */
+  scanRunner?: ScanRunner;
 }
 
 type Invocation =
@@ -276,6 +279,21 @@ function buildProgram(
     .argument("<repo>", "a watched repository's path or name")
     .option("--json", "machine-readable output")
     .action((repo: string, options: { json?: boolean }) => onInvoke({ name: "appsec-releases", repo, json: options.json }));
+  appsec
+    .command("scan")
+    .description("Scan watched repositories now: each default-branch tip and tag whose commit has no SBOM yet, then match new SBOMs")
+    .argument("[repo]", "one watched repository's path or name (default: every watched repository)")
+    .action((repo: string | undefined) => onInvoke({ name: "appsec-scan", ...(repo ? { repo } : {}) }));
+  appsec
+    .command("results")
+    .description("Show what scans found in a watched repository: each tip and tag's SBOM, match run and vulnerable packages")
+    .argument("<repo>", "a watched repository's path or name")
+    .option("--json", "machine-readable output")
+    .action((repo: string, options: { json?: boolean }) => onInvoke({ name: "appsec-results", repo, json: options.json }));
+  appsec
+    .command("rematch")
+    .description("Match every SBOM at a watched tip or tag again, against the scan runner's newest advisory databases")
+    .action(() => onInvoke({ name: "appsec-rematch" }));
   appsec
     .command("ship-time")
     .description("Set when a release shipped by hand; it takes precedence over the forge's time")
@@ -692,7 +710,7 @@ export async function main(argv: readonly string[], io: CliIo = {}): Promise<num
     if (invocation.name === "appsec-status") return runAppsecStatus(invocation, env, print);
     if (isAppsecInvocation(invocation) && appsecIsOff(invocation, env, printError)) return 1;
     const app = createApplication(env, io.system, io.searchBackend, undefined, io.dependabotBackend);
-    if (isAppsecInvocation(invocation)) return await runAppsecCommand(invocation, app, print);
+    if (isAppsecInvocation(invocation)) return await runAppsecCommand(invocation, app, print, { env, ...(io.scanRunner ? { scanRunner: io.scanRunner } : {}) });
     const color = Boolean((stdout as { isTTY?: boolean }).isTTY) && !env["NO_COLOR"];
     return await execute(invocation, app, env, print, printError, color);
   } catch (error) {

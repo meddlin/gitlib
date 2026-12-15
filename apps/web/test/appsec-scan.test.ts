@@ -1,0 +1,226 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HealthResponse, JobEvent, JobRequest, JobResult, JobStatus, OsvStatus, ScanRunner } from "@gitlib/appsec";
+import { createApplication, type GitLibApp } from "@gitlib/core";
+import { applyAppsecEnabled } from "../src/server/appsec.server";
+import {
+  appsecScheduleRunning,
+  buildRepoSecurity,
+  buildSbomPackages,
+  buildSecurityOverview,
+  setScanRunnerFactory,
+  settleScanNow,
+  startScanNow,
+  stopAppsecBackground,
+  syncAppsecBackground,
+} from "../src/server/appsec-scan.server";
+import { setForgeClientFactory, syncBeforeScan, syncFromWeb, watchFromWeb } from "../src/server/appsec-watch.server";
+
+const IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+
+/** lodash command injection, shaped like the OSV record OSV-Scanner's report carries. */
+const GHSA_LODASH = {
+  id: "GHSA-35jh-r3h4-6jhm",
+  modified: "2024-03-01T12:00:00Z",
+  published: "2021-02-15T21:05:44Z",
+  aliases: ["CVE-2021-23337"],
+  summary: "Command Injection in lodash",
+  severity: [{ type: "CVSS_V3", score: "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H" }],
+  affected: [{ package: { ecosystem: "npm", name: "lodash" } }],
+  database_specific: { severity: "HIGH" },
+};
+
+const DB = {
+  ecosystem: "npm",
+  sha256: "d".repeat(64),
+  sizeBytes: 1,
+  downloadedAt: "2026-12-14T11:00:00.000Z",
+  sourceUrl: "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip",
+  feedNewest: null,
+};
+
+/** A scan runner in memory: Syft lists lodash 4.17.20 and a vendored file; OSV-Scanner knows one lodash advisory. */
+class FakeRunner implements ScanRunner {
+  readonly submitted: JobRequest[] = [];
+  private readonly results = new Map<string, JobResult>();
+
+  async submit(request: JobRequest): Promise<{ jobId: string }> {
+    this.submitted.push(request);
+    const times = { startedAt: "2026-12-15T12:00:00.000Z", finishedAt: "2026-12-15T12:00:02.000Z" };
+    this.results.set(
+      request.jobId,
+      request.type === "sbom"
+        ? {
+            jobId: request.jobId,
+            type: "sbom",
+            repo: request.repo,
+            commit: request.commit,
+            tool: { name: "syft", version: "1.57.2" },
+            format: "cyclonedx-json",
+            sbom: {
+              bomFormat: "CycloneDX",
+              specVersion: "1.6",
+              components: [
+                { type: "library", name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", properties: [{ name: "syft:location:0:path", value: "/package-lock.json" }] },
+                { type: "library", name: "vendored", version: "1.0", properties: [{ name: "syft:location:0:path", value: "/vendor/lib.so" }] },
+              ],
+            },
+            skippedSymlinks: 0,
+            ...times,
+          }
+        : {
+            jobId: request.jobId,
+            type: "match",
+            tool: { name: "osv-scanner", version: "2.7.1" },
+            databases: [DB],
+            unchecked: [],
+            outcome: "vulnerabilities",
+            report: { results: [{ packages: [{ package: { name: "lodash", version: "4.17.20", ecosystem: "npm" }, vulnerabilities: [GHSA_LODASH] }] }] },
+            ...times,
+          },
+    );
+    return { jobId: request.jobId };
+  }
+  async status(jobId: string): Promise<JobStatus | null> {
+    const request = this.submitted.find((item) => item.jobId === jobId);
+    return request ? { jobId, type: request.type, state: "succeeded", queuedAt: "2026-12-15T12:00:00.000Z" } : null;
+  }
+  async *events(): AsyncGenerator<JobEvent> {
+    yield { type: "done", state: "succeeded" };
+  }
+  async result(jobId: string): Promise<JobResult | null> {
+    return this.results.get(jobId) ?? null;
+  }
+  async cancel(): Promise<JobStatus | null> {
+    return null;
+  }
+  async health(): Promise<HealthResponse> {
+    throw new Error("not used");
+  }
+  async refreshOsv(): Promise<OsvStatus> {
+    throw new Error("not used");
+  }
+}
+
+let base: string;
+let gitRoot: string;
+let runner: FakeRunner;
+beforeEach(() => {
+  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gitlib-appsec-scan-")));
+  gitRoot = path.join(base, "git");
+  fs.mkdirSync(gitRoot);
+  runner = new FakeRunner();
+  setScanRunnerFactory(() => runner);
+  setForgeClientFactory(() => ({ providerFor: () => null, repository: async () => null, releases: async () => ({ releases: [], complete: true }) }));
+  // The runner reads repositories from the test's scan root, as it reads GITLIB_REPOS in Compose.
+  vi.stubEnv("GITLIB_SCAN_REPOS_DIR", gitRoot);
+});
+afterEach(async () => {
+  await settleScanNow();
+  stopAppsecBackground();
+  setScanRunnerFactory(undefined);
+  setForgeClientFactory(undefined);
+  vi.unstubAllEnvs();
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+function makeApp(appsec: boolean): GitLibApp {
+  const home = path.join(base, "home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.toml"), `roots = ["${gitRoot}"]\n\n[search]\nenabled = false\n\n[appsec]\nenabled = ${appsec}\n`);
+  return createApplication({ GITLIB_HOME: home }, undefined, null, null, null);
+}
+
+function repo(name: string): string {
+  const dir = path.join(gitRoot, name);
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", dir]);
+  execFileSync("git", ["-C", dir, ...IDENTITY, "commit", "--quiet", "--allow-empty", "-m", "first"]);
+  execFileSync("git", ["-C", dir, "tag", "v1.0"]);
+  execFileSync("git", ["-C", dir, ...IDENTITY, "commit", "--quiet", "--allow-empty", "-m", "second"]);
+  return dir;
+}
+
+describe("scanning from the web app", () => {
+  it("Scan now scans the watched repos in the background, and the pages show their SBOMs and vulnerable packages", async () => {
+    repo("widget");
+    const app = makeApp(true);
+    app.refresh();
+    await watchFromWeb(["widget"], app);
+
+    const before = buildSecurityOverview(app);
+    expect(before.coverage).toEqual([expect.objectContaining({ path: "widget", status: "not-scanned", tip: expect.objectContaining({ state: "not-scanned" }) })]);
+    expect(before.packages).toEqual([]);
+
+    expect(startScanNow(null, app)).toBeNull();
+    expect(startScanNow(null, app)).toBe("A scan started from this page is still running.");
+    expect(buildSecurityOverview(app).schedule.scanNow).toMatchObject({ copy: null });
+    await settleScanNow();
+
+    // The tip and the tag, through the runner's repos folder; two commits with the same dependencies: one SBOM, matched once.
+    expect(runner.submitted.map((request) => (request.type === "sbom" ? `sbom ${request.repo.path}` : "match"))).toEqual(["sbom widget", "sbom widget", "match"]);
+
+    const overview = buildSecurityOverview(app);
+    expect(overview.schedule.scanNow).toBeNull();
+    expect(overview.schedule.lastPass).toMatchObject({ outcome: "ok", trigger: "web" });
+    expect(overview.coverage[0]).toMatchObject({ status: "scanned", tip: { name: "main", state: "vulnerable", vulnerable: 1, worst: "high" }, tags: { total: 1, scanned: 1 } });
+    expect(overview.packages).toEqual([
+      expect.objectContaining({ name: "lodash", version: "4.17.20", vulnerability: expect.objectContaining({ displayId: "CVE-2021-23337" }), repos: [expect.objectContaining({ path: "widget" })] }),
+    ]);
+    expect(overview.bySeverity.high).toBe(1);
+
+    const tab = buildRepoSecurity("widget", app);
+    expect(tab).toMatchObject({ watched: true, path: "widget", canScan: true, scanning: null });
+    expect(tab.commits.map((commit) => [commit.refs.map((ref) => ref.name), commit.state])).toEqual([
+      [["main"], "vulnerable"],
+      [["v1.0"], "vulnerable"],
+    ]);
+    const tip = tab.commits[0]!;
+    expect(tip.sbom).toMatchObject({ generator: "syft 1.57.2", components: 2, unmatchable: 1 });
+    expect(tip.match).toMatchObject({ matcher: "osv-scanner 2.7.1", complete: true, databases: [{ ecosystem: "npm", sha256: DB.sha256, downloadedAt: DB.downloadedAt }] });
+    expect(tip.packages[0]!.vulnerabilities[0]!.advisories.map((advisory) => advisory.id)).toEqual(["GHSA-35jh-r3h4-6jhm"]);
+
+    const sbom = buildSbomPackages(tip.sbom!.sha256, app);
+    expect(sbom.packages.map((pkg) => pkg.purl)).toEqual(["pkg:npm/lodash@4.17.20"]);
+    expect(sbom.unmatchable).toEqual([expect.objectContaining({ name: "vendored", locations: ["/vendor/lib.so"] })]);
+  });
+
+  it("says a repository that is not watched is not scanned", () => {
+    repo("loose");
+    const app = makeApp(true);
+    app.refresh();
+    expect(buildRepoSecurity("loose", app)).toMatchObject({ watched: false, commits: [] });
+  });
+
+  it("starts the scan schedule only while appsec is on, and stops it when appsec is turned off", () => {
+    const app = makeApp(false);
+    syncAppsecBackground(app);
+    expect(appsecScheduleRunning()).toBe(false);
+    applyAppsecEnabled(true, app);
+    expect(appsecScheduleRunning()).toBe(true);
+    applyAppsecEnabled(false, app);
+    expect(appsecScheduleRunning()).toBe(false);
+    // Its first look at the clock found no appsec.db, so it created none and sent nothing.
+    expect(fs.existsSync(app.config.appsecDbPath)).toBe(false);
+    expect(runner.submitted).toEqual([]);
+  });
+
+  it("runs the identity sync a scan starts with after a Sync now that is running, never beside it", async () => {
+    repo("widget");
+    const app = makeApp(true);
+    app.refresh();
+    await watchFromWeb(["widget"], app);
+    await Promise.all([syncFromWeb(app), syncBeforeScan(app, "schedule"), syncFromWeb(app)]);
+    const { openAppsecDatabase } = await import("@gitlib/appsec");
+    const syncs = openAppsecDatabase(app.config)
+      .listRuns({ kind: "job" })
+      .filter((run) => run.actor === "job:identity-sync" && run.source.startsWith("gitlib identities"))
+      .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+    for (let index = 1; index < syncs.length; index++) expect(syncs[index]!.startedAt > syncs[index - 1]!.endedAt!).toBe(true);
+    // The first is the sync watching it started; then the three, one after another, in the order asked.
+    expect(syncs.map((run) => run.detail?.["trigger"])).toEqual(["web", "web", "schedule", "web"]);
+  });
+});

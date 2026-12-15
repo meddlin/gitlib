@@ -90,8 +90,8 @@ async function render(app: GitLibApp, url: string): Promise<string> {
   return renderToString(createElement(RouterProvider, { router }));
 }
 
-const SECURITY_PAGE = "Security scanning isn&#x27;t built yet. This page";
-const SECURITY_TAB = "Security scanning isn&#x27;t built yet. This tab";
+const SECURITY_PAGE = 'data-testid="security-overview"';
+const SECURITY_TAB = 'data-testid="repo-security"';
 const NAV_LINK = 'href="/security"';
 const RUNNER_STATUS = 'id="scan-runner-label"';
 
