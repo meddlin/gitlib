@@ -1,0 +1,68 @@
+# syntax=docker/dockerfile:1
+# The scan-runner container: runs the appsec feature's scanners (apps/scan-runner). Syft makes an SBOM of a clean copy
+# of one commit; OSV-Scanner matches SBOMs against OSV database snapshots the runner keeps. It sees the repos folder
+# read-only, holds no tokens, has no Docker socket and publishes no port; only `web` reaches it. See docs/runbook.md,
+# "Appsec scan runner".
+#
+# Every image is pinned by digest, resolved from the tool's own registry. Docker uses the digest; the tag in front of
+# it says which release that is, for people and for Dependabot (a Dockerfile line cannot end in a comment). To move to
+# a new release, take the digest of its tag from the official registry, never from a mirror or fork:
+#   docker buildx imagetools inspect ghcr.io/anchore/syft:v1.57.2
+# and replace tag and digest together.
+
+# ---- scanner binaries, copied out of their official images (nothing runs from these images) ----
+# Syft v1.57.2, https://github.com/anchore/syft
+FROM ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
+# OSV-Scanner v2.7.1, https://github.com/google/osv-scanner
+FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde AS osv-scanner
+
+# ---- build ----
+# Node 24.24.0
+FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
+WORKDIR /app
+# Only the root and runner manifests: npm ci then skips the other workspaces' dependencies. The runner itself has no
+# runtime dependencies; the build bundles it into one file.
+COPY package.json package-lock.json ./
+COPY apps/scan-runner/package.json apps/scan-runner/
+RUN npm ci
+COPY tsconfig.base.json tsconfig.json ./
+COPY apps/scan-runner apps/scan-runner
+RUN npm run build -w @gitlib/scan-runner
+
+# ---- runtime ----
+# Node 24.24.0
+FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+ENV NODE_ENV=production \
+    GITLIB_SCAN_RUNNER_PORT=4200 \
+    GITLIB_SCAN_REPOS=/repos \
+    GITLIB_SCAN_SCRATCH=/scratch \
+    GITLIB_SCAN_OSV_DB=/osv-db
+
+# git reads the commits; tar (to unpack them) is already in the base image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=syft /syft /usr/local/bin/syft
+COPY --from=osv-scanner /osv-scanner /usr/local/bin/osv-scanner
+RUN SYFT_CHECK_FOR_APP_UPDATE=false syft version && osv-scanner --version && git --version && tar --version | head -1
+
+# The runner's own unprivileged user. Not uid 1000, which owns the repos on a Linux host (the web container writes
+# them as 1000): the runner reads the repos but is never their owner.
+RUN groupadd --gid 10001 scanner \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+         --no-log-init scanner \
+    && install -d -o scanner -g scanner -m 0700 /scratch /osv-db \
+    && install -d -m 0755 /repos
+
+# Owned by root and read-only to the runner.
+WORKDIR /app
+COPY --from=build /app/apps/scan-runner/package.json apps/scan-runner/package.json
+COPY --from=build /app/apps/scan-runner/dist apps/scan-runner/dist
+WORKDIR /app/apps/scan-runner
+
+USER scanner:scanner
+EXPOSE 4200
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD node -e "fetch('http://127.0.0.1:'+process.env.GITLIB_SCAN_RUNNER_PORT+'/livez').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+CMD ["node", "dist/main.js"]

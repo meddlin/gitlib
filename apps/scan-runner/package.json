@@ -1,0 +1,14 @@
+{
+  "name": "@gitlib/scan-runner",
+  "version": "0.1.0",
+  "description": "Runs security scanners (Syft, OSV-Scanner) for gitlib's appsec feature, isolated in its own container.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx src/main.ts"
+  }
+}

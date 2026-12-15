@@ -24,8 +24,9 @@ Contents: [What runs and where the data lives](#what-runs-and-where-the-data-liv
 | `web`          | The gitlib web app (production build)        | **4000** (`GITLIB_PORT`), on `127.0.0.1` by default |
 | `meilisearch`  | Full-text search over names, notes, READMEs  | `127.0.0.1:7711` (`GITLIB_MEILI_PORT`), optional    |
 | `agent-worker` | Runs coding agents on issues ([AI agents](#ai-agents-agent-worker)); idle unless AI is on | None (only `web` reaches it) |
+| `scan-runner`  | Appsec scanners: Syft and OSV-Scanner ([Appsec scan runner](#appsec-scan-runner-scan-runner)); only with the `appsec` profile | None (only `web` reaches it) |
 
-A third service, `gitlib`, is the CLI in the same image. It is only run on demand (backup, restore, rescans).
+Another service, `gitlib`, is the CLI in the same image. It is only run on demand (backup, restore, rescans).
 
 | Data                                                                 | Lives in                          | Backed up?           | If lost                                    |
 | -------------------------------------------------------------------- | --------------------------------- | -------------------- | ------------------------------------------ |
@@ -38,6 +39,8 @@ A third service, `gitlib`, is the CLI in the same image. It is only run on deman
 | Your git repositories                                                | `GITLIB_REPOS` on the host        | **No**               | Re-clone from their remotes                |
 | Secrets: `.env` (GitHub token, Meilisearch key)                      | `.env` on the host                | **No** (on purpose)  | Re-create; keep copies in a password manager |
 | Claude Code and Codex logins of the agent worker                     | volume `agent-home`               | No (on purpose)      | Log in again ([AI agents](#ai-agents-agent-worker)) |
+| OSV database snapshots of the scan runner                            | volume `scan-osv-db`              | No (derived)         | Downloaded again when it starts            |
+| Scan scratch: per-job copies of a commit, recent job results         | volume `scan-scratch`             | No                   | Nothing; it is emptied on every start      |
 
 Two things to take from the table: **only `gitlib-data` is irreplaceable**, and **backups deliberately contain no
 secrets**, so a stolen or misplaced archive exposes your notes and config but no tokens.
@@ -282,6 +285,84 @@ only from the gitlib VM).
 
 **Clones** go to the `agent-scratch` volume and are deleted when the job ends. If the worker is killed mid-job, a
 leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -rf /scratch/*'` while no job runs.
+
+### Appsec scan runner (scan-runner)
+
+The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
+Compose profile, and it does nothing until `web` sends it a job (the web side, its Settings status and the appsec
+switch come separately). It does two jobs today:
+
+- **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
+  clean copy of that commit (never the working folder: uncommitted files and build output are not in it).
+- **Match**: [OSV-Scanner](https://github.com/google/osv-scanner) over an SBOM, offline, against OSV database snapshots
+  the runner keeps. Every result names the snapshot of each ecosystem it was matched against (SHA-256 of OSV's
+  `all.zip` and when it was downloaded), and lists any ecosystem it had no database for as *unchecked*, so "no
+  findings" is never confused with "not looked at".
+
+**1. Turn on the profile.** Add this to `.env`:
+
+```bash
+COMPOSE_PROFILES=appsec
+```
+
+With it set, `docker compose up -d` also starts `scan-runner`, and `docker compose ps` lists it. (For a one-off without
+editing `.env`: `docker compose --profile appsec up -d --build scan-runner`.)
+
+**2. Build and start it.**
+
+```bash
+docker compose up -d --build scan-runner
+docker compose ps scan-runner             # "healthy"
+```
+
+**3. Check it.** This prints the scanner versions and each ecosystem's snapshot:
+
+```bash
+docker compose exec scan-runner node -e "fetch('http://127.0.0.1:4200/health').then(r=>r.json()).then(j=>console.log(JSON.stringify(j,null,2)))"
+```
+
+On its first start the runner downloads OSV's database for the ecosystems in `GITLIB_SCAN_OSV_ECOSYSTEMS` (by default
+Go, Hex, Maven, NuGet, Packagist, Pub, PyPI, RubyGems, crates.io and npm: about 310 MB, most of it npm). Until a
+snapshot has arrived, `database` is `null` for that ecosystem. Other ecosystems are downloaded the first time an SBOM
+needs them.
+
+**What it can reach.** The repositories, read-only, at `/repos` (the same `GITLIB_REPOS` folder `web` mounts). No
+gitlib tokens, no Docker socket, no published port. It runs as its own user (uid 10001, not the uid that owns your
+repositories) with every capability dropped, `no-new-privileges` and a read-only root filesystem. It needs outbound
+HTTPS to `osv-vulnerabilities.storage.googleapis.com` for the snapshots. The repositories must be readable by other
+users (the usual `umask 022`); a repository only its owner can read fails with "Permission denied". git's "dubious
+ownership" check stays on: the runner allows exactly the one repository a job names, never all of them.
+
+**What it stores.** Neither volume is part of gitlib backups: snapshots are downloaded again, and the scratch volume is
+disposable. The results themselves are kept by `web`.
+
+| Volume (path)             | What                                                                                                                                                        | Kept                                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `scan-osv-db` (`/osv-db`) | `state.json`: per ecosystem, the current snapshot (SHA-256, size, download time, newest change-feed entry it includes) and the last check. `blobs/<sha256>.zip`: the snapshot files. | A snapshot until a newer one replaces it and no running match uses it |
+| `scan-scratch` (`/scratch`) | `jobs/<jobId>/`: the clean copy of a commit while its job runs. `results/<jobId>.json`: finished jobs' results until `web` fetches them.                   | The copy is deleted when its job ends, also on failure; the last 100 results; all of it is emptied when the runner starts |
+
+**How snapshots are refreshed.** At most once a day per ecosystem the runner reads the first line of OSV's change
+feed (`<ecosystem>/modified_id.csv`). Only if its newest entry moved since the current snapshot was taken does it
+download `all.zip` again; the new file becomes the snapshot for the *next* match, while a match already running keeps
+the one it started with. A failed download is retried after an hour, and the old snapshot stays in use meanwhile.
+
+**Settings** (all optional, in `.env`; blank means the default):
+
+| Variable                          | Default        | What it does                                                                                       |
+| --------------------------------- | -------------- | -------------------------------------------------------------------------------------------------- |
+| `GITLIB_SCAN_OSV_ECOSYSTEMS`      | the list above | Comma-separated OSV ecosystem names to download at start and keep fresh; `none` = only on demand    |
+| `GITLIB_SCAN_OSV_REFRESH_HOURS`   | `24`           | Hours between change-feed checks; values under 24 count as 24; `0` = never re-check, only fill gaps |
+| `GITLIB_SCAN_JOB_TIMEOUT_SECONDS` | `900`          | Time limit per job (a job may ask for its own, up to 3600)                                          |
+| `GITLIB_SCAN_MAX_OUTPUT_MB`       | `64`           | Most a scanner may print (the SBOM, or OSV-Scanner's report) before the job fails                   |
+| `GITLIB_SCAN_MAX_COPY_MB`         | `2048`         | Largest commit, unpacked, the runner will copy                                                      |
+
+**Upgrading a scanner.** The scanner binaries come from their official images, pinned by digest in
+`Dockerfile.scan-runner` (Dependabot proposes bumps). Change tag and digest together, taking the digest from the
+official registry (`docker buildx imagetools inspect ghcr.io/anchore/syft:vX.Y.Z`), then
+`docker compose up -d --build scan-runner`. Results name the scanner version that made them.
+
+**Starting over.** `docker compose rm -sf scan-runner && docker volume rm gitlib_scan-osv-db gitlib_scan-scratch`, then
+start it again; the snapshots are downloaded afresh.
 
 ---
 

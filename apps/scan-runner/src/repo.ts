@@ -1,0 +1,341 @@
+// The clean copy of one commit that a scanner reads. Scanners never see the working folder: uncommitted files, build
+// output and other branches are not in the copy, and nothing in the repository can change what the copy contains.
+//
+// How the copy is made:
+// 1. The requested path is resolved on disk and must stay inside the repos folder, symbolic links included, and so
+//    must the repository's git directory.
+// 2. The repositories belong to another user (the host's), and the mount is read-only. git refuses to work in a
+//    repository owned by someone else ("dubious ownership"); safe.directory is set to exactly the one repository
+//    being read, on the command line, never to "*" and never in a config file.
+// 3. The commit is read through a scratch bare repository of the runner's own that borrows the objects
+//    (objects/info/alternates) and has no config from the repository. `git archive` runs there, so filter drivers in
+//    the repository's config never run, and its own info/attributes switches off export-ignore, export-subst, filters
+//    and end-of-line conversion: the copy has exactly the bytes of the commit, and a .gitattributes in the commit cannot
+//    hide files from the scanner.
+// 4. tar unpacks the archive into the job's directory. Symbolic links that point outside the copy are removed, so a
+//    scanner following links stays inside it.
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readlink, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, sep } from "node:path";
+import type { Readable } from "node:stream";
+import { Transform, type TransformCallback } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { formatBytes, groupStopper, runTool, Stopped, tail, toolEnv, type Env } from "./exec.js";
+
+/** The request named something that cannot be scanned: a bad path, not a repository, an unknown commit. */
+export class RepoError extends Error {}
+
+export class CopyTooLarge extends Error {
+  constructor(limit: number) {
+    super(`The commit unpacks to more than ${formatBytes(limit)}; raise GITLIB_SCAN_MAX_COPY_MB if that is expected`);
+  }
+}
+
+export interface RepoRef {
+  /** As the request gave it, relative to the repos folder. */
+  path: string;
+  /** The repository's resolved path: its work tree, or the bare repository itself. */
+  root: string;
+  /** The resolved git directory that holds the objects (the main one, for a linked worktree). */
+  commonDir: string;
+  objectFormat: "sha1" | "sha256";
+}
+
+export interface CopyResult {
+  /** The unpacked commit. */
+  dir: string;
+  /** Size of the tar stream git produced. */
+  bytes: number;
+  skippedSymlinks: number;
+}
+
+export interface GitOptions {
+  /** argv prefix for git (tests put a wrapper here). Default ["git"]. */
+  command?: string[];
+  /** argv prefix for tar. Default ["tar"]. */
+  tar?: string[];
+  /** Where PATH, locale and TZ come from. */
+  baseEnv?: NodeJS.ProcessEnv;
+  killGraceMs?: number;
+}
+
+/** Attributes of the scratch repository: they take precedence over any .gitattributes in the commit. */
+export const SCRATCH_ATTRIBUTES = "* -export-ignore -export-subst -filter -ident -text -eol -working-tree-encoding\n";
+
+const COMMAND_OUTPUT_LIMIT = 1024 * 1024;
+
+export class Git {
+  private readonly command: string[];
+  private readonly tar: string[];
+  private readonly baseEnv: NodeJS.ProcessEnv;
+  private readonly killGraceMs: number;
+  private homeDir: Promise<string> | undefined;
+
+  constructor(options: GitOptions = {}) {
+    this.command = options.command ?? ["git"];
+    this.tar = options.tar ?? ["tar"];
+    this.baseEnv = options.baseEnv ?? process.env;
+    this.killGraceMs = options.killGraceMs ?? 5_000;
+  }
+
+  /** "2.39.5" from "git version 2.39.5". */
+  async version(signal: AbortSignal): Promise<string> {
+    const out = await this.git(["--version"], { signal, cwd: tmpdir() });
+    return out.trim().replace(/^git version\s+/, "");
+  }
+
+  /**
+   * Finds the repository at `relPath` under `reposDir`. Throws RepoError if the path leaves the repos folder (through
+   * ".." or a symbolic link), is not the top of a git repository, or keeps its git directory outside the repos folder.
+   */
+  async open(reposDir: string, relPath: string, signal: AbortSignal): Promise<RepoRef> {
+    const mount = await realpath(reposDir).catch(() => {
+      throw new Error(`The repos folder ${reposDir} is not there; check the scan-runner's volumes`);
+    });
+    const root = await realpath(join(mount, relPath)).catch(() => {
+      throw new RepoError(`${relPath} does not exist in the repos folder`);
+    });
+    if (!isInside(mount, root)) throw new RepoError(`${relPath} leads outside the repos folder`);
+    if (!(await stat(root)).isDirectory()) throw new RepoError(`${relPath} is not a directory`);
+
+    const config: [string, string][] = [["safe.directory", root]];
+    const env = { GIT_CEILING_DIRECTORIES: mount };
+    let out: string;
+    try {
+      out = await this.git(
+        [
+          "-C",
+          root,
+          "rev-parse",
+          "--is-bare-repository",
+          "--path-format=absolute",
+          "--absolute-git-dir",
+          "--git-common-dir",
+          "--show-object-format",
+        ],
+        { signal, cwd: root, config, env },
+      );
+    } catch (error) {
+      if (error instanceof Stopped) throw error;
+      throw new RepoError(`${relPath} is not a git repository (${(error as Error).message})`);
+    }
+    const [bare, gitDir, commonDir, format] = out.trim().split("\n").map((line) => line.trim());
+    if (!gitDir || !commonDir || (format !== "sha1" && format !== "sha256")) {
+      throw new Error(`git rev-parse printed something unexpected: ${out.slice(0, 300)}`);
+    }
+
+    let top: string;
+    if (bare === "true") top = gitDir;
+    else top = (await this.git(["-C", root, "rev-parse", "--show-toplevel"], { signal, cwd: root, config, env })).trim();
+    if ((await realpath(top)) !== root) {
+      throw new RepoError(`${relPath} is inside a git repository but is not its top folder`);
+    }
+    const realCommon = await realpath(commonDir);
+    if (!isInside(mount, realCommon)) {
+      throw new RepoError(`${relPath} keeps its git directory outside the repos folder`);
+    }
+    return { path: relPath, root, commonDir: realCommon, objectFormat: format };
+  }
+
+  /**
+   * Unpacks `commit` of `repo` into `<workDir>/src` (see the top of this file). Throws RepoError if the commit is not
+   * in the repository, CopyTooLarge past `maxBytes`, Stopped on abort. Whatever it created stays under `workDir`,
+   * which the caller deletes.
+   */
+  async copyCommit(
+    repo: RepoRef,
+    commit: string,
+    workDir: string,
+    opts: { signal: AbortSignal; maxBytes: number },
+  ): Promise<CopyResult> {
+    const { signal } = opts;
+    const gitDir = join(workDir, "git");
+    const dest = join(workDir, "src");
+
+    await this.git(["init", "--quiet", "--bare", `--object-format=${repo.objectFormat}`, gitDir], { signal, cwd: workDir });
+    await writeFile(join(gitDir, "objects", "info", "alternates"), `${join(repo.commonDir, "objects")}\n`);
+    await mkdir(join(gitDir, "info"), { recursive: true });
+    await writeFile(join(gitDir, "info", "attributes"), SCRATCH_ATTRIBUTES);
+
+    let kind = "";
+    try {
+      kind = (await this.git([`--git-dir=${gitDir}`, "cat-file", "-t", commit], { signal, cwd: workDir })).trim();
+    } catch (error) {
+      if (error instanceof Stopped) throw error;
+    }
+    if (kind !== "commit") throw new RepoError(`Commit ${commit} is not in ${repo.path}`);
+
+    await mkdir(dest, { mode: 0o700 });
+    const bytes = await this.archiveInto(gitDir, commit, dest, workDir, opts);
+    await rm(gitDir, { recursive: true, force: true });
+    const skippedSymlinks = await removeEscapingLinks(dest);
+    return { dir: dest, bytes, skippedSymlinks };
+  }
+
+  /** `git archive --format=tar <commit> | tar -x -C <dest>`, counting the bytes in between. */
+  private async archiveInto(
+    gitDir: string,
+    commit: string,
+    dest: string,
+    cwd: string,
+    { signal, maxBytes }: { signal: AbortSignal; maxBytes: number },
+  ): Promise<number> {
+    if (signal.aborted) throw new Stopped();
+    const [gitBin, ...gitPrefix] = this.command;
+    const [tarBin, ...tarPrefix] = this.tar;
+    const git = spawn(gitBin!, [...gitPrefix, `--git-dir=${gitDir}`, "archive", "--format=tar", commit], {
+      cwd,
+      env: await this.env(),
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    const tar = spawn(tarBin!, [...tarPrefix, "-x", "-f", "-", "-C", dest, "--no-same-owner", "--no-same-permissions"], {
+      cwd,
+      env: toolEnv(this.baseEnv),
+      stdio: ["pipe", "ignore", "pipe"],
+      detached: true,
+    });
+    const stoppers = [groupStopper(git, this.killGraceMs), groupStopper(tar, this.killGraceMs)];
+    const stopAll = () => stoppers.forEach((s) => s.stop());
+    signal.addEventListener("abort", stopAll, { once: true });
+    const gitErr = stderrTail(git.stderr!);
+    const tarErr = stderrTail(tar.stderr!);
+
+    const limit = new ByteLimit(maxBytes);
+    let pipeError: unknown;
+    const piping = pipeline(git.stdout!, limit, tar.stdin!).catch((error: unknown) => {
+      pipeError = error;
+      stopAll();
+    });
+    const [gitExit, tarExit] = await Promise.all([exitOf(git), exitOf(tar)]);
+    await piping;
+    signal.removeEventListener("abort", stopAll);
+    stoppers.forEach((s) => s.done());
+
+    if (signal.aborted) throw new Stopped();
+    if (pipeError instanceof CopyTooLarge) throw pipeError;
+    if (gitExit.error) throw new Error(`git could not be started: ${gitExit.error.message}`);
+    if (tarExit.error) throw new Error(`tar could not be started: ${tarExit.error.message}`);
+    if (gitExit.code !== null && gitExit.code !== 0) {
+      throw new Error(`git archive failed: ${tail(gitErr()) || `exit code ${gitExit.code}`}`);
+    }
+    if (tarExit.code !== 0) throw new Error(`tar failed: ${tail(tarErr()) || `exit code ${tarExit.code}`}`);
+    if (gitExit.code !== 0) throw new Error("git archive was stopped");
+    // Both exited cleanly. A broken pipe at this point only means tar stopped reading after the end of the archive,
+    // before git's trailing padding.
+    return limit.bytes;
+  }
+
+  private async git(
+    args: string[],
+    opts: { signal: AbortSignal; cwd: string; config?: [string, string][]; env?: Env },
+  ): Promise<string> {
+    const run = await runTool(this.command, args, {
+      name: "git",
+      cwd: opts.cwd,
+      env: { ...(await this.env(opts.config)), ...opts.env },
+      signal: opts.signal,
+      maxOutputBytes: COMMAND_OUTPUT_LIMIT,
+      killGraceMs: this.killGraceMs,
+    });
+    if (run.code !== 0) throw new Error(`git ${args.find((a) => !a.startsWith("-") && !a.startsWith("/")) ?? ""} failed: ${tail(run.stderr) || `exit code ${run.code}`}`);
+    return run.stdout.toString("utf8");
+  }
+
+  /**
+   * PATH and locale from the runner, an empty HOME, no system or global config and no system attributes, no hooks,
+   * no transports, no lazy fetching, no replace refs. `config` is added on git's command line (GIT_CONFIG_COUNT).
+   */
+  private async env(config: [string, string][] = []): Promise<Env> {
+    const home = await this.home();
+    const env = toolEnv(this.baseEnv, {
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config-unused"),
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_ATTR_NOSYSTEM: "1",
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "/bin/false",
+      GIT_PAGER: "cat",
+      GIT_OPTIONAL_LOCKS: "0",
+      GIT_NO_REPLACE_OBJECTS: "1",
+      GIT_NO_LAZY_FETCH: "1",
+    });
+    const all: [string, string][] = [
+      ["core.hooksPath", "/dev/null"],
+      ["core.fsmonitor", "false"],
+      ["protocol.allow", "never"],
+      ...config,
+    ];
+    all.forEach(([key, value], i) => {
+      env[`GIT_CONFIG_KEY_${i}`] = key;
+      env[`GIT_CONFIG_VALUE_${i}`] = value;
+    });
+    env.GIT_CONFIG_COUNT = String(all.length);
+    return env;
+  }
+
+  private home(): Promise<string> {
+    this.homeDir ??= mkdtemp(join(tmpdir(), "scan-runner-git-home-"));
+    return this.homeDir;
+  }
+}
+
+export function isInside(parent: string, child: string): boolean {
+  return child !== parent && child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+/**
+ * Deletes every symbolic link under `dir` whose target is absolute or contains "..". What is left can only point
+ * further down, so no chain of links leads out of `dir`. Returns how many were deleted.
+ */
+export async function removeEscapingLinks(dir: string): Promise<number> {
+  let removed = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = await readlink(path);
+        if (isAbsolute(target) || target.split(/[/\\]/).includes("..")) {
+          await unlink(path);
+          removed++;
+        }
+      } else if (entry.isDirectory()) {
+        stack.push(path);
+      }
+    }
+  }
+  return removed;
+}
+
+class ByteLimit extends Transform {
+  bytes = 0;
+  constructor(private readonly max: number) {
+    super();
+  }
+
+  override _transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
+    this.bytes += chunk.length;
+    if (this.bytes > this.max) callback(new CopyTooLarge(this.max));
+    else callback(null, chunk);
+  }
+}
+
+function exitOf(child: ChildProcess): Promise<{ code: number | null; error?: Error }> {
+  return new Promise((resolve) => {
+    let error: Error | undefined;
+    child.on("error", (e) => (error = e));
+    child.on("close", (code) => resolve(error ? { code, error } : { code }));
+  });
+}
+
+function stderrTail(stream: Readable): () => string {
+  let text = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk: string) => (text = (text + chunk).slice(-16 * 1024)));
+  return () => text;
+}
