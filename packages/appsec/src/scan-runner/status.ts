@@ -1,0 +1,78 @@
+// Whether the scan runner can be used, in words: for the Settings page while appsec is on.
+
+import { isGitLibError } from "@gitlib/core";
+import type { HealthResponse } from "./contract.js";
+import { DEFAULT_SCAN_RUNNER_URL, ScanRunnerError, type ScanRunner } from "./client.js";
+
+export interface ScanRunnerUrl {
+  url: string;
+  /** True when GITLIB_SCAN_RUNNER_URL sets it. */
+  fromEnv: boolean;
+}
+
+/**
+ * The runner's address: GITLIB_SCAN_RUNNER_URL, or `http://scan-runner:4200` (its name on the Compose network). Throws
+ * ScanRunnerError when the variable is set to something that is not an http(s) address.
+ */
+export function scanRunnerUrlFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): ScanRunnerUrl {
+  const raw = env["GITLIB_SCAN_RUNNER_URL"]?.trim();
+  if (!raw) return { url: DEFAULT_SCAN_RUNNER_URL, fromEnv: false };
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ScanRunnerError(`GITLIB_SCAN_RUNNER_URL must be an http:// or https:// address, like ${DEFAULT_SCAN_RUNNER_URL}.`);
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+    throw new ScanRunnerError(`GITLIB_SCAN_RUNNER_URL must be an http:// or https:// address without a user name, like ${DEFAULT_SCAN_RUNNER_URL}.`);
+  }
+  return { url: raw.replace(/\/+$/, ""), fromEnv: true };
+}
+
+export type ScanRunnerCheck =
+  | {
+      reachable: true;
+      health: HealthResponse;
+      /** What keeps some scans from working, in words; empty when everything is ready. */
+      problems: string[];
+    }
+  | { reachable: false; error: string };
+
+const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner" };
+
+/** What in a health report keeps some scans from working. */
+export function healthProblems(health: HealthResponse): string[] {
+  const problems: string[] = [];
+  for (const [key, name] of Object.entries(TOOL_NAMES) as [keyof HealthResponse["tools"], string][]) {
+    if (health.tools[key] === null) problems.push(`${name} could not be run in the scan runner.`);
+  }
+  const failed = health.osv.ecosystems.filter((item) => item.lastError);
+  for (const item of failed) {
+    problems.push(
+      item.database
+        ? `The OSV database for ${item.ecosystem} could not be refreshed (${item.lastError}); the previous snapshot is still used.`
+        : `The OSV database for ${item.ecosystem} could not be downloaded: ${item.lastError}`,
+    );
+  }
+  const missing = health.osv.ecosystems.filter((item) => !item.database && !item.lastError).map((item) => item.ecosystem);
+  if (missing.length > 0) {
+    problems.push(
+      `No OSV database yet for ${missing.join(", ")}${health.osv.refreshing ? " (downloading now)" : ""}; packages from ${
+        missing.length === 1 ? "it" : "them"
+      } are reported as unchecked until one arrives.`,
+    );
+  }
+  return problems;
+}
+
+/** Asks the runner for its health. Never throws for an unreachable or confused runner: that is the answer. */
+export async function checkScanRunner(runner: ScanRunner, signal?: AbortSignal): Promise<ScanRunnerCheck> {
+  try {
+    const health = await runner.health(signal);
+    return { reachable: true, health, problems: healthProblems(health) };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (isGitLibError(error)) return { reachable: false, error: error.message };
+    throw error;
+  }
+}

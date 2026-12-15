@@ -1,0 +1,135 @@
+import type { HealthResponse, JobEvent, JobRequest, JobResult, JobStatus, MatchResult, OsvStatus, SbomResult, ScanRunner } from "../src/index.js";
+
+export const COMMIT = "c".repeat(40);
+export const DB_SHA = "d".repeat(64);
+
+export const SBOM_RESULT: SbomResult = {
+  jobId: "sbom-1",
+  type: "sbom",
+  repo: { path: "octo/demo" },
+  commit: COMMIT,
+  tool: { name: "syft", version: "1.57.2" },
+  format: "cyclonedx-json",
+  sbom: { bomFormat: "CycloneDX", specVersion: "1.6", components: [{ type: "library", name: "left-pad", purl: "pkg:npm/left-pad@1.3.0" }] },
+  skippedSymlinks: 0,
+  startedAt: "2026-12-14T12:00:00.000Z",
+  finishedAt: "2026-12-14T12:00:02.000Z",
+};
+
+export const MATCH_RESULT: MatchResult = {
+  jobId: "match-1",
+  type: "match",
+  tool: { name: "osv-scanner", version: "2.7.1" },
+  databases: [
+    {
+      ecosystem: "npm",
+      sha256: DB_SHA,
+      sizeBytes: 224_000_000,
+      downloadedAt: "2026-12-14T11:00:00.000Z",
+      sourceUrl: "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip",
+      feedNewest: { modified: "2026-12-14T10:59:00Z", id: "GHSA-xxxx-yyyy-zzzz" },
+    },
+  ],
+  unchecked: [{ ecosystem: "PyPI", reason: "no database" }],
+  outcome: "vulnerabilities",
+  report: { results: [{ packages: [] }] },
+  startedAt: "2026-12-14T12:01:00.000Z",
+  finishedAt: "2026-12-14T12:01:03.000Z",
+};
+
+export const OSV_STATUS: OsvStatus = {
+  refreshHours: 24,
+  refreshing: false,
+  ecosystems: [
+    { ecosystem: "npm", database: MATCH_RESULT.databases[0]!, checkedAt: "2026-12-14T11:00:00.000Z", lastError: null },
+    { ecosystem: "PyPI", database: null, checkedAt: null, lastError: null },
+  ],
+};
+
+export const HEALTH: HealthResponse = {
+  running: null,
+  queued: 0,
+  tools: { git: "2.39.5", syft: "1.57.2", osvScanner: "2.7.1" },
+  osv: OSV_STATUS,
+};
+
+interface FakeJob {
+  request: JobRequest;
+  /** Events each `events()` call yields, in order; a call past the end yields the last list again. */
+  streams: JobEvent[][];
+  streamCalls: number;
+  status: JobStatus | null;
+  result: JobResult | null;
+}
+
+/**
+ * An in-memory scan runner. `script(jobId, ...)` says what a job will do before it is submitted; by default a job
+ * logs one line and succeeds with the matching canned result.
+ */
+export class FakeScanRunner implements ScanRunner {
+  readonly calls: string[] = [];
+  readonly submitted: JobRequest[] = [];
+  readonly cancelled: string[] = [];
+  healthAnswer: HealthResponse | Error = HEALTH;
+  private readonly scripts = new Map<string, Partial<Omit<FakeJob, "request" | "streamCalls">>>();
+  private readonly jobs = new Map<string, FakeJob>();
+
+  script(jobId: string, job: Partial<Omit<FakeJob, "request" | "streamCalls">>): void {
+    this.scripts.set(jobId, job);
+  }
+
+  /** Forget a job, as a restarted runner would. */
+  forget(jobId: string): void {
+    this.jobs.delete(jobId);
+  }
+
+  async submit(request: JobRequest): Promise<{ jobId: string }> {
+    this.calls.push(`submit ${request.jobId}`);
+    this.submitted.push(request);
+    const canned = request.type === "sbom" ? { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit } : { ...MATCH_RESULT, jobId: request.jobId };
+    const script = this.scripts.get(request.jobId) ?? {};
+    this.jobs.set(request.jobId, {
+      request,
+      streams: script.streams ?? [[{ type: "log", text: `running ${request.type}` }, { type: "done", state: "succeeded" }]],
+      streamCalls: 0,
+      status: script.status === undefined ? { jobId: request.jobId, type: request.type, state: "succeeded", queuedAt: "2026-12-14T12:00:00.000Z" } : script.status,
+      result: script.result === undefined ? canned : script.result,
+    });
+    return { jobId: request.jobId };
+  }
+
+  async status(jobId: string): Promise<JobStatus | null> {
+    this.calls.push(`status ${jobId}`);
+    return this.jobs.get(jobId)?.status ?? null;
+  }
+
+  async *events(jobId: string): AsyncGenerator<JobEvent> {
+    this.calls.push(`events ${jobId}`);
+    const job = this.jobs.get(jobId);
+    if (!job) throw new Error(`unknown job ${jobId}`);
+    const stream = job.streams[Math.min(job.streamCalls++, job.streams.length - 1)] ?? [];
+    for (const event of stream) yield event;
+  }
+
+  async result(jobId: string): Promise<JobResult | null> {
+    this.calls.push(`result ${jobId}`);
+    return this.jobs.get(jobId)?.result ?? null;
+  }
+
+  async cancel(jobId: string): Promise<JobStatus | null> {
+    this.calls.push(`cancel ${jobId}`);
+    this.cancelled.push(jobId);
+    return this.jobs.get(jobId)?.status ?? null;
+  }
+
+  async health(): Promise<HealthResponse> {
+    this.calls.push("health");
+    if (this.healthAnswer instanceof Error) throw this.healthAnswer;
+    return this.healthAnswer;
+  }
+
+  async refreshOsv(): Promise<OsvStatus> {
+    this.calls.push("refreshOsv");
+    return OSV_STATUS;
+  }
+}

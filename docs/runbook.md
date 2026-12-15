@@ -245,6 +245,8 @@ docker compose up -d --build agent-worker
 docker compose ps agent-worker            # "healthy"
 ```
 
+After that, every `scripts/deploy.sh` rebuilds it and moves it to the new version with the web app.
+
 **3. Log in to Claude Code** with your subscription account. This opens Claude Code inside the container:
 
 ```bash
@@ -290,8 +292,9 @@ leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -
 ### Appsec scan runner (scan-runner)
 
 The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
-Compose profile, and it does nothing until `web` sends it a job (the web side, its Settings status and the appsec
-switch come separately). It does two jobs today:
+Compose profile, and it does nothing until `web` sends it a job. `web` only sends it anything while the appsec switch
+is on (README, "Application security"), through the client in `@gitlib/appsec`. Nothing schedules scans yet; that comes
+with the next appsec slice. It does two jobs today:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
   clean copy of that commit (never the working folder: uncommitted files and build output are not in it).
@@ -316,6 +319,8 @@ docker compose up -d --build scan-runner
 docker compose ps scan-runner             # "healthy"
 ```
 
+Or run `scripts/deploy.sh`, which builds and starts it whenever the profile is on.
+
 **3. Check it.** This prints the scanner versions and each ecosystem's snapshot:
 
 ```bash
@@ -325,7 +330,26 @@ docker compose exec scan-runner node -e "fetch('http://127.0.0.1:4200/health').t
 On its first start the runner downloads OSV's database for the ecosystems in `GITLIB_SCAN_OSV_ECOSYSTEMS` (by default
 Go, Hex, Maven, NuGet, Packagist, Pub, PyPI, RubyGems, crates.io and npm: about 310 MB, most of it npm). Until a
 snapshot has arrived, `database` is `null` for that ecosystem. Other ecosystems are downloaded the first time an SBOM
-needs them.
+needs them (for example GitHub Actions, for the actions a repository's workflows use).
+
+**4. See it from gitlib.** With appsec on, **Settings > Application security** has a **Scan runner** line under the
+switch. It asks the runner when the page opens, and again on **Check again**:
+
+| It says | Meaning and fix |
+| ------- | --------------- |
+| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner and git versions | Ready. Below it: how many ecosystems have an OSV database, and the job running, if any |
+| A yellow list under **Reachable** | Something keeps some scans from working: a tool that does not run (rebuild the image), an ecosystem whose database could not be downloaded (the runner needs outbound HTTPS to `osv-vulnerabilities.storage.googleapis.com`; it retries hourly), or ecosystems still downloading after the first start. Packages of an ecosystem without a database are reported as *unchecked*, never as clean |
+| **Not reachable** … `(ENOTFOUND)` or `(EAI_AGAIN)` | The runner is not running, so its name does not resolve. Set `COMPOSE_PROFILES=appsec` in `.env` and run `docker compose up -d --build scan-runner` |
+| **Not reachable** … `(ECONNREFUSED)` or `no answer within 10 seconds` | The container exists but does not answer: it is starting, or crashing. `docker compose ps scan-runner`, then `docker compose logs --tail 50 scan-runner` |
+| **Not reachable** … `GITLIB_SCAN_RUNNER_URL must be …` | `GITLIB_SCAN_RUNNER_URL` in `.env` is not an `http://` address. Leave it blank unless the runner runs somewhere else |
+
+With appsec off there is no Scan runner line, and `web` never contacts the runner (its status request answers 404).
+
+**Upgrades.** While `COMPOSE_PROFILES` has `appsec`, `scripts/deploy.sh` rebuilds the runner with every deploy and
+moves it to the new version once the new web app is healthy, so both use the same contract
+(`packages/appsec/src/scan-runner/contract.ts`). If only the runner's build fails, the deploy still succeeds and warns:
+the runner keeps its previous image, which may not work with the new web app. Without the profile the deploy leaves
+the runner alone. See [Upgrades and rollback](#6-upgrades-and-rollback).
 
 **What it can reach.** The repositories, read-only, at `/repos` (the same `GITLIB_REPOS` folder `web` mounts). No
 gitlib tokens, no Docker socket, no published port. It runs as its own user (uid 10001, not the uid that owns your
@@ -356,11 +380,12 @@ the one it started with. A failed download is retried after an hour, and the old
 | `GITLIB_SCAN_JOB_TIMEOUT_SECONDS` | `900`          | Time limit per job (a job may ask for its own, up to 3600)                                          |
 | `GITLIB_SCAN_MAX_OUTPUT_MB`       | `64`           | Most a scanner may print (the SBOM, or OSV-Scanner's report) before the job fails                   |
 | `GITLIB_SCAN_MAX_COPY_MB`         | `2048`         | Largest commit, unpacked, the runner will copy                                                      |
+| `GITLIB_SCAN_RUNNER_URL`          | `http://scan-runner:4200` | Read by `web`, not the runner: where it reaches the runner. Only change it if the runner runs elsewhere |
 
 **Upgrading a scanner.** The scanner binaries come from their official images, pinned by digest in
 `Dockerfile.scan-runner` (Dependabot proposes bumps). Change tag and digest together, taking the digest from the
-official registry (`docker buildx imagetools inspect ghcr.io/anchore/syft:vX.Y.Z`), then
-`docker compose up -d --build scan-runner`. Results name the scanner version that made them.
+official registry (`docker buildx imagetools inspect ghcr.io/anchore/syft:vX.Y.Z`), then deploy as usual (or
+`docker compose up -d --build scan-runner` for just the runner). Results name the scanner version that made them.
 
 **Starting over.** `docker compose rm -sf scan-runner && docker volume rm gitlib_scan-osv-db gitlib_scan-scratch`, then
 start it again; the snapshots are downloaded afresh.
@@ -553,16 +578,29 @@ git pull && scripts/deploy.sh
    the GitHub/GitLab tokens, and free disk space. It also says what changed since the last deploy.
 2. **Backs up the data** with `scripts/backup.sh`. If that fails the deploy stops, because a database migration
    cannot be undone without a backup.
-3. **Builds the new image while the current version keeps serving**, so a build that fails costs no downtime. It
-   also pulls the pinned Meilisearch image and the newest Node base image (security fixes).
+3. **Builds the new images while the current version keeps serving**, so a build that fails costs no downtime: `web`,
+   then `agent-worker`, then `scan-runner` if `COMPOSE_PROFILES` has `appsec`, one at a time. It also pulls the pinned
+   Meilisearch image and the newest Node base image (security fixes). If `web` does not build, the deploy stops. If
+   `agent-worker` or `scan-runner` does not, the deploy warns (with the cause and the fix) and carries on: that
+   container keeps its previous image, which may not work with the new web app, and one that never had an image is
+   not started. Those two are optional parts of gitlib, so a problem with one of them does not hold back the web app.
 4. **Stops the web app.**
 5. **Applies database migrations** (`gitlib migrate`) and reports the planning schema version.
-6. **Starts everything** with `docker compose up -d`, which also applies changes to `docker-compose.yml` and `.env`.
+6. **Starts the app** (`web` and Meilisearch) with `docker compose up -d`, which also applies changes to
+   `docker-compose.yml` and `.env`.
 7. **Waits until the app reports healthy** (up to 180 s), checks that the port answers, and says whether the AI
    features are on (`gitlib ai status`). When no AI setting exists anywhere it warns; see
    [AI is off after an upgrade](#ai-is-off-after-an-upgrade).
-8. **Tidies up**: keeps the image that was running before as `gitlib-web:previous`, removes the one before that,
-   and records the deployed commit in `logs/.last-deploy`, so the next run can list what's new.
+8. **Moves `agent-worker` and `scan-runner` to the new version.** Only now, so that if the new web app fails and the
+   previous one is started again, they stay on the version that goes with it. A container that does not start is a
+   warning, not a failed deploy. With appsec on (`gitlib appsec status`) it then checks that the scan runner is
+   running, and warns if not; see [The scan runner isn't running](#the-scan-runner-isnt-running).
+9. **Tidies up**: keeps the image that was running before as `gitlib-web:previous`, removes the one before that,
+   and records the deployed commit in `logs/.last-deploy`, so the next run can list what's new. (Step 8 already
+   removed the images `agent-worker` and `scan-runner` ran before.)
+
+Without the `appsec` profile the deploy neither builds nor starts `scan-runner`, and leaves a runner container from
+earlier alone.
 
 | Option          | Use it when                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------- |
@@ -598,6 +636,32 @@ To keep AI off and stop the warning, set `[ai] enabled = false` in `config.toml`
 `docker compose run --rm gitlib ai status`. With AI on, `[ollama] enabled = false` still turns off just the model
 server. See the README's "AI features".
 
+### The scan runner isn't running
+
+With appsec on, appsec's scans need the `scan-runner` container ([Appsec scan runner](#appsec-scan-runner-scan-runner)),
+which only starts with the `appsec` Compose profile. When appsec is on and the runner is not running, the deploy ends
+with one of these warnings (only a warning; the deploy has succeeded):
+
+```text
+! Appsec is on, but the scan runner isn't running, so scans can't run.
+```
+
+`COMPOSE_PROFILES` in `.env` does not include `appsec`. Add `COMPOSE_PROFILES=appsec` to `.env`, then
+`docker compose up -d --build scan-runner`.
+
+```text
+! Appsec is on and COMPOSE_PROFILES has appsec, but the scan runner isn't running (exited).
+! Appsec is on, but the scan runner's health check fails, so scans can't run.
+```
+
+The profile is on, but the container stopped, could not be built, or does not answer. If the deploy could not build
+it, the warning in its step 3 says why. `docker compose up -d --build scan-runner` starts it; if it stops again,
+`docker compose logs --tail 50 scan-runner` says why (a common one: running the image as root, which the runner
+refuses).
+
+If you do not want scans, turn appsec off instead (Settings > Application security); with appsec off the deploy says
+nothing about the runner. **Settings > Application security** shows the same status at any time.
+
 ### Git credentials on the server
 
 The check passes when git can fetch without anyone typing a password. A public repository over HTTPS needs
@@ -627,7 +691,9 @@ still up, and where the full log is.
 | Migrations                | The previous version is started again. Each migration runs in a transaction, so a failed one leaves no trace. |
 | Start or health check     | If this deploy did not change the database schema, the previous version is started again automatically. If it did, the new version is left as it is (older code refuses an upgraded database) and the message gives the commands to go back. |
 
-Then fix the cause and run `scripts/deploy.sh` again.
+Then fix the cause and run `scripts/deploy.sh` again. In every row above, `agent-worker` and `scan-runner` still run
+the version from before the deploy: they only move once the new web app is healthy. A failed build or start of one of
+those two does not fail the deploy; it ends with a warning (step 3 or 8 above).
 
 ### Going back to an older version
 

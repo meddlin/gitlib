@@ -93,6 +93,7 @@ async function render(app: GitLibApp, url: string): Promise<string> {
 const SECURITY_PAGE = "Security scanning isn&#x27;t built yet. This page";
 const SECURITY_TAB = "Security scanning isn&#x27;t built yet. This tab";
 const NAV_LINK = 'href="/security"';
+const RUNNER_STATUS = 'id="scan-runner-label"';
 
 describe("appsec switch", () => {
   it("is off by default, and with it off every appsec surface is gone", async () => {
@@ -107,6 +108,8 @@ describe("appsec switch", () => {
     expect(settings).toContain("Turn on application security");
     expect(settings).toMatch(/role="switch" aria-checked="false" aria-labelledby="appsec-enabled-label"/);
     expect(settings).not.toContain(NAV_LINK);
+    // No scan runner status either: with appsec off nothing is sent to the runner.
+    expect(settings).not.toContain(RUNNER_STATUS);
 
     // /security is not found, like any address gitlib doesn't have.
     const page = await render(app, "/security");
@@ -130,6 +133,9 @@ describe("appsec switch", () => {
     const settings = await render(app, "/settings");
     expect(settings).toContain(NAV_LINK);
     expect(settings).toMatch(/role="switch" aria-checked="true" aria-labelledby="appsec-enabled-label"/);
+    // The scan runner's status shows under the switch, checked once the page is in the browser.
+    expect(settings).toContain(RUNNER_STATUS);
+    expect(settings).toContain("Checking whether the scan runner answers");
     // AI is untouched: still off, so still no Ask button.
     expect(app.config.ai.enabled).toBe(false);
     expect(settings).not.toMatch(/>Ask</);
@@ -145,7 +151,9 @@ describe("appsec switch", () => {
     const off = applyAppsecEnabled(false, app);
     expect(off.enabled).toBe(false);
     expect(() => requireAppsec(app)).toThrow("Not found.");
-    expect(await render(app, "/settings")).not.toContain(NAV_LINK);
+    const settingsOff = await render(app, "/settings");
+    expect(settingsOff).not.toContain(NAV_LINK);
+    expect(settingsOff).not.toContain(RUNNER_STATUS);
     expect(await render(app, "/security")).not.toContain(SECURITY_PAGE);
     expect(await render(app, "/repos/gitlib?tab=security")).not.toContain(SECURITY_TAB);
   });

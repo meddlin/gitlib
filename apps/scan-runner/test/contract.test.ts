@@ -104,11 +104,12 @@ describe("ecosystems", () => {
     ["pkg:deb/ubuntu/openssl@3.0.2", "Ubuntu"],
     ["pkg:apk/alpine/musl@1.2.4", "Alpine"],
     ["pkg:rpm/redhat/openssl@3.0.7", "Red Hat"],
+    ["pkg:github/actions/checkout@v7.0.1", "GitHub Actions"],
   ])("%s → %s", (purl, ecosystem) => {
     expect(ecosystemOfPurl(purl)).toBe(ecosystem);
   });
 
-  it.each(["pkg:generic/foo@1", "pkg:github/actions/checkout@v4", "pkg:deb/unknown/x@1", "not a purl", "pkg:npm"])(
+  it.each(["pkg:generic/foo@1", "pkg:deb/unknown/x@1", "not a purl", "pkg:npm"])(
     "does not guess for %s",
     (purl) => {
       expect(ecosystemOfPurl(purl)).toBeUndefined();

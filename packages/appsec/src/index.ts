@@ -11,3 +11,6 @@ export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
 
 // E2, data foundation: appsec.db, recordings, append-only fact tables and "as of" reads (docs/appsec-time-model.md).
 export * from "./db/index.js";
+
+// ---- scan runner (E4): the client web uses to run scanners in apps/scan-runner, and the contract they share ----
+export * from "./scan-runner/index.js";
