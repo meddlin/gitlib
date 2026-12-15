@@ -1,0 +1,164 @@
+# Appsec data: identities
+
+Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Nothing is
+built. Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec
+decision in `docs/appsec-platform.md`.
+
+## Context
+
+The time model keeps every fact for good and reads it "as of" a time. That only works if the thing a fact is about
+keeps the same key: a repository that moves, a vulnerability that gets a CVE after its GHSA, or a finding whose line
+shifts must not turn into something new.
+
+What gitlib uses today:
+
+- **`repos` in `gitlib.db`** has one row per path (`UNIQUE(root_path, relative_path)`). A repository that moves
+  gets a new row.
+- **A root commit**, cached on `repos.root_commit` and `planning_repos.root_commit`, lets planning follow a moved
+  repository. When more than one repository could be the one that moved, planning asks.
+- **GitHub data** (`github_community_profiles`, `github_repo_snapshots`) is keyed by the lowercased `owner/repo`
+  slug.
+
+Two of these are not stable enough to be permanent keys:
+
+- The root commit comes from `git rev-list --max-parents=0 HEAD`, taking the lowest SHA when there are several
+  (`rootCommitOf` in `packages/core/src/app.ts`). It depends on the branch that is checked out (an orphan branch
+  such as `gh-pages` has its own root), and merging an unrelated history whose root has a lower SHA changes it.
+  Planning tolerates this because it asks when unsure; a permanent key cannot.
+- Slugs change when a repository is renamed or transferred. GitHub and GitLab give every repository a numeric ID
+  that does not.
+
+## Principles
+
+1. **Facts about code are keyed by commit.** A commit SHA is derived from the commit's content, so a fact about
+   commit `abc123` is the same in every clone and fork that has it, and is stored once.
+2. **Things defined by content are keyed by a hash of a normalised form,** not of the file as produced. SBOMs are
+   the main case.
+3. **Things from outside keep their source's own stable ID:** an advisory's ID, a forge's numeric repository ID, a
+   forge release ID.
+4. **gitlib assigns an ID only where nothing stable exists,** such as a local clone, which has no identity of its
+   own.
+5. **Display names are never keys:** slugs, a vulnerability's preferred ID, a repository's folder name.
+6. **Links between identities are recorded facts** under the time model: which lineage a copy belongs to, which
+   advisories are aliases, which issue an occurrence belongs to. They can change and be corrected without
+   rewriting history.
+
+## Repositories: lineage, copy, commit
+
+| Level | What it is | Key |
+|---|---|---|
+| **Lineage** | A project's history, shared by its forks, clones and mirrors | Its **root commit**, reached by following first parents from the default branch |
+| **Copy** | One place the history lives: a local clone, or a repository on a forge | Local clone: an ID gitlib assigns, followed across moves as planning follows repositories today. Forge repository: provider + host + the forge's **numeric repository ID**, with the slug kept as data |
+| **Commit** | One snapshot of the code | Its full SHA |
+
+What belongs where:
+
+- **Commit:** SBOMs, scanner findings and other facts derived from code.
+- **Copy:** refs, releases, remotes, the default branch, and which local clone tracks which forge repository.
+- **Lineage:** what reports mean by "my repositories", and where triage decisions attach by default (decision 2).
+
+### The lineage root
+
+```sh
+git rev-list --first-parent --max-parents=0 <default-branch>
+```
+
+Following first parents only walks the default branch's own line of history, so an orphan branch or a merged-in
+unrelated history cannot change the answer. On this repository it returns the same root as today's command, in about
+10 ms. The full set of roots is kept as data.
+
+The default branch is the forge copy's default branch when a local clone tracks one (`refs/remotes/origin/HEAD`).
+For a local-only repository it is `main`, else `master`, else a branch you choose.
+
+### Edge cases
+
+- **Shallow clone:** its oldest commit is where the history was cut off, not the real root. Its lineage is
+  provisional until it can be resolved through the forge copy it tracks, or the clone is deepened.
+  (`git rev-parse --is-shallow-repository` tells which.)
+- **Empty repository:** a copy with no lineage until its first commit.
+- **Rewritten history** (`git filter-repo` or BFG, often used to purge a secret): every SHA changes, so it is a new
+  lineage. Old facts stay on the old commits, which is correct because they describe that code. You record that the
+  new lineage replaces the old one; gitlib suggests it when a copy at the same path or remote changes root.
+- **Imported histories** (subtree merges): ignored by the first-parent walk. A rule such as "repositories that share
+  any root are the same lineage" would wrongly join unrelated projects.
+
+## Packages
+
+- Packages are identified by **purl**, normalised with a purl library rather than by hand, because the rules differ
+  by ecosystem (PyPI name normalisation, npm scopes and so on).
+- Two keys: the **package** (purl without a version), for "which repositories use X?", and the **package version**
+  (purl with a version), for matching advisories.
+- Qualifiers that change which advisories apply, such as an OS package's distribution, are part of the key. Other
+  qualifiers are kept as data.
+- A component with no purl (vendored source, a copied binary) is recorded by name, version and file hash, marked as
+  **unmatchable**, and counted in coverage reports.
+
+## Vulnerabilities
+
+- Each advisory is keyed by **its own ID**: `GHSA-…`, `PYSEC-…`, `GO-…`, `RUSTSEC-…`, `CVE-…`.
+- A **vulnerability** is the group of advisories linked through OSV's `aliases` field, worked out as of a time,
+  because aliases are added over time. The `related` field never joins a group.
+- The ID shown is the CVE if the group has one, else the GHSA, else the source's own ID. It is never used as a key:
+  a GHSA often gets its CVE later, which would change the key.
+- Your corrections ("these two are the same", "these are different") are recorded facts and take precedence over the
+  feed's aliases.
+
+## Findings: issues and occurrences
+
+- An **issue** is what you triage, suppress and hold to an SLA. Its key is the `finding_key` used in the time model.
+- An **occurrence** is one place an issue shows up at a commit, from one scan.
+- **Which issue an occurrence belongs to is a recorded fact,** written by the matcher (with its version) or by you.
+  The matcher can improve, and you can merge or split issues, without rewriting history.
+
+| Kind | Issue key | Notes |
+|---|---|---|
+| **Dependency** | lineage + manifest path + package (no version) + the first advisory ID that matched | Upgrading to a version that is still vulnerable stays the same issue. A second, non-aliased advisory on the same package is a second issue; views group issues whose advisories are aliases (decision 3) |
+| **Code** | lineage + scanner rule ID + fingerprint | The fingerprint is the scanner's own when its SARIF output has one (`partialFingerprints`); otherwise gitlib hashes the rule and the surrounding code, without line numbers. File renames are followed with git's rename detection between scanned commits. Rules renamed by a scanner upgrade get recorded alias entries |
+| **Secret** | detector type + a **keyed hash** of the secret's value, across all repositories | One issue per secret, wherever it appears (decision 4). Occurrences are commit + file + line. Whether the secret has been rotated belongs to the issue |
+
+The secret hash is an HMAC with a key stored outside the database, never a plain hash. Anyone holding a database of
+plain hashes could guess a weak secret (a password, a short token) and confirm the guess. The secret's value is never
+stored.
+
+## Other identities
+
+| Thing | Key |
+|---|---|
+| Commit | Full lowercase SHA: 40 hex characters, or 64 in a SHA-256 repository. Never shortened |
+| SBOM | Hash of the normalised component list (sorted package-version purls plus the file hashes of unmatchable components). Not a hash of the document: a CycloneDX document carries a `serialNumber` and a timestamp that differ on every run, so it would never deduplicate |
+| Ref | Copy + full ref name (`refs/tags/v1.0`, `refs/heads/main`) |
+| Release | Copy + tag name, plus the forge's release ID where there is one |
+| Build output (v3.0) | `sha256:<hex>` digest, as OCI images and in-toto attestations use |
+| Actor | A prefixed name: `user:…`, `job:…`, `scanner:…`, `agent:…` (an AI agent that proposes a fix). These can map to accounts later |
+
+## Decisions
+
+Made by the owner on 2026-12-10.
+
+1. **The lineage root is the first-parent root of the default branch,** not the lowest root reachable from `HEAD`.
+2. **Triage decisions attach to the lineage by default,** so a suppression covers every clone and fork. A decision
+   can instead be scoped to one copy, for example a fork whose code has diverged; for that copy it takes precedence
+   over a lineage-wide decision on the same issue.
+3. **Dependency issues are one per manifest:** the same vulnerable package in two manifests of one repository is two
+   issues, each triaged on its own.
+4. **Secrets are one issue per secret across all repositories:** the same key committed in three repositories is one
+   secret to rotate, with occurrences in each.
+
+## Consequences
+
+- **Planning should switch to the same lineage root** so that planning and appsec agree on what a repository is. That
+  is a separate change: update `rootCommitOf`, recompute the cached `repos.root_commit` and
+  `planning_repos.root_commit` values, and keep planning's "ask when unsure" behaviour.
+- Existing GitHub tables keyed by slug stay as they are. Appsec stores the numeric repository ID and keeps the slug
+  as data.
+- Every appsec fact table references one of these keys; a fact with no stable key is not recorded.
+
+## Open questions
+
+1. **The HMAC key for secrets:** where it lives (the app home, outside `appsec.db`), whether `backup.ts` includes it
+   (without it, secrets found after a restore cannot be matched to earlier ones), and how it is rotated.
+2. **The fallback fingerprint for code findings:** how much surrounding code it hashes, and how whitespace and
+   formatting changes are normalised.
+3. **Container images and infrastructure-as-code findings:** their issue keys, once those scanners are chosen.
+4. **Following a local copy across moves:** reuse planning's matching as it is, or move it into a shared place both
+   use.

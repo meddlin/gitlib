@@ -1,0 +1,258 @@
+# Appsec v1.0: implementation plan
+
+Status: **planned** (2026-12-14). Nothing is built. This breaks appsec v1.0 into slices, epics and steps sized as
+issues. The design it builds on: `docs/appsec-platform.md` (where appsec lives), `docs/appsec-time-model.md` (how
+time is recorded) and `docs/appsec-identities.md` (what everything is keyed by).
+
+## What v1.0 is
+
+Appsec v1.0 scans the repositories you choose and records, for the newest commit on each default branch and every
+tag: an SBOM, known vulnerabilities in dependencies, committed secrets, code findings, and infrastructure and
+container findings. You can triage what it finds, and it answers the first three questions of the SDLC graph:
+
+1. Which of my repos, at which commits, include a package affected by CVE-X, and since when?
+2. Which findings on this repo are open, and who suppressed which ones and why? (No SLAs in v1.0.)
+3. For this release, what did we know when it shipped, and what do we know now?
+
+**Appsec is a separate switch.** With it off, no appsec page, menu entry, CLI command, scheduled scan or scanner job
+does anything, and the rest of gitlib is unchanged. Its data stays in `appsec.db` and comes back when it is switched
+on again.
+
+## Decisions made for this plan
+
+Made by the owner on 2026-12-14.
+
+| Question | Decision |
+|---|---|
+| What runs when appsec is off | Nothing: pages, menus, CLI commands, scheduled scans and scanner jobs all stop. Data is kept. Time off shows as "not scanned" in history |
+| How the switch is set | Like the `[ai]` switch: a Settings page toggle applied without a restart, saved in `appsec-settings.json`, also settable as `[appsec] enabled` in `config.toml` or `GITLIB_APPSEC_ENABLED`. Environment, then Settings page, then `config.toml`. Off by default, and separate from `[ai]` |
+| Running on the LAN without a login | Allowed as a beta. Secret values and the code around them are never stored or shown. A login comes before gitlib is ever reachable from the internet |
+| Which repositories | Only the ones you add to a watched list, with bulk add from the repo list |
+| Which commits | The newest commit on each watched repo's default branch when it changes, plus every new tag, on a schedule and on demand. Always a clean copy of the commit, never the working folder |
+| What v1.0 scans | Dependencies and SBOM, secrets, code (SAST), and infrastructure and containers |
+| How vulnerabilities are matched | Make an SBOM once per commit, then run a matcher over stored SBOMs on a schedule. Each match run is a recorded fact with the matcher's database version (amends the time model) |
+| SLAs | Not in v1.0. Issues show their age |
+| Dependabot watch | Stays where it is and works with appsec off. With appsec on, a dependency issue shows an open Dependabot PR as a fix in progress |
+
+Smaller choices this plan makes (change any of them before the step starts):
+
+- A scan writes its recording when it starts and appends an outcome row when it ends, so a scan that crashed shows
+  as unfinished.
+- Scanners run inside one **scan runner** service modelled on `apps/agent-worker`: only `web` talks to it, it
+  publishes no port, and its image carries the scanner binaries copied from official images pinned by `@sha256:`
+  digest. No container gets the Docker socket.
+- The scan runner is under `profiles: [appsec]` in `docker-compose.yml`, so it is only built and started when you
+  use appsec. The Settings page shows whether it is reachable, and `scripts/deploy.sh` warns when appsec is on but
+  the runner is not running.
+- The secret-hashing key lives in a file in the app home (mode 0600), is mounted read-only into the scan runner, and
+  is included in backups. The runner hashes secrets and removes their values before anything reaches `web`.
+- Severity: an advisory group takes the highest severity of its advisories; code and infrastructure findings use the
+  scanner's level.
+- Following local copies across moves reuses planning's matching, moved into a shared helper in `@gitlib/core`.
+
+## Rules for every step
+
+- **Behind the switch.** Every page, server function, CLI command and job checks the appsec switch. Off means
+  `404` for appsec server functions (as `chat.server.ts` does for AI), no menu entries, and no jobs.
+- **Facts are append-only** and written through recordings (`docs/appsec-time-model.md`).
+- **Keys** follow `docs/appsec-identities.md`. A fact with no stable key is not recorded.
+- **No secret values** or code around secrets in the database, logs, API responses or pages. A test asserts it.
+- **Tests use fakes** for git, the scan runner and forges, as Dependabot's `DependabotBackend` and the agent worker's
+  tests do.
+- **Workflow and image pinning** follows `AGENTS.md`: actions and Docker images pinned by full SHA or digest.
+- Each step updates the README or `docs/runbook.md` where it changes what a user sees or runs.
+
+## Slices
+
+Each slice ends with something usable. Steps are listed under their epics below.
+
+| Slice | Delivers | Epics |
+|---|---|---|
+| 1. Switch and skeleton | The switch turns empty appsec pages and commands on and off | E1 |
+| 2. First scan, end to end | Watch a repo, scan its default branch, see its SBOM and vulnerable packages | E2, E3, E4, E5 (steps 1–3), E7 (steps 1–2) |
+| 3. Triage and the three questions | Dependency issues, suppressions, "since when", CVE search, release report | E5 (steps 4–6), E6, E7 (steps 3–4) |
+| 4. Secrets | One issue per committed secret, across repos, with no values stored | E8 |
+| 5. Code, infrastructure and containers | Semgrep findings, infrastructure misconfigurations, base-image vulnerabilities | E9, E10 |
+| 6. Finish v1.0 | Exports, SBOM diffs, docs, a backup and restore check, a review of the LAN beta rules | E7 (step 5), E11 |
+
+What can run at the same time:
+
+- After slice 1: **E2 (data)** and **E4 (scan runner)** touch different files and can be built in parallel.
+- **E3 (identities)** needs E2, and the planning change to the first-parent root commit (its own session and PR).
+- **Slices 4 and 5** can run in parallel once slice 3 has the occurrence-to-issue pipeline they reuse.
+
+## Epics and steps
+
+### E1. Switch and skeleton
+
+1. **Core switch:** `[appsec] enabled`, `GITLIB_APPSEC_ENABLED` and `appsec-settings.json`, with the same precedence
+   and source reporting as `loadAiConfig` and `ai-settings.ts`. Extract a shared switch helper if both can use it
+   without changing the AI switch's behaviour. Tests for each source and for bad values.
+2. **Settings page toggle** using the existing `Switch`, applied without a restart, with the "set by environment, can
+   only be changed there" message the AI toggle has.
+3. **`packages/appsec`** (`@gitlib/appsec`) workspace package wired into build, test and typecheck, plus a test that
+   fails if `packages/core` imports `@gitlib/appsec`.
+4. **Web gating:** a Security entry in `NavBar` and an empty `/security` route only when on; a `requireAppsec` guard
+   that makes appsec server functions return 404 when off; a Security tab on the repo page, hidden when off.
+5. **CLI gating:** `gitlib appsec status`; every other `gitlib appsec` command exits with a message saying appsec is
+   off and how to turn it on.
+
+Done when: the Settings toggle shows and hides all appsec UI without a restart, nothing appsec-related responds when
+off, and the README describes the switch.
+
+### E2. Data foundation (time model)
+
+1. **`appsec.db`**, opened only when appsec is on and created on first use, with a migrations runner like planning's.
+2. **`recordings`** with `recorded_at` that never goes backwards, set inside `BEGIN IMMEDIATE`; a recording row at
+   start and an appended outcome row at the end.
+3. **Append-only triggers** for fact tables and the `purge_in_progress` purge path, with tests.
+4. **"As of" helpers** in `@gitlib/appsec` (newest row per key at or before a time) and `*_current` views.
+5. **Backups** include `appsec.db`.
+
+Done when: facts can be written and read as of any time, updates and deletes are rejected, and backups include
+`appsec.db`.
+
+### E3. Identities and the watched list
+
+Needs E2 and the first-parent root-commit change.
+
+1. **Lineage** for each copy: the shared first-parent root function, default-branch resolution and shallow-clone
+   detection, recorded as facts.
+2. **Local copies** with a gitlib-assigned ID, followed across moves by planning's matching, moved into a shared helper.
+3. **Forge copies** keyed by provider, host and numeric repository ID from the GitHub or GitLab API, linked to local
+   copies through their remotes.
+4. **Watched list:** add and remove as recorded facts; bulk add on the repo list; `gitlib appsec watch add`,
+   `remove` and `list`.
+5. **Refs and releases:** observations of default-branch tips and tags; releases with their ship time and its source
+   (hand-set, then forge, then first time the tag was seen, marked approximate).
+
+Done when: every watched repo has its lineage, copies, refs and releases recorded, and they survive a move.
+
+### E4. Scan runner
+
+Can start in parallel with E2 after slice 1.
+
+1. **Tool check:** done for Syft, OSV-Scanner, Gitleaks, Trivy and Semgrep (see "Tool check results"). Still to do:
+   the infrastructure scanner, and which Syft catalogers can leave a package without a purl.
+2. **`apps/scan-runner`**, modelled on `apps/agent-worker`: an HTTP contract shared with `web` (`contract.ts`), a job
+   queue, hardening like the agent worker's (`no-new-privileges`, dropped capabilities), and tests with fake tools.
+3. **Image:** scanner binaries copied from official images pinned by digest; the repos directory mounted read-only.
+4. **Clean copies:** `git archive <sha>` into a per-job directory that is deleted afterwards; a history mode for
+   secret scanning that reads the repository without changing it.
+5. **OSV database snapshots:** the runner downloads each ecosystem's `all.zip` from OSV, keeps it as a snapshot
+   identified by its content hash and download time, refreshes it when OSV's `modified_id.csv` change feed shows
+   changes, and runs OSV-Scanner offline against a snapshot. OSV-Scanner's output does not say which database it
+   used, so the snapshot's hash and time are what each match run records as its database version.
+6. **Compose:** the service under `profiles: [appsec]`; runner status on the Settings page; a warning from
+   `scripts/deploy.sh` when appsec is on and the runner is not running. (The Settings and deploy parts need E1.)
+
+Done when: `web` can ask the runner to run a tool on a commit and get structured results back, and tests cover it
+with fakes.
+
+### E5. Dependencies and SBOM
+
+Needs E2, E3 and E4.
+
+1. **Scan pipeline:** a scheduler for tips and tags modelled on `DependabotScheduler`, a "Scan now" button, a lease
+   shared with the CLI, and a recording for every attempt, including failures and skipped repos.
+2. **SBOM:** CycloneDX from Syft; purls normalised; stored once per content hash with one observation per commit;
+   package components without a purl recorded as unmatchable. Syft's operating-system and file components are not
+   packages and are skipped.
+3. **Matching:** OSV-Scanner (`scan source -L bom.cdx.json`, offline against a snapshot) over stored SBOMs after
+   each new SBOM and daily; results recorded with the snapshot's hash and time. Its output carries each advisory's
+   full OSV record, stored as advisory versions (ID, aliases, published, modified, withdrawn). OSV publishes only the
+   current version of an advisory, so gitlib's history of one starts at its first sync.
+4. **Vulnerability groups** from aliases, worked out as of a time; display IDs; group severity.
+5. **Dependency issues** (lineage, manifest, package, first advisory ID) and occurrence-to-issue links as recorded
+   facts; licence data from the SBOM.
+6. **"Since when":** the earliest commit on the default branch whose lockfile has the affected version.
+
+Done when: each watched repo's tip and tags have SBOMs, vulnerable packages and dependency issues, and new advisories
+show up on old commits without rescanning.
+
+### E6. Triage
+
+1. **Suppressions** as OpenVEX statements (status, justification, reason, effective dates), lineage-wide by default
+   with a per-copy override, and backdated entries flagged.
+2. **Merging and splitting issues,** and corrections to advisory aliases.
+3. **Dependabot link:** a dependency issue shows an open Dependabot PR for that package as a fix in progress.
+4. **Issue age** on every open issue.
+
+Done when: you can suppress, unsuppress, merge and split issues, and the history shows who did what, when and why.
+
+### E7. Pages and reports
+
+Built alongside the slices.
+
+1. **Security overview** (slice 2): watched repos, last scan and failures (coverage), open issues by kind and severity.
+2. **Repo Security tab** (slice 2): open issues and their history.
+3. **CVE exposure search** (slice 3): question 1, with "since when".
+4. **Release report** (slice 3): question 3, with "gitlib knew at ship time", "publicly known at ship time", "known
+   now" and "learned since shipping", and "not scanned by ship time" where it applies.
+5. **SBOM view and exports** (slice 6): an SBOM per commit, the difference between two releases, and exports as
+   CycloneDX or SPDX, findings as SARIF, JSON or CSV, and triage as OpenVEX.
+
+### E8. Secrets
+
+1. **The hashing key:** a file in the app home (mode 0600), mounted read-only into the runner, included in backups.
+2. **Gitleaks through the runner:** the full history when a repo is first watched, then the new commits between
+   scanned tips. Gitleaks runs unredacted inside the runner, because `--redact` would leave nothing to hash; the
+   runner hashes each `Secret` and removes `Secret` and `Match` before returning results. Gitleaks' own `Fingerprint`
+   contains the line number, so it is kept only as occurrence data, never as the issue key.
+3. **Secret issues:** one per secret across all repos, with occurrences (commit, file, line) and a rotation status you
+   set.
+
+Done when: a committed secret shows up once however many places it appears, and a test proves no value or snippet is
+stored or returned.
+
+### E9. Code scanning
+
+1. **Semgrep** (Community Edition) in the runner; JSON or SARIF parsed. Decide the rule source first: Semgrep's
+   official rules are under the Semgrep Rules License (internal business use only, no redistribution, not offered as
+   a service), so they must not be baked into an image that is published, and they would rule out a hosted product.
+2. **Fingerprints:** without a Semgrep login its output has no fingerprint and no code lines, so gitlib computes the
+   fingerprint from the clean copy of the commit (its design is decided in this step); file renames followed between
+   scanned commits.
+3. **Rule aliases** recorded when a scanner upgrade renames rules.
+
+### E10. Infrastructure and containers
+
+1. **Infrastructure scanning** of Dockerfiles, Compose files and other configuration, with the tool chosen in E4
+   step 1 and an issue key decided here (lineage, file, rule, resource). Trivy's configuration scanning is the first
+   candidate; malicious Trivy releases were published in March 2026, so it is pinned by digest like every image.
+2. **Base images:** images named in Dockerfiles get an SBOM and go through the same matcher. Pulling images is
+   limited by a size and a schedule.
+
+### E11. Finish v1.0
+
+1. README and `docs/runbook.md`: turning appsec on, the compose profile, the watched list, what is stored.
+2. A backup and restore check, including the secret-hashing key.
+3. A review of the LAN beta rules: no secret values anywhere, and appsec truly idle when switched off.
+
+## Tool check results
+
+Checked 2026-12-14 against each project's source and docs.
+
+| Tool (version) | What matters for this plan |
+|---|---|
+| OSV-Scanner (v2.7.1) | Scans CycloneDX and SPDX SBOMs with `scan source -L <file>`; the file name must follow the format's convention (for example `bom.cdx.json`) and packages need purls. JSON output carries each advisory's full OSV record (aliases, published, modified, withdrawn). Offline mode (`--offline-vulnerabilities`, local databases) works, but the output does not say which database was used. Image `ghcr.io/google/osv-scanner` |
+| Syft (v1.57.2) | `syft dir:<path> -o cyclonedx-json`. Package components carry a purl when one is known; the OS and file components never do. `serialNumber` and `metadata.timestamp` change on every run. Images `anchore/syft`, `ghcr.io/anchore/syft` |
+| OSV.dev | Publishes only the current version of each advisory (API and bulk exports). A change feed, `modified_id.csv`, lists records by modification time. Keep our own snapshots |
+| Gitleaks (v8.30.1) | `gitleaks dir <path>` for files, `gitleaks git <repo>` with `--log-opts` for history. JSON has `Secret`, `Match`, `Fingerprint` (`commit:file:rule:line`, so it changes when a line moves). `--redact` replaces the secret, leaving nothing to hash. Images `zricethezav/gitleaks`, `ghcr.io/gitleaks/gitleaks` |
+| Trivy (v0.77.0) | `trivy sbom <file>` works, but there is no aliases field (CVE first, other IDs in `VendorIDs`). Malicious releases v0.69.4–v0.69.6 were published in March 2026; digest-pinned images were not affected |
+| Semgrep CE (v1.189.0) | No `partialFingerprints`; without a login the fingerprint and code lines read `"requires login"`. Engine is LGPL-2.1; official rules are under the Semgrep Rules License (internal use only, no redistribution, not as a service). Image `semgrep/semgrep` |
+
+## Not in v1.0
+
+- SLAs and overdue lists.
+- The query layer beyond `*_current` views and the reports above (v2.0, the SDLC graph).
+- Push-to-deploy, fix generation and the purple-team lab (later milestones).
+- A login (needed before any internet exposure, not for the LAN beta).
+
+## Open items, decided in their step
+
+- The Semgrep rule source and its licence (E9 step 1).
+- The fallback fingerprint for code findings (E9 step 2).
+- Issue keys for infrastructure and container findings (E10 step 1).
+- Which tools pass the tool check (E4 step 1).
+- How long old observations are kept (after v1.0).

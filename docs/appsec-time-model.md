@@ -60,7 +60,7 @@ A commit's date is used only for display, for example to show "since when" as a 
 | SBOM at a commit | the commit | the scan's recording | A rescan with a newer scanner is a new observation; both are kept |
 | Scanner finding at a commit | the commit | the scan's recording | Same |
 | Advisory version | its own `published` → `withdrawn`, as source times | each sync that saw a new `modified` | Every version gitlib fetched is kept |
-| Vulnerability match | derived | derived | Computed for an "as of" time; not a fact table (see "Derived data") |
+| Match result (a package version in an SBOM matched to an advisory) | the SBOM, so every commit that has it | the match run's recording | Recorded with the matcher and its database version (see "Matching") |
 | Triage or suppression | `valid_from` → `valid_to` (expiry) | when entered | OpenVEX status and justification |
 | SLA policy | in force from → to | when entered | A finding is judged by the policy in force when it opened |
 | Ref (tag or branch) → commit | approximate: from first to last observation | each observation | A move is only known to fall between two observations |
@@ -144,12 +144,19 @@ Many commits have the same dependency set. The normalised component list (packag
 its content hash, with the original document kept for export. Each scan adds a small observation row: commit,
 SBOM hash, generator and recording.
 
+### Matching
+
+Amended 2026-12-14. Vulnerabilities are matched by a matcher run over stored SBOMs, after each new SBOM and on a
+schedule, not by code in gitlib. Each run is a recording whose source names the matcher and its database version, and
+its results are facts. "As of T" therefore means the newest match run for an SBOM recorded at or before T. Writing a
+matcher in gitlib was rejected because version ranges differ by ecosystem (semver, PEP 440, Maven, git commits).
+Advisory versions seen in the matcher's output (ID, aliases, published, modified, withdrawn) are stored as advisory
+facts. The matcher is chosen in the first scan-runner step of `docs/appsec-v1-plan.md`.
+
 ### Derived data
 
-Vulnerability matches, precomputed "current" tables and other caches are not facts. They can be deleted and rebuilt
-at any time, so they are not append-only. Matching runs in TypeScript, not SQL, because OSV version ranges differ by
-ecosystem (semver, PEP 440, Maven, git commits). A cached match is keyed by the SBOM hash and the "as of" time it
-was computed for.
+Precomputed "current" tables, vulnerability groups and other caches are not facts. They can be deleted and rebuilt
+at any time, so they are not append-only.
 
 ### Purge
 
@@ -208,20 +215,20 @@ changes what gitlib knew before you entered it: a suppression entered on Dec 5 a
 - If no scan of C was recorded by S, the "gitlib knew" view says **not scanned by ship time** rather than showing no
   findings.
 
-**Question 1**: SBOM observations matched against advisories as of now. "Since when" is the earliest commit on the
+**Question 1**: the newest match run for each SBOM, as of now. "Since when" is the earliest commit on the
 branch's history whose lockfile has the affected version. It is defined by that commit and displayed with its date.
 
 **Question 2**: findings at the newest scanned commit on the default branch, minus suppressions in force now. Who
 suppressed a finding and why come from the suppression rows and their recordings. A finding is past its SLA if it has
-been open longer than the policy in force when it opened allows.
+been open longer than the policy in force when it opened allows. (SLAs are not in v1.0; v1.0 shows each issue's age.)
 
 ## Open questions
 
-1. **Identities** (the next decision): the repository key (first commit, and how forks and second clones that share
-   it are told apart), packages (purl), vulnerabilities (OSV ID and aliases), findings (fingerprints that survive line
-   moves, renames and scanner upgrades), and later build outputs (digests). `finding_key` above depends on this.
-2. **Advisory history.** Check whether OSV exposes earlier versions of a record. Until shown otherwise, assume only
-   the current version is available, so gitlib's history of an advisory starts at its first sync.
+1. **Identities:** decided in `docs/appsec-identities.md` (2026-12-10). `finding_key` above is the issue key defined
+   there.
+2. **Advisory history:** answered 2026-12-14. OSV publishes only the current version of each record (its API and bulk
+   exports take no version), so gitlib's history of an advisory starts at its first sync, and gitlib keeps its own
+   snapshots. OSV does publish a change feed, `modified_id.csv`.
 3. **Retention.** Fact tables grow for good. Decide later whether old scan observations are summarised, and how that
    is recorded.
 4. **Scans in progress.** Whether a scan's recording is written when it starts (and its outcome added as a second

@@ -73,7 +73,7 @@ from `appsec`. Like `core`, the new packages have no terminal or browser depende
 its own does not make code modular: if appsec code were spread through `core` behind `if (appsec)` checks, the flag
 would work and the code would still be tangled.
 
-### 2. Feature flags in `config.toml`, the way search and Ollama are switched
+### 2. On/off switches that work like the `[ai]` switch
 
 ```toml
 [appsec]
@@ -83,9 +83,12 @@ enabled = false     # posture
 enabled = false     # purple-team lab; needs appsec.enabled
 ```
 
-Both are off by default, can be overridden by environment variables (`GITLIB_APPSEC_ENABLED`,
-`GITLIB_APPSEC_LAB_ENABLED`), and are read through one function (`isFeatureEnabled`) rather than read directly from
-config, so how flags are decided can change later in one place.
+Both are off by default and separate from `[ai]` and every other switch. Like the `[ai]` main switch
+(`loadAiConfig`, `ai-settings.ts`), each can be set on the Settings page (saved in `appsec-settings.json` in the app
+home and applied without a restart), in `config.toml`, or by environment variable (`GITLIB_APPSEC_ENABLED`,
+`GITLIB_APPSEC_LAB_ENABLED`). The environment wins, then the Settings page, then `config.toml`. Code reads them
+through one function rather than from config directly, so how switches are decided can change in one place.
+(Decided 2026-12-14.)
 
 When a flag is **off**:
 
@@ -93,7 +96,8 @@ When a flag is **off**:
 - its scheduler, background jobs and scanner calls do not start;
 - the Security section is not shown in the navigation; its routes and server functions return 404;
 - its CLI commands say the feature is disabled and how to enable it;
-- its compose services (below) are not started.
+- the scan runner (below) is sent no jobs. Its container is only built and started when the `appsec` compose
+  profile is enabled.
 
 Turning a flag off **keeps** existing data, and turning it back on picks it up again. The code is always included
 in the build; only its use is switched. That fits TanStack Start's build-time route tree, which a plugin loaded
@@ -109,8 +113,9 @@ both apps import them from there.
 
 ### 4. Data model for a queryable SDLC
 
-- Every appsec record is keyed to the repository's **stable identity** (its first commit, as planning uses) and,
-  where it applies, the **commit SHA** it describes. Never to the repository's path alone.
+- Facts about code are keyed to the **commit SHA** they describe; everything else to the repository's **lineage**
+  (its first commit, reached by first parents from the default branch) or to one **copy** of it. Never to a path
+  alone. Decided in `docs/appsec-identities.md`.
 - Appsec has its own database file, `appsec.db`, in the app home. It is created only when the flag is on and is
   added to `backup.ts`. Large lab output (logs, traces, captured traffic) is stored as files under the app home,
   with an index in `appsec.db`.
@@ -123,16 +128,19 @@ both apps import them from there.
 - **Time:** every appsec fact records when it was true and when gitlib learned it, in append-only tables. Decided
   in `docs/appsec-time-model.md`.
 
-### 5. Scanners as separate containers
+### 5. Scanners run in a separate scan runner service
 
-Scanners (for example Semgrep, Trivy, Gitleaks, OSV-Scanner) run as their own services in `docker-compose.yml`
-under `profiles: [appsec]`, mounting the repos directory read-only. The contract between appsec and a scanner is its
-output format (SARIF where the tool supports it, otherwise its JSON), so a scanner can be swapped without changing
-appsec's model.
+Scanners (for example Syft, OSV-Scanner, Gitleaks, Semgrep) run inside one **scan runner** service
+(`apps/scan-runner`), modelled on `apps/agent-worker`: only `web` talks to it over the Compose network, it publishes
+no port, and its image carries the scanner binaries copied from their official images pinned by digest. It is under
+`profiles: [appsec]` in `docker-compose.yml` and mounts the repos directory read-only. The contract between appsec
+and a scanner is its output format (SARIF where the tool supports it, otherwise its JSON), so a scanner can be
+swapped without changing appsec's model.
 
-The web container must **not** get the Docker socket: with access to the socket a process controls the host, and
-the web app has no login. Scans are requested through a small **scan runner** service that only knows how to run
-the configured scanners against paths under the repos directory.
+No container gets the Docker socket: with access to the socket a process controls the host, and the web app has no
+login. Dependency vulnerabilities are found by making an SBOM once per commit and running a matcher over stored SBOMs
+on a schedule; each match run is a recorded fact (`docs/appsec-time-model.md`, "Matching"). The tools and steps are
+in `docs/appsec-v1-plan.md`.
 
 ### 6. Purple-team lab as its own module behind its own flag
 
@@ -147,6 +155,12 @@ package, flag and design note before it is built. Constraints this decision fixe
   deploys, and it stops after a set number of rounds.
 - The lab requires either loopback-only access or authentication. It refuses to start if gitlib is bound beyond
   loopback (`GITLIB_BIND`) without a login in front of it.
+
+### 7. Posture may run on the LAN without a login, as a beta
+
+Decided 2026-12-14. Appsec posture (not the lab) can be switched on while gitlib is reachable on the LAN without a
+login, as the AI features can. Secret values and the code around them are never stored or shown, and a login comes
+before gitlib is ever reachable from the internet.
 
 ## Options considered
 
@@ -231,16 +245,18 @@ To revisit:
 
 - If a hosted product becomes a real goal: extract `@gitlib/ui`, consider variant D2, and write a decision on
   authentication and tenancy.
-- If the web app is ever reachable beyond loopback: authentication comes before appsec pages are exposed.
+- Before gitlib is ever reachable from the internet: authentication comes first.
 
 ## Open questions
 
 1. **Query layer design:** views only, or also a query command (`gitlib query`), the chat panel, or an MCP server.
    What the first questions it must answer are (they decide which views to write).
-2. **Dependabot watch:** move it into `@gitlib/appsec` behind the flag, or keep it in core as general SDLC data and
-   let appsec read it. Leaning toward keeping the data collection in core and the security-specific triage in appsec.
-3. **First scanner** and the scan runner's interface.
-4. **Severity and SLA model:** whose severity wins when scanners disagree, and what counts as overdue.
+2. **Dependabot watch:** decided 2026-12-14. It stays where it is and keeps working with appsec off; with appsec on,
+   a dependency issue shows an open Dependabot PR as a fix in progress.
+3. **Scanners:** the approach is decided (decision 5); the exact tools are confirmed in the first scan-runner step of
+   `docs/appsec-v1-plan.md`.
+4. **Severity and SLAs:** v1.0 has no SLAs and shows each issue's age (decided 2026-12-14). An advisory group takes
+   the highest severity of its advisories; revisit when SLAs are added.
 5. **Lab design** (its own note): how a twin is described and built, which attack tools, how a result is judged
    a breach or a held defence, which model writes fixes (the local Ollama box has 12 GB of VRAM), and the round
    limit.
