@@ -1,0 +1,378 @@
+import fs from "node:fs";
+import {
+  copyScanResults,
+  getSbomComponents,
+  isLocalCopyKey,
+  lastCompletedScheduledPass,
+  lastRematchPass,
+  localCopies,
+  newestJob,
+  readerOf,
+  REMATCH_INTERVAL_MS,
+  runScanPass,
+  scanReposDirFromEnv,
+  SCAN_INTERVAL_MS,
+  SCAN_PASS_SOURCE,
+  ScanScheduler,
+  securityOverview,
+  watchedCopies,
+  type CommitScan,
+  type CommitState,
+  type CoverageEntry,
+  type CoverageStatus,
+  type Lease,
+  type LocalCopyKey,
+  type PackageExposure,
+  type RecordedRun,
+  type ScanAttempt,
+  type ScanContext,
+  type ScanPassSummary,
+  type ScanRunner,
+  type SeverityLevel,
+  type UncheckedEcosystemExposure,
+  type VulnerablePackage,
+} from "@gitlib/appsec";
+import { isGitLibError, type GitLibApp } from "@gitlib/core";
+import { identityContext, syncBeforeScan } from "./appsec-watch.server";
+import { getApp } from "./gitlib.server";
+import { scanRunnerFromEnv } from "./scan-runner.server";
+
+// ---- what runs in the background: the scan schedule, and a Scan now started from a page ----
+
+interface ScanHolder {
+  scheduler?: ScanScheduler;
+  /** The app the scheduler works for (one per server; tests make several). */
+  app?: GitLibApp;
+  /** A pass started with Scan now, while it runs. One at a time per server. */
+  manual?: { promise: Promise<ScanPassSummary | null>; copy: string | null; startedAt: string };
+  /** Replaces the runner (tests, a scratch home in development). */
+  runner?: () => ScanRunner;
+}
+
+// Kept on globalThis so dev-server module reloads reuse one scheduler instead of starting more timers.
+const holder = ((globalThis as { __gitlibAppsecScan?: ScanHolder }).__gitlibAppsecScan ??= {});
+
+export function setScanRunnerFactory(factory: (() => ScanRunner) | undefined): void {
+  holder.runner = factory;
+}
+
+/** appsec.db, the forge client, the scan runner and the folder the runner reads repositories from. */
+export function scanContext(app: GitLibApp): ScanContext {
+  return { ...identityContext(app), runner: (holder.runner ?? scanRunnerFromEnv)(), reposDir: scanReposDirFromEnv() };
+}
+
+/**
+ * Starts the scan schedule while appsec is on and stops it while it is off; the Settings page calls this after the
+ * switch changes, the production server at boot (`routes/api.dependabot.start.ts`), and the Security pages when they
+ * load (in development, where nothing calls the boot route). With appsec off nothing runs and the runner gets nothing.
+ */
+export function syncAppsecBackground(app: GitLibApp = getApp()): void {
+  if (!app.config.appsec.enabled || holder.app !== app) stopAppsecBackground();
+  if (!app.config.appsec.enabled) return;
+  holder.app = app;
+  holder.scheduler ??= new ScanScheduler({
+    enabled: () => app.config.appsec.enabled,
+    hasDatabase: () => fs.existsSync(app.config.appsecDbPath),
+    context: () => scanContext(app),
+    sync: (ctx, copies) => syncBeforeScan(ctx.app, "schedule", copies),
+  });
+  holder.scheduler.start();
+}
+
+/** Stops the schedule, so that the next `syncAppsecBackground` starts afresh. */
+export function stopAppsecBackground(): void {
+  holder.scheduler?.stop();
+  holder.scheduler = undefined;
+  holder.app = undefined;
+}
+
+/** Whether the scan schedule is running in this server. */
+export function appsecScheduleRunning(): boolean {
+  return holder.scheduler?.started ?? false;
+}
+
+/** Resolves once a Scan now started from a page, if any, has finished. */
+export async function settleScanNow(): Promise<void> {
+  await holder.manual?.promise;
+}
+
+/**
+ * Scan now: starts a pass over one watched copy (or every one) in the background and answers at once; the page
+ * follows it through the copies' leases. Null when it started, else why not.
+ */
+export function startScanNow(copy: string | null, app: GitLibApp = getApp()): string | null {
+  if (holder.manual) return "A scan started from this page is still running.";
+  if (copy !== null && !isLocalCopyKey(copy)) return "Choose a watched repository.";
+  const ctx = scanContext(app);
+  const startedAt = new Date().toISOString();
+  const promise = runScanPass(ctx, {
+    trigger: "web",
+    ...(copy ? { copies: [copy as LocalCopyKey] } : {}),
+    sync: (copies) => syncBeforeScan(app, "web", copies),
+  })
+    .catch((error: unknown) => {
+      console.warn("Scan now failed:", error instanceof Error ? error.message : error);
+      return null;
+    })
+    .finally(() => {
+      if (holder.manual?.promise === promise) holder.manual = undefined;
+    });
+  holder.manual = { promise, copy, startedAt };
+  return null;
+}
+
+// ---- what the pages show ----
+
+export interface ScanAttemptView {
+  startedAt: string;
+  endedAt: string | null;
+  outcome: string | null;
+  commit: string | null;
+  refs: string[];
+  reason: string | null;
+  /** `job`: the scanner failed on the commit; `runner`: the runner could not be reached. */
+  failure: string | null;
+  trigger: string | null;
+  sbom: string | null;
+}
+
+export interface ScheduleView {
+  /** The scheduler is running in this server. */
+  active: boolean;
+  intervalHours: number;
+  rematchHours: number;
+  /** When the next scheduled pass is due; null when one is due now (or nothing is watched). */
+  nextPassAt: string | null;
+  lastPass: { startedAt: string; endedAt: string | null; outcome: string | null; trigger: string | null; stopped: string | null } | null;
+  lastRematch: { startedAt: string; endedAt: string | null; outcome: string | null } | null;
+  /** Why the last scheduled attempt failed, until one works. */
+  lastError: string | null;
+  running: "scan" | "rematch" | null;
+  /** A Scan now from a page is running: over `copy`, or every repository when null. */
+  scanNow: { copy: string | null; startedAt: string } | null;
+}
+
+export interface CommitScanView {
+  commit: string;
+  refs: { name: string; kind: "branch" | "tag" }[];
+  state: CommitState;
+  sbom: { sha256: string; generator: string; components: number; unmatchable: number; recordedAt: string } | null;
+  match: {
+    matcher: string;
+    outcome: string;
+    complete: boolean;
+    databasesSha256: string;
+    databases: { ecosystem: string; sha256: string; downloadedAt: string }[];
+    unchecked: { ecosystem: string; reason: string }[];
+    recordedAt: string;
+    findings: number;
+  } | null;
+  matchFailure: { at: string; error: string | null } | null;
+  lastAttempt: ScanAttemptView | null;
+  packages: VulnerablePackage[];
+}
+
+export interface RepoSecurityView {
+  /** False when the repository is not on the watched list (then nothing else is filled in). */
+  watched: boolean;
+  copy: string | null;
+  path: string;
+  canScan: boolean;
+  problem: string | null;
+  scanning: { by: string; since: string } | null;
+  commits: CommitScanView[];
+  attempts: ScanAttemptView[];
+  schedule: ScheduleView;
+}
+
+export interface CoverageRowView {
+  copy: string;
+  path: string;
+  found: boolean;
+  status: CoverageStatus;
+  reason: string | null;
+  scanning: { by: string; since: string } | null;
+  tip: { name: string; commit: string; state: CommitState; vulnerable: number; worst: SeverityLevel | null; unchecked: string[] } | null;
+  tags: { total: number; scanned: number; failed: number; vulnerable: number };
+  lastAttempt: ScanAttemptView | null;
+  lastFailure: ScanAttemptView | null;
+}
+
+export interface SecurityOverviewView {
+  coverage: CoverageRowView[];
+  packages: PackageExposure[];
+  bySeverity: Record<SeverityLevel, number>;
+  unchecked: UncheckedEcosystemExposure[];
+  schedule: ScheduleView;
+}
+
+const attemptView = (attempt: ScanAttempt): ScanAttemptView => ({
+  startedAt: attempt.startedAt,
+  endedAt: attempt.endedAt,
+  outcome: attempt.outcome,
+  commit: attempt.commit,
+  refs: attempt.refs.map((ref) => ref.replace(/^refs\/(?:tags|heads|remotes\/[^/]+)\//, "")),
+  reason: attempt.reason,
+  failure: attempt.failure,
+  trigger: attempt.trigger,
+  sbom: attempt.sbom,
+});
+
+/** Who holds a lease, in words: the actor part of its holder (`job:scan`, `user:cli`). */
+const leaseView = (lease: Lease | null) => (lease ? { by: lease.holder.split(":").slice(0, 2).join(":"), since: lease.takenAt } : null);
+
+function commitView(commit: CommitScan): CommitScanView {
+  return {
+    commit: commit.commit,
+    refs: commit.refs.map((ref) => ({ name: ref.name, kind: ref.kind })),
+    state: commit.state,
+    sbom: commit.sbom
+      ? {
+          sha256: commit.sbom.sha256,
+          generator: `${commit.observation?.generator.name ?? commit.sbom.generator.name} ${commit.observation?.generator.version ?? commit.sbom.generator.version}`,
+          components: commit.sbom.componentCount,
+          unmatchable: commit.sbom.unmatchableCount,
+          recordedAt: commit.observation?.recordedAt ?? commit.sbom.recordedAt,
+        }
+      : null,
+    match: commit.match
+      ? {
+          matcher: `${commit.match.matcher.name} ${commit.match.matcher.version}`,
+          outcome: commit.match.outcome,
+          complete: commit.match.complete,
+          databasesSha256: commit.match.databasesSha256,
+          databases: commit.match.databases.map((db) => ({ ecosystem: db.ecosystem, sha256: db.sha256, downloadedAt: db.downloadedAt })),
+          unchecked: commit.match.unchecked,
+          recordedAt: commit.match.recordedAt,
+          findings: commit.packages.reduce((sum, pkg) => sum + pkg.vulnerabilities.length, 0),
+        }
+      : null,
+    matchFailure: commit.matchFailure ? { at: commit.matchFailure.endedAt ?? commit.matchFailure.startedAt, error: commit.matchFailure.error } : null,
+    lastAttempt: commit.lastAttempt ? attemptView(commit.lastAttempt) : null,
+    packages: commit.packages,
+  };
+}
+
+function runView(run: RecordedRun | null) {
+  return run ? { startedAt: run.startedAt, endedAt: run.endedAt, outcome: run.outcome } : null;
+}
+
+function scheduleView(ctx: ScanContext): ScheduleView {
+  const last = lastCompletedScheduledPass(ctx.db);
+  const scheduler = holder.scheduler;
+  const pass = newestJob(ctx.db, SCAN_PASS_SOURCE, null);
+  return {
+    active: scheduler?.started ?? false,
+    intervalHours: SCAN_INTERVAL_MS / 3_600_000,
+    rematchHours: REMATCH_INTERVAL_MS / 3_600_000,
+    nextPassAt: last ? new Date(Date.parse(last.startedAt) + SCAN_INTERVAL_MS).toISOString() : null,
+    lastPass: pass
+      ? {
+          ...runView(pass)!,
+          trigger: typeof pass.detail?.["trigger"] === "string" ? (pass.detail["trigger"] as string) : null,
+          stopped: typeof pass.outcomeDetail?.["stopped"] === "string" ? (pass.outcomeDetail["stopped"] as string) : null,
+        }
+      : null,
+    lastRematch: runView(lastRematchPass(ctx.db)),
+    lastError: scheduler?.state.lastError ?? null,
+    running: scheduler?.state.running ?? null,
+    scanNow: holder.manual ? { copy: holder.manual.copy, startedAt: holder.manual.startedAt } : null,
+  };
+}
+
+function coverageRow(entry: CoverageEntry): CoverageRowView {
+  const tip = entry.tip;
+  const tipName = tip?.refs.find((ref) => ref.kind === "branch")?.name ?? tip?.refs[0]?.name ?? "";
+  return {
+    copy: entry.repo.copy,
+    path: entry.repo.path,
+    found: entry.repo.found,
+    status: entry.status,
+    reason: entry.reason,
+    scanning: leaseView(entry.scanning),
+    tip: tip
+      ? {
+          name: tipName,
+          commit: tip.commit,
+          state: tip.state,
+          vulnerable: tip.packages.length,
+          worst: tip.packages[0]?.severity.level ?? null,
+          unchecked: tip.match?.unchecked.map((item) => item.ecosystem) ?? [],
+        }
+      : null,
+    tags: entry.tags,
+    lastAttempt: entry.lastAttempt ? attemptView(entry.lastAttempt) : null,
+    lastFailure: entry.lastFailure ? attemptView(entry.lastFailure) : null,
+  };
+}
+
+/** The Security page: coverage of every watched repository, and what is vulnerable at their default-branch tips. */
+export function buildSecurityOverview(app: GitLibApp = getApp()): SecurityOverviewView {
+  const ctx = scanContext(app);
+  const overview = securityOverview(ctx);
+  return {
+    coverage: overview.coverage.map(coverageRow),
+    packages: overview.packages,
+    bySeverity: overview.bySeverity,
+    unchecked: overview.unchecked,
+    schedule: scheduleView(ctx),
+  };
+}
+
+/** A repository's Security tab: its default-branch tip and each tag, with their SBOMs and vulnerable packages. */
+export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp()): RepoSecurityView {
+  const ctx = scanContext(app);
+  const schedule = scheduleView(ctx);
+  // The watched copy whose clone is at this path, if any.
+  const read = readerOf(ctx.db);
+  const known = localCopies(read);
+  const copy = [...watchedCopies(read).keys()].find((key) => known.get(key)?.path === relativePath);
+  const results = copy ? copyScanResults(ctx, copy) : null;
+  if (!results) {
+    return { watched: false, copy: null, path: relativePath, canScan: false, problem: null, scanning: null, commits: [], attempts: [], schedule };
+  }
+  return {
+    watched: true,
+    copy: results.repo.copy,
+    path: results.repo.path,
+    canScan: results.repo.canScan,
+    problem: results.repo.problem,
+    scanning: leaseView(results.scanning),
+    commits: results.commits.map(commitView),
+    attempts: results.attempts.map(attemptView),
+    schedule,
+  };
+}
+
+export interface SbomPackagesView {
+  sha256: string;
+  packages: { name: string; version: string | null; purl: string; ecosystem: string | null; licenses: string[]; locations: string[] }[];
+  /** Components with no purl: the matcher cannot look them up, so they are never "clean". */
+  unmatchable: { name: string; version: string | null; type: string; locations: string[]; rawPurl: string | null }[];
+}
+
+/** An SBOM's components, loaded when a page opens them (an SBOM can list thousands). */
+export function buildSbomPackages(sha256: string, app: GitLibApp = getApp()): SbomPackagesView {
+  const components = getSbomComponents(scanContext(app).db, sha256);
+  return {
+    sha256,
+    packages: components.flatMap((component) =>
+      component.purl === null
+        ? []
+        : [{ name: component.name, version: component.version, purl: component.purl, ecosystem: component.ecosystem, licenses: component.licenses, locations: component.locations }],
+    ),
+    unmatchable: components.flatMap((component) =>
+      component.purl === null ? [{ name: component.name, version: component.version, type: component.type, locations: component.locations, rawPurl: component.rawPurl }] : [],
+    ),
+  };
+}
+
+/** Runs `work`, turning a GitLibError into a message for the page. */
+export function attemptScan<T>(work: () => T): { ok: true; value: T } | { ok: false; error: string } {
+  try {
+    return { ok: true, value: work() };
+  } catch (error) {
+    if (isGitLibError(error)) return { ok: false, error: error.message };
+    throw error;
+  }
+}

@@ -11,6 +11,9 @@ import {
   watchRepos,
   type ForgeClient,
   type IdentityContext,
+  type LocalCopyKey,
+  type SyncResult,
+  type SyncTrigger,
   type WatchedRepo,
 } from "@gitlib/appsec";
 import type { GitLibApp } from "@gitlib/core";
@@ -53,8 +56,31 @@ export function setForgeClientFactory(factory: (() => ForgeClient) | undefined):
   state.forge = factory;
 }
 
-function context(app: GitLibApp): IdentityContext {
+/** appsec.db, the scanned repositories and the forge client, for identity work and scans in this server. */
+export function identityContext(app: GitLibApp): IdentityContext {
   return { app, db: openAppsecDatabase(app.config), forge: (state.forge ?? createWebForgeClient)() };
+}
+const context = identityContext;
+
+/**
+ * Runs `work` once no other identity sync in this server is running, so Sync now, the sync after a rescan and the one
+ * each scan pass starts with never run at the same time. Each caller still runs its own sync afterwards: it wants
+ * the refs as they are when it asks.
+ */
+async function singleFlight<T>(work: () => Promise<T>): Promise<T> {
+  while (state.syncing) await state.syncing.catch(() => undefined);
+  const syncing = work();
+  state.syncing = syncing;
+  try {
+    return await syncing;
+  } finally {
+    if (state.syncing === syncing) state.syncing = undefined;
+  }
+}
+
+/** The identity sync a scan pass runs first, through the same single-flight guard as Sync now. */
+export function syncBeforeScan(app: GitLibApp, trigger: SyncTrigger, copies?: readonly LocalCopyKey[]): Promise<SyncResult> {
+  return singleFlight(() => syncIdentities(context(app), { trigger, ...(copies ? { copies } : {}) }));
 }
 
 const toView = (repo: WatchedRepo): WatchedRepoView => ({
@@ -99,14 +125,7 @@ export function unwatchFromWeb(copy: string, app: GitLibApp = getApp()): Watched
 
 /** Syncs every watched repo now (Sync now on the Security page), waiting for one already running to finish first. */
 export async function syncFromWeb(app: GitLibApp = getApp()): Promise<WatchedListView> {
-  await state.syncing?.catch(() => undefined);
-  const syncing = syncIdentities(context(app), { trigger: "web" });
-  state.syncing = syncing;
-  try {
-    await syncing;
-  } finally {
-    if (state.syncing === syncing) state.syncing = undefined;
-  }
+  await singleFlight(() => syncIdentities(context(app), { trigger: "web" }));
   return buildWatchedView(app);
 }
 

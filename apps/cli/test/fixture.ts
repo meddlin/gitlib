@@ -10,6 +10,7 @@ import {
   type SearchBackend,
   type SystemDeps,
 } from "@gitlib/core";
+import type { ScanRunner } from "@gitlib/appsec";
 import { main } from "../src/cli.js";
 
 export class Fixture {
@@ -94,6 +95,7 @@ export class Fixture {
       system?: SystemDeps;
       searchBackend?: SearchBackend | null;
       dependabotBackend?: DependabotBackend | null;
+      scanRunner?: ScanRunner;
     } = {},
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     let stdout = "";
@@ -105,6 +107,7 @@ export class Fixture {
       ...(options.system ? { system: options.system } : {}),
       ...(options.searchBackend !== undefined ? { searchBackend: options.searchBackend } : {}),
       ...(options.dependabotBackend !== undefined ? { dependabotBackend: options.dependabotBackend } : {}),
+      ...(options.scanRunner ? { scanRunner: options.scanRunner } : {}),
     });
     return { code, stdout, stderr };
   }

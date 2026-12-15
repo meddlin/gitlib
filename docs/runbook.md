@@ -293,8 +293,8 @@ leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -
 
 The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
 Compose profile, and it does nothing until `web` sends it a job. `web` only sends it anything while the appsec switch
-is on (README, "Application security"), through the client in `@gitlib/appsec`. Nothing schedules scans yet; that comes
-with the next appsec slice. It does two jobs today:
+is on (README, "Application security"), through the client in `@gitlib/appsec`: scheduled scans, **Scan now**, and
+`gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does two jobs:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
   clean copy of that commit (never the working folder: uncommitted files and build output are not in it).
@@ -381,6 +381,7 @@ the one it started with. A failed download is retried after an hour, and the old
 | `GITLIB_SCAN_MAX_OUTPUT_MB`       | `64`           | Most a scanner may print (the SBOM, or OSV-Scanner's report) before the job fails                   |
 | `GITLIB_SCAN_MAX_COPY_MB`         | `2048`         | Largest commit, unpacked, the runner will copy                                                      |
 | `GITLIB_SCAN_RUNNER_URL`          | `http://scan-runner:4200` | Read by `web`, not the runner: where it reaches the runner. Only change it if the runner runs elsewhere |
+| `GITLIB_SCAN_REPOS_DIR`           | `/home/node/git` | Read by `web` and the CLI, not the runner: where they see the folder the runner reads at `/repos`. Only for running gitlib outside its container (development) |
 
 **Upgrading a scanner.** The scanner binaries come from their official images, pinned by digest in
 `Dockerfile.scan-runner` (Dependabot proposes bumps). Change tag and digest together, taking the digest from the
@@ -767,6 +768,63 @@ What the Security page (or `watch list`) can say about a watched repository, and
 
 Removing a repository from the list keeps everything recorded about it; adding it again picks that up. With appsec
 off, every `gitlib appsec` command except `status` refuses and the Security page does not exist.
+
+### Appsec scans
+
+With appsec on, `web` scans each watched repository's default-branch tip and every tag through the scan runner (README,
+"Scanning"). It needs the runner running ([Appsec scan runner](#appsec-scan-runner-scan-runner)).
+
+**The schedule.** The web server starts it at boot, and only while appsec is on (turning appsec on in Settings starts
+it, turning it off stops it). It looks at the clock every minute:
+
+| What                                                     | When                                                                                     |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Scan pass over every watched repository                  | 6 hours after the last scheduled pass that ran to its end                                |
+| Scan pass over repositories watched but never scanned    | At the next minute                                                                       |
+| Re-match of SBOMs at current tips and tags               | Once one was last matched more than a day ago; it then takes every one older than 18 hours |
+| After the runner could not be reached                    | 30 minutes later                                                                         |
+
+Each pass first syncs the watched list (as **Sync now** does, never at the same time as one), then for each repository
+scans the commits its tip and tags point at that have no SBOM yet, at most 20 per pass (tip first, then the newest
+tags), and matches each new SBOM. Whether something is due is read from `appsec.db`, so a restart neither repeats nor
+skips a pass. A pass started by the schedule is recorded as `job:scan`; one started with **Scan now** or the CLI as
+`user:web` or `user:cli`.
+
+**Scan now and the CLI.** **Scan now** on the Security page scans every watched repository; on a repository's
+Security tab, that one. It runs in the background and the page follows it. From the CLI (in the `web` container, which
+reaches the runner):
+
+```bash
+docker compose exec web gitlib appsec scan [repo]           # scan now, printing each commit and match as it goes
+docker compose exec web gitlib appsec results <repo> [--json] # each tip and tag: SBOM, match run, vulnerable packages
+docker compose exec web gitlib appsec rematch               # match every current SBOM again now
+```
+
+`gitlib appsec scan` exits 1 when a commit failed or the runner could not be reached. Two scans of one repository never
+overlap: the CLI and the web server share a lease per repository in `appsec.db` (it lapses 15 minutes after its holder
+stops renewing it, so a crashed scan blocks nobody for long). The second one says who holds it and leaves that
+repository alone.
+
+**What is recorded** (in `appsec.db`, never changed afterwards): every pass (a `job` recording); every attempt to scan
+a commit (a `scan` recording: `ok` with its SBOM, or `failed` with why); a repository that can't be scanned (`skipped`,
+with the reason, once until the reason changes); each SBOM once per content, and which commit has it
+(`sbom_observations`); and every match run with the OSV snapshots it used. See `docs/appsec-time-model.md`, "As built
+(E5b)".
+
+**What the pages can say**, and what to do:
+
+| It says                                                       | Meaning and fix |
+| ------------------------------------------------------------- | --------------- |
+| **Not scanned yet**                                           | No scan has reached it. Press **Scan now**, or wait for the next pass |
+| **Scan failed:** `syft failed: …` or `Timed out after 900 seconds` | The scanner failed on that commit. The schedule tries again a day later; **Scan now** at once. A large repository may need a higher `GITLIB_SCAN_JOB_TIMEOUT_SECONDS` or `GITLIB_SCAN_MAX_COPY_MB` |
+| **Scan failed:** `Could not reach the scan runner …`         | The runner isn't running or isn't reachable. Check **Settings > Application security > Scan runner**. The schedule tries again in 30 minutes |
+| **Can't be scanned:** it is not inside /home/node/git         | The clone is outside the `GITLIB_REPOS` folder the runner mounts. Move it inside, then **Rescan** |
+| **Can't be scanned:** shallow clone, no default branch, no commits | See [Appsec watched list](#appsec-watched-list) |
+| **SBOM made, not matched yet** / **matching failed**          | The SBOM is stored; matching it did not happen or failed. The daily re-match tries again; **Scan now** at once |
+| **Not checked:** an ecosystem (e.g. `GitHub Actions (no database)`) | The runner had no OSV database for it, so those packages were not looked up. It downloads missing ones on the next match; check its snapshots (step 3 of [Appsec scan runner](#appsec-scan-runner-scan-runner)) |
+| **None found in the ecosystems checked**                       | Clean only for what was checked: see **Not checked** |
+| **No known vulnerabilities**                                   | The matcher checked every ecosystem in the SBOM and found nothing, as of the snapshot shown |
+| ***user:cli* is scanning it**                                 | Someone else holds its lease; it is scanned when they finish |
 
 ## 8. Troubleshooting
 

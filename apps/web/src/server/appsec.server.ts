@@ -1,5 +1,6 @@
 import { setResponseStatus } from "@tanstack/react-start/server";
 import type { AppsecSettingSource, GitLibApp } from "@gitlib/core";
+import { syncAppsecBackground } from "./appsec-scan.server";
 import { getApp } from "./gitlib.server";
 
 /** What the browser needs to know about the appsec switch. */
@@ -17,9 +18,10 @@ export function buildAppsecView(app: GitLibApp = getApp()): AppsecSettingsView {
   return { enabled, source, fromEnv: enabledFromEnv };
 }
 
-/** Turns appsec on or off in the running server. Nothing appsec runs in the background yet, so there is nothing to start or stop. */
+/** Turns appsec on or off in the running server, starting or stopping the scan schedule with it. */
 export function applyAppsecEnabled(enabled: boolean, app: GitLibApp = getApp()): AppsecSettingsView {
   app.setAppsecEnabled(enabled);
+  syncAppsecBackground(app);
   return buildAppsecView(app);
 }
 

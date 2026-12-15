@@ -295,3 +295,34 @@ sections above or adds to them:
   transitively, never `related`. `groupAdvisories` takes alias corrections as a parameter until E6 records them.
 - **No scheduler.** `rematchStoredSboms` re-matches every stored SBOM (or the ones given), one recorded run each.
 
+
+## As built (E5b: scans, SBOM observations, the schedule)
+
+The commit half of E5 (steps 1–3) is built in `packages/appsec/src/scanning`, as appsec migration 4. Where it differs
+from the sections above or adds to them:
+
+- **A scan pass is a job recording** (`kind` `job`, source `gitlib scan (default-branch tips and tags)`). Its outcome
+  row says what happened to each watched copy: scanned, up to date, skipped, busy, failed, or not attempted because
+  the pass stopped (the runner could not be reached). The actor is `job:scan` for the schedule and `user:web` or
+  `user:cli` for Scan now, with the trigger in the detail.
+- **Each commit scanned is its own `scan` job recording** (start row when the runner's sbom job is handed over), with
+  the copy, path, commit and refs in its detail. It ends `ok`, written with the SBOM (`writeSbom`, once per content) and
+  an `sbom_observations` row in the same transaction, or `failed` with the error and whether the scanner failed on
+  the commit (`failure: job`) or the runner could not be reached (`failure: runner`). So a scan that crashed shows as
+  unfinished, and a failed one is distinguishable from one never tried.
+- **A skipped copy is a one-shot `scan` recording** with outcome `skipped` and the reason (no lineage, not found,
+  outside the folder the runner reads). It is written again only when the reason changes; the passes' recordings say
+  when gitlib looked.
+- **`sbom_observations`** links a copy and commit to an SBOM hash, with the generator, the runner's job id and its
+  clock. Key: copy and commit; a rescan with a newer scanner adds a row. "Has this commit an SBOM?" is asked across
+  copies: a commit's tree is the same in every clone, so one scanned through one clone is not scanned again through
+  another.
+- **Leases are not facts.** `lease_scans` holds who is scanning which copy now (and `rematch`): a claim that lapses
+  15 minutes after its holder last renewed it. The migrations runner exempts `lease_…` tables from the append-only
+  rule, as it does `derived_…` tables; nothing reads them as history.
+- **Matching:** a new SBOM is matched at once. The daily re-match takes the SBOMs observed at a watched copy's current
+  default-branch tip or tags (not every SBOM stored), each about once a day.
+- **Indexes on recordings** by `json_extract(detail, '$.copy')` for scans and `'$.sbom'` for match runs, so coverage
+  reads one copy's attempts without scanning every recording.
+- **Clean** is `outcome === "clean"` with every ecosystem checked (`isClean`); the pages and the CLI say "none found in
+  the ecosystems checked" otherwise, and list the unchecked ecosystems.
