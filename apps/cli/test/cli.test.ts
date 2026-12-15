@@ -509,3 +509,36 @@ describe("ai status", () => {
     expect(fromFile.stdout.trim()).toBe("AI is on ([ai] enabled in config.toml).");
   });
 });
+
+describe("appsec status", () => {
+  it("says appsec is off when nothing sets it, and where the value comes from otherwise", async () => {
+    fx.writeConfig();
+    const env = { GITLIB_APPSEC_ENABLED: "", GITLIB_AI_ENABLED: "" };
+    const off = await fx.runCli(["appsec", "status", "--json"], { env });
+    expect(off.code, off.stderr).toBe(0);
+    expect(JSON.parse(off.stdout)).toEqual({ enabled: false, source: "default" });
+
+    const text = await fx.runCli(["appsec", "status"], { env });
+    expect(text.stdout).toContain("Application security is off (no appsec setting anywhere");
+    expect(text.stdout).toContain("[appsec] enabled = true");
+
+    const fromEnv = await fx.runCli(["appsec", "status", "--json"], { env: { ...env, GITLIB_APPSEC_ENABLED: "true" } });
+    expect(JSON.parse(fromEnv.stdout)).toEqual({ enabled: true, source: "env" });
+
+    fs.writeFileSync(path.join(fx.appHome, "appsec-settings.json"), '{ "enabled": false }\n');
+    const fromSettings = await fx.runCli(["appsec", "status"], { env });
+    expect(fromSettings.stdout).toContain("Application security is off (the Settings page).");
+
+    fs.rmSync(path.join(fx.appHome, "appsec-settings.json"));
+    fs.appendFileSync(path.join(fx.appHome, "config.toml"), "\n[appsec]\nenabled = true\n");
+    const fromFile = await fx.runCli(["appsec", "status"], { env: { ...env, GITLIB_AI_ENABLED: "true" } });
+    expect(fromFile.stdout.trim()).toBe("Application security is on ([appsec] enabled in config.toml).");
+  });
+
+  it("fails with the config error when GITLIB_APPSEC_ENABLED is not true or false", async () => {
+    fx.writeConfig();
+    const bad = await fx.runCli(["appsec", "status"], { env: { GITLIB_APPSEC_ENABLED: "maybe" } });
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("GITLIB_APPSEC_ENABLED must be true or false");
+  });
+});

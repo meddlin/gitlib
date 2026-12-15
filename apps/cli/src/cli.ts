@@ -65,6 +65,7 @@ type Invocation =
   | { name: "scan" }
   | { name: "migrate" }
   | { name: "ai-status"; json?: boolean }
+  | { name: "appsec-status"; json?: boolean }
   | { name: "tui" }
   | { name: "open-code"; repo: string }
   | { name: "open-remote"; repo: string }
@@ -236,6 +237,14 @@ function buildProgram(
     .option("--json", "machine-readable output")
     .action((options: { json?: boolean }) => onInvoke({ name: "ai-status", json: options.json }));
 
+  // Only `status` for now: it reports the switch, so it works with appsec off, as the Settings toggle does.
+  const appsec = program.command("appsec").description("Application security (the Security page and repository tab)");
+  appsec
+    .command("status")
+    .description("Say whether application security is on and where that comes from")
+    .option("--json", "machine-readable output")
+    .action((options: { json?: boolean }) => onInvoke({ name: "appsec-status", json: options.json }));
+
   const planning = program.command("planning").description("Manage gitlib's own planning data (issues)");
   planning
     .command("backup")
@@ -351,7 +360,7 @@ function runBackupCommand(
 }
 
 async function execute(
-  invocation: Exclude<Invocation, BackupInvocation | { name: "migrate" } | { name: "ai-status" }>,
+  invocation: Exclude<Invocation, BackupInvocation | { name: "migrate" } | { name: "ai-status" } | { name: "appsec-status" }>,
   app: GitLibApp,
   env: Env,
   print: (text: string) => void,
@@ -575,6 +584,29 @@ function runAiStatus(invocation: { json?: boolean }, env: Env, print: (text: str
   return 0;
 }
 
+const APPSEC_SOURCES = {
+  env: "GITLIB_APPSEC_ENABLED",
+  settings: "the Settings page",
+  config: "[appsec] enabled in config.toml",
+  default: "no appsec setting anywhere, so it is off by default",
+} as const;
+
+/** Reads only the config, so it opens no database and contacts nothing. */
+function runAppsecStatus(invocation: { json?: boolean }, env: Env, print: (text: string) => void): number {
+  const { appsec } = loadConfig(env);
+  if (invocation.json) {
+    print(JSON.stringify({ enabled: appsec.enabled, source: appsec.source }));
+    return 0;
+  }
+  print(`Application security is ${appsec.enabled ? "on" : "off"} (${APPSEC_SOURCES[appsec.source]}).`);
+  if (!appsec.enabled) {
+    print(
+      "Turn it on in Settings > Application security, with [appsec] enabled = true in config.toml, or with GITLIB_APPSEC_ENABLED=true.",
+    );
+  }
+  return 0;
+}
+
 /** Runs the CLI and resolves with the process exit code. */
 export async function main(argv: readonly string[], io: CliIo = {}): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
@@ -608,6 +640,7 @@ export async function main(argv: readonly string[], io: CliIo = {}): Promise<num
     if (isBackupInvocation(invocation)) return runBackupCommand(invocation, env, print);
     if (invocation.name === "migrate") return runMigrate(env, io, print);
     if (invocation.name === "ai-status") return runAiStatus(invocation, env, print);
+    if (invocation.name === "appsec-status") return runAppsecStatus(invocation, env, print);
     const app = createApplication(env, io.system, io.searchBackend, undefined, io.dependabotBackend);
     const color = Boolean((stdout as { isTTY?: boolean }).isTTY) && !env["NO_COLOR"];
     return await execute(invocation, app, env, print, printError, color);

@@ -27,12 +27,14 @@ apps/
   cli/    gitlib       – the `gitlib` command and the Ink-based terminal UI
   web/    @gitlib/web  – TanStack Start web app (Tailwind + shadcn/ui)
 packages/
-  core/   @gitlib/core – discovery, tech scanning, SQLite store, config, remotes (UI-agnostic)
+  core/   @gitlib/core   – discovery, tech scanning, SQLite store, config, remotes (UI-agnostic)
+  appsec/ @gitlib/appsec – application security, behind its own switch (see below; a skeleton so far)
 ```
 
 Apps are deployable entry points; packages are libraries they share. `@gitlib/core` has no
 terminal or browser dependencies, so the CLI and the web app both build on it. Its data types
-are plain camelCase objects.
+are plain camelCase objects. `@gitlib/appsec` may depend on `@gitlib/core`, never the reverse; a test fails if
+anything in core imports it.
 
 ## Run the App
 
@@ -134,6 +136,28 @@ no Ollama client is created. Turn it on in any of these places; the first one th
 `gitlib ai status` says whether AI is on and which of these set it. `scripts/deploy.sh` warns when none of them is
 set. The design, including the coding-agent hand-off still to come behind the same switch, is in
 [`docs/ai-agent-handoff.md`](docs/ai-agent-handoff.md).
+
+## Application security (appsec)
+
+gitlib is growing an application security capability, behind its own switch, **off by default** and independent of
+the AI switch. Today the switch only shows or hides an empty skeleton: a **Security** link in the top bar, a
+`/security` page and a **Security** tab on each repository's page, all saying that scanning isn't built yet. With it
+off none of these exist (`/security` is not found) and appsec server functions answer 404. Turn it on in any of these
+places; the first one that is set wins:
+
+1. `GITLIB_APPSEC_ENABLED=true` in the environment (`.env` in Docker). The Settings page then shows the switch locked.
+2. **Settings > Application security** in the web app. Saved on the server, and applied at once, without a restart.
+3. `config.toml`:
+
+   ```toml
+   [appsec]
+   enabled = true
+   ```
+
+`gitlib appsec status` says whether appsec is on and which of these set it. Turning the switch off only hides appsec:
+once appsec keeps data of its own, that data stays in the database and is there again when you turn it back on. The
+design is in [`docs/appsec-platform.md`](docs/appsec-platform.md), and the build plan in
+[`docs/appsec-v1-plan.md`](docs/appsec-v1-plan.md).
 
 ## Chat
 
