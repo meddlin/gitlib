@@ -279,10 +279,10 @@ function buildProgram(
     .argument("<repo>", "the repo's short name or path")
     .action((repo: string) => onInvoke({ name: "planning-restore", repo }));
 
-  const backup = program.command("backup").description("Back up and restore all gitlib data (config, notes, planning)");
+  const backup = program.command("backup").description("Back up and restore all gitlib data (config, notes, planning, appsec)");
   backup
     .command("create")
-    .description("Write a verified .tar.gz of config.toml, gitlib.db and planning.db")
+    .description("Write a verified .tar.gz of config.toml, gitlib.db, planning.db and, once it exists, appsec.db")
     .argument("[dir]", "directory to write into (default: $GITLIB_BACKUP_DIR, else <gitlib home>/backups)")
     .option("--keep <n>", "afterwards delete all but the newest <n> backups in that directory", parsePositiveInt)
     .action((directory: string | undefined, options: { keep?: number }) =>
@@ -351,6 +351,7 @@ function runBackupCommand(
       }
       const result = restoreBackup(invocation.archive, appHome, { safetyDir: getBackupDir(env) });
       print(`Restored ${result.restored.join(", ")} into ${appHome}.`);
+      if (result.kept.length > 0) print(`Left ${result.kept.join(", ")} as ${result.kept.length === 1 ? "it was" : "they were"}: the backup does not include ${result.kept.length === 1 ? "it" : "them"}.`);
       for (const line of describeManifest(result.manifest)) print(line);
       print(result.safetyBackup ? `The previous data was saved to ${result.safetyBackup}.` : "There was no existing data to save.");
       print("The search index is derived data: restart the web app (or run `gitlib reindex`) to rebuild it.");

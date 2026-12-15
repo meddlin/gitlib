@@ -112,6 +112,12 @@ export interface AppConfig {
   dbPath: string;
   /** gitlib's own planning data; kept apart from `dbPath` because it cannot be rebuilt by rescanning. */
   planningDbPath: string;
+  /**
+   * Where appsec keeps its facts. Core only names the file (backups include it whenever it exists) and never opens
+   * it: `@gitlib/appsec` opens it, and only while `appsec.enabled` is on. It does not exist until appsec first
+   * stores something.
+   */
+  appsecDbPath: string;
   roots: string[];
   /** Where "Clone locally" puts repositories; chosen on the Settings page, `~/git` until then. */
   cloneDir: string;
@@ -122,6 +128,9 @@ export interface AppConfig {
   appsec: AppsecConfig;
   ollama: OllamaConfig;
 }
+
+/** appsec's database file in the app home. Named here so backups can include it without core importing appsec. */
+export const APPSEC_DATABASE_FILE = "appsec.db";
 
 export function getAppHome(env: Env = process.env): string {
   const configured = env["GITLIB_HOME"];
@@ -309,6 +318,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
   const configPath = path.join(appHome, "config.toml");
   const dbPath = path.join(appHome, "gitlib.db");
   const planningDbPath = path.join(appHome, "planning.db");
+  const appsecDbPath = path.join(appHome, APPSEC_DATABASE_FILE);
 
   if (!fs.existsSync(configPath)) writeDefaultConfig(configPath);
 
@@ -343,6 +353,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     configPath,
     dbPath,
     planningDbPath,
+    appsecDbPath,
     roots: rootsRaw.map((item) => normalizeRoot(item, configPath)),
     cloneDir: readCloneDirectory(appHome) ?? defaultCloneDirectory(),
     vscodeCommand: vscodeCommandRaw,

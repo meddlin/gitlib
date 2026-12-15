@@ -56,6 +56,7 @@ describe("createBackup", () => {
     expect(result.manifest.files.map((file) => file.name).sort()).toEqual(["config.toml", "gitlib.db", "planning.db"]);
     expect(result.manifest.summary).toMatchObject({ repos: 1, notes: 1, descriptions: 1, favorites: 1, issues: 1, projects: 1 });
     expect(result.manifest.planningSchemaVersion).toBeGreaterThanOrEqual(3);
+    expect(result.manifest.appsecSchemaVersion).toBeNull(); // appsec has stored nothing, so there is no appsec.db
     expect(fs.statSync(result.path).mode & 0o077).toBe(0); // private: it contains notes and config
     expect(verifyBackup(result.path).summary).toEqual(result.manifest.summary);
   });
@@ -77,6 +78,75 @@ describe("createBackup", () => {
     fs.rmSync(path.join(fx.appHome, "planning.db"));
     expect(() => createBackup(fx.appHome, archivePath())).toThrow(BackupError);
     expect(fs.existsSync(path.join(fx.base, "out"))).toBe(false);
+  });
+});
+
+/**
+ * Stands in for the appsec.db that @gitlib/appsec creates (core never imports appsec, so these tests make the file
+ * by hand): a `recordings` table with `rows` rows at schema version 1.
+ */
+function writeAppsecDb(home: string, rows: number): void {
+  fs.mkdirSync(home, { recursive: true });
+  const db = new DatabaseSync(path.join(home, "appsec.db"));
+  db.exec("CREATE TABLE recordings (id INTEGER PRIMARY KEY, actor TEXT NOT NULL); PRAGMA user_version = 1");
+  for (let i = 0; i < rows; i++) db.prepare("INSERT INTO recordings (actor) VALUES (?)").run(`user:owner-${i}`);
+  db.close();
+}
+
+const appsecActors = (home: string): string[] => {
+  const db = new DatabaseSync(path.join(home, "appsec.db"), { readOnly: true });
+  try {
+    return (db.prepare("SELECT actor FROM recordings ORDER BY id").all() as { actor: string }[]).map((row) => row.actor);
+  } finally {
+    db.close();
+  }
+};
+
+describe("appsec.db in backups", () => {
+  it("is included whenever it exists, with its schema version and recordings counted", () => {
+    seed();
+    writeAppsecDb(fx.appHome, 2);
+    const result = createBackup(fx.appHome, archivePath());
+
+    expect(result.manifest.files.map((file) => file.name).sort()).toEqual(["appsec.db", "config.toml", "gitlib.db", "planning.db"]);
+    expect(result.manifest.appsecSchemaVersion).toBe(1);
+    expect(result.manifest.summary).toMatchObject({ recordings: 2, issues: 1 });
+    expect(verifyBackup(result.path).appsecSchemaVersion).toBe(1);
+  });
+
+  it("is not required: a home where appsec never stored anything backs up without it", () => {
+    seed();
+    expect(createBackup(fx.appHome, archivePath()).manifest.files.map((file) => file.name)).not.toContain("appsec.db");
+  });
+
+  it("is restored like the other databases, with any stale journal cleared", () => {
+    seed();
+    writeAppsecDb(fx.appHome, 2);
+    const { path: archive } = createBackup(fx.appHome, archivePath());
+    fs.rmSync(path.join(fx.appHome, "appsec.db"));
+    writeAppsecDb(fx.appHome, 5);
+    fs.writeFileSync(path.join(fx.appHome, "appsec.db-wal"), "stale");
+
+    const result = restoreBackup(archive, fx.appHome);
+
+    expect(result.restored).toContain("appsec.db");
+    expect(result.kept).toEqual([]);
+    expect(appsecActors(fx.appHome)).toEqual(["user:owner-0", "user:owner-1"]);
+    expect(fs.existsSync(path.join(fx.appHome, "appsec.db-wal"))).toBe(false);
+    expect(verifyBackup(result.safetyBackup!).summary).toMatchObject({ recordings: 5 });
+  });
+
+  it("is kept, and reported, when the backup being restored has none", () => {
+    seed();
+    const { path: archive } = createBackup(fx.appHome, archivePath());
+    writeAppsecDb(fx.appHome, 3); // appsec turned on after that backup
+
+    const result = restoreBackup(archive, fx.appHome);
+
+    expect(result.restored.sort()).toEqual(["config.toml", "gitlib.db", "planning.db"]);
+    expect(result.kept).toEqual(["appsec.db"]);
+    expect(appsecActors(fx.appHome)).toHaveLength(3);
+    expect(verifyBackup(result.safetyBackup!).files.map((file) => file.name)).toContain("appsec.db");
   });
 });
 

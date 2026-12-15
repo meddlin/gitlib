@@ -8,3 +8,6 @@
  * So far there is only the switch and an empty Security page; scanning and the appsec database come in later slices.
  */
 export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
+
+// E2, data foundation: appsec.db, recordings, append-only fact tables and "as of" reads (docs/appsec-time-model.md).
+export * from "./db/index.js";

@@ -32,6 +32,7 @@ Another service, `gitlib`, is the CLI in the same image. It is only run on deman
 | -------------------------------------------------------------------- | --------------------------------- | -------------------- | ------------------------------------------ |
 | Notes, descriptions, favorites (`gitlib.db`)                         | volume `gitlib-data` (`/data`)    | **Yes**              | Gone for good                              |
 | Planning issues and projects (`planning.db`)                         | volume `gitlib-data`              | **Yes**              | Gone for good                              |
+| Appsec facts (`appsec.db`), once appsec has stored something; kept when appsec is off | volume `gitlib-data` | **Yes** | Gone for good: what gitlib knew when cannot be rebuilt |
 | `config.toml` (scan roots, search settings)                          | volume `gitlib-data`              | **Yes**              | Regenerated with defaults                  |
 | Settings-page choices: AI switch, Ollama server, clone folder (`ai-settings.json`, `ollama-connection.json`, `clone-directory.json`) | volume `gitlib-data` | No | Choose them again on the Settings page (AI falls back to `config.toml`, then off) |
 | Repo list and detected technologies (also in `gitlib.db`)            | volume `gitlib-data`              | Yes (comes along)    | Rebuilt by **Rescan**                      |
@@ -377,6 +378,7 @@ start it again; the snapshots are downloaded afresh.
 | `config.toml`   | Scan roots, search settings                                                           |
 | `gitlib.db`     | Notes, descriptions, favorites (plus the rebuildable repo list)                       |
 | `planning.db`   | Planning issues and projects                                                          |
+| `appsec.db`     | Appsec's recorded facts. Only there once appsec has stored something; backed up whether appsec is on or off |
 | `manifest.json` | Time, host, row counts, schema version, and a SHA-256 for every file                  |
 
 How it stays trustworthy:
@@ -450,7 +452,10 @@ What it does, in order:
 2. **Asks you to confirm** (`-y` skips this).
 3. **Stops the web app** so nothing writes while files are swapped.
 4. **Saves what is there now** as `pre-restore-<timestamp>.tar.gz` next to your other backups.
-5. **Replaces** `config.toml`, `gitlib.db`, `planning.db`, clearing any stale SQLite journal files first.
+5. **Replaces** `config.toml`, `gitlib.db`, `planning.db` and, when the backup has one, `appsec.db`, clearing any
+   stale SQLite journal files first. A backup taken before appsec stored anything has no `appsec.db`; restoring it
+   leaves the current `appsec.db` as it is (it says so), because appsec never deletes what it has recorded except
+   through its own recorded purge. It is in the `pre-restore-*` copy either way.
 6. **Starts the web app again.** On its first page load it rescans and rebuilds the search index.
 
 The archive can be anywhere on the host, not only in `backups/`.
@@ -477,6 +482,7 @@ Retention (`--keep`) only prunes `gitlib-backup-*` files, so `pre-restore-*` cop
 | Message                                                                  | Meaning and fix                                                                                      |
 | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `planning.db is at schema version N, newer than this gitlib understands` | The backup came from a newer gitlib. Update this machine (`git pull && scripts/deploy.sh`) and retry. |
+| `appsec.db is at schema version N, newer than this gitlib understands`   | Shown by appsec after a restore, not by the restore itself: the backup came from a newer gitlib. Update this machine. |
 | `does not match its checksum`                                            | The file was modified or damaged in transit. Re-copy it, or use an earlier backup.                    |
 | `Nothing to back up ... missing ...`                                     | The data volume is empty or `GITLIB_HOME` points elsewhere. Make sure the app has been opened once.   |
 | `The archive contains unexpected entries`                                | Not a gitlib backup. Restore only archives made by `scripts/backup.sh`.                               |
