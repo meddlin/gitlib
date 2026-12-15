@@ -17,3 +17,7 @@ export * from "./scan-runner/index.js";
 
 // E3, identities and the watched list: lineage, local and forge copies, refs and releases (docs/appsec-identities.md).
 export * from "./identities/index.js";
+
+// ---- dependencies and SBOM, content-keyed half (E5a): SBOMs once per content, advisory versions, match runs,
+// vulnerability groups ----
+export * from "./dependencies/index.js";

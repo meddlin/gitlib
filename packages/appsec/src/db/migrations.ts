@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { GitLibError } from "@gitlib/core";
+import { DEPENDENCIES_SCHEMA_SQL } from "../dependencies/schema.js";
 import {
   COPY_LINEAGES,
   COPY_REMOTES,
@@ -233,6 +234,12 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
       ${currentViewSql(RELEASES)}
       CREATE INDEX releases_by_copy ON releases (copy, tag);
     `,
+  },
+  // ---- E5a (dependencies and SBOM, content-keyed half): one migration, after E3's ----
+  {
+    version: 3,
+    name: "SBOMs, advisory versions and match runs (E5a)",
+    sql: DEPENDENCIES_SCHEMA_SQL,
   },
 ];
 

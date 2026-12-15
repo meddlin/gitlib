@@ -71,6 +71,8 @@ export class FakeScanRunner implements ScanRunner {
   readonly submitted: JobRequest[] = [];
   readonly cancelled: string[] = [];
   healthAnswer: HealthResponse | Error = HEALTH;
+  /** Scripts a job from its request when `script()` named none for its id (job ids made at random, say). */
+  scriptFor: ((request: JobRequest) => Partial<Omit<FakeJob, "request" | "streamCalls">> | undefined) | null = null;
   private readonly scripts = new Map<string, Partial<Omit<FakeJob, "request" | "streamCalls">>>();
   private readonly jobs = new Map<string, FakeJob>();
 
@@ -87,7 +89,7 @@ export class FakeScanRunner implements ScanRunner {
     this.calls.push(`submit ${request.jobId}`);
     this.submitted.push(request);
     const canned = request.type === "sbom" ? { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit } : { ...MATCH_RESULT, jobId: request.jobId };
-    const script = this.scripts.get(request.jobId) ?? {};
+    const script = this.scripts.get(request.jobId) ?? this.scriptFor?.(request) ?? {};
     this.jobs.set(request.jobId, {
       request,
       streams: script.streams ?? [[{ type: "log", text: `running ${request.type}` }, { type: "done", state: "succeeded" }]],
