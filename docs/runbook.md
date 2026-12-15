@@ -580,7 +580,9 @@ git pull && scripts/deploy.sh
    cannot be undone without a backup.
 3. **Builds the new images while the current version keeps serving**, so a build that fails costs no downtime: `web`,
    then `agent-worker`, then `scan-runner` if `COMPOSE_PROFILES` has `appsec`, one at a time. It also pulls the pinned
-   Meilisearch image and the newest Node base image (security fixes). If `web` does not build, the deploy stops. If
+   Meilisearch image. Every container image, Node base images included, is pinned by `@sha256:` digest, so a deploy
+   gets exactly the image the repository names; a newer Node or Meilisearch release (security fixes included) arrives
+   as a Dependabot pull request that changes tag and digest together. If `web` does not build, the deploy stops. If
    `agent-worker` or `scan-runner` does not, the deploy warns (with the cause and the fix) and carries on: that
    container keeps its previous image, which may not work with the new web app, and one that never had an image is
    not started. Those two are optional parts of gitlib, so a problem with one of them does not hold back the web app.

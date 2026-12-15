@@ -1,7 +1,15 @@
 # syntax=docker/dockerfile:1
+#
+# The Node image is pinned by digest, resolved from Docker Hub's official `node` repository. Docker uses the digest;
+# the tag in front of it says which release that is, for people and for Dependabot (a Dockerfile line cannot end in a
+# comment). To move to a new release, take the digest of its tag from the official registry, never from a mirror or
+# fork:
+#   docker buildx imagetools inspect node:<new version>-slim
+# and replace tag and digest together, in both stages.
 
 # ---- build ----
-FROM node:26-slim AS build
+# Node 26.15.0
+FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 WORKDIR /app
 
 # Install dependencies first so this layer is cached until a manifest changes.
@@ -23,7 +31,8 @@ RUN npm run build -w @gitlib/web && npm run build -w gitlib
 RUN npm prune --omit=dev
 
 # ---- runtime ----
-FROM node:26-slim
+# Node 26.15.0
+FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
 ENV NODE_ENV=production \
     PORT=4000 \
     GITLIB_HOME=/data
