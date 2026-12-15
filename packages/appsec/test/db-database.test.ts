@@ -99,7 +99,7 @@ describe("appsec migrations", () => {
       name: "broken",
       sql: "CREATE TABLE derived_half_done (id INTEGER PRIMARY KEY); SELECT * FROM no_such_table;",
     };
-    expect(() => fx.open([...APPSEC_MIGRATIONS, broken])).toThrow(/Appsec migration 2 \(broken\) failed/);
+    expect(() => fx.open([...APPSEC_MIGRATIONS, broken])).toThrow(new RegExp(`Appsec migration ${broken.version} \\(broken\\) failed`));
     expect(fx.open(APPSEC_MIGRATIONS).schemaVersion()).toBe(APPSEC_MIGRATIONS.length);
     expect(tableNames()).not.toContain("derived_half_done");
   });

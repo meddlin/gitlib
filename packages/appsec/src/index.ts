@@ -14,3 +14,6 @@ export * from "./db/index.js";
 
 // ---- scan runner (E4): the client web uses to run scanners in apps/scan-runner, and the contract they share ----
 export * from "./scan-runner/index.js";
+
+// E3, identities and the watched list: lineage, local and forge copies, refs and releases (docs/appsec-identities.md).
+export * from "./identities/index.js";
