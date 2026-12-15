@@ -20,6 +20,7 @@ import {
   type SystemDeps,
 } from "@gitlib/core";
 import { Command, CommanderError, InvalidArgumentError } from "commander";
+import { APPSEC_COMMAND_WORDS, APPSEC_TURN_ON, isAppsecInvocation, runAppsecCommand, type AppsecInvocation } from "./appsec.js";
 import { editNotes } from "./notes.js";
 import {
   dependabotReportToDict,
@@ -82,7 +83,8 @@ type Invocation =
   | { name: "planning-restore"; repo: string }
   | { name: "backup-create"; directory?: string; keep?: number }
   | { name: "backup-verify"; archive: string }
-  | { name: "backup-restore"; archive: string; yes?: boolean };
+  | { name: "backup-restore"; archive: string; yes?: boolean }
+  | AppsecInvocation;
 
 type BackupInvocation = Extract<Invocation, { name: `backup-${string}` }>;
 
@@ -237,13 +239,53 @@ function buildProgram(
     .option("--json", "machine-readable output")
     .action((options: { json?: boolean }) => onInvoke({ name: "ai-status", json: options.json }));
 
-  // Only `status` for now: it reports the switch, so it works with appsec off, as the Settings toggle does.
+  // `status` reports the switch, so it works with appsec off, as the Settings toggle does. Every other appsec command
+  // stops with "appsec is off" while it is off (see `main`).
   const appsec = program.command("appsec").description("Application security (the Security page and repository tab)");
   appsec
     .command("status")
     .description("Say whether application security is on and where that comes from")
     .option("--json", "machine-readable output")
     .action((options: { json?: boolean }) => onInvoke({ name: "appsec-status", json: options.json }));
+  const watch = appsec.command("watch").description("The repositories appsec watches (only the ones you add)");
+  watch
+    .command("add")
+    .description("Watch repositories, recording their lineage, refs and releases")
+    .argument("<repos...>", "paths or names, as `gitlib list` shows them")
+    .action((repos: string[]) => onInvoke({ name: "appsec-watch-add", repos }));
+  watch
+    .command("remove")
+    .description("Stop watching repositories; what gitlib recorded about them is kept")
+    .argument("<repos...>", "paths or names of watched repositories")
+    .action((repos: string[]) => onInvoke({ name: "appsec-watch-remove", repos }));
+  watch
+    .command("list")
+    .description("List watched repositories, after a sync that follows any that moved")
+    .option("--json", "machine-readable output")
+    .option("--no-sync", "only read what is recorded; do not scan or look at the repositories")
+    .action((options: { json?: boolean; sync: boolean }) => onInvoke({ name: "appsec-watch-list", json: options.json, sync: options.sync }));
+  watch
+    .command("relink")
+    .description("Point a watched repository at where it lives now, after a move gitlib did not follow")
+    .argument("<repo>", "the watched repository's old path")
+    .argument("<path>", "its new path or name, as `gitlib list` shows it")
+    .action((repo: string, path: string) => onInvoke({ name: "appsec-watch-relink", repo, path }));
+  appsec
+    .command("releases")
+    .description("List a watched repository's releases and when each shipped")
+    .argument("<repo>", "a watched repository's path or name")
+    .option("--json", "machine-readable output")
+    .action((repo: string, options: { json?: boolean }) => onInvoke({ name: "appsec-releases", repo, json: options.json }));
+  appsec
+    .command("ship-time")
+    .description("Set when a release shipped by hand; it takes precedence over the forge's time")
+    .argument("<repo>", "a watched repository's path or name")
+    .argument("<tag>", "the release's tag, e.g. v1.2.0")
+    .argument("[time]", "when it shipped, e.g. 2026-12-01T15:00:00Z")
+    .option("--clear", "remove the hand-set time")
+    .action((repo: string, tag: string, time: string | undefined, options: { clear?: boolean }) =>
+      onInvoke({ name: "appsec-ship-time", repo, tag, time, clear: options.clear }),
+    );
 
   const planning = program.command("planning").description("Manage gitlib's own planning data (issues)");
   planning
@@ -361,7 +403,7 @@ function runBackupCommand(
 }
 
 async function execute(
-  invocation: Exclude<Invocation, BackupInvocation | { name: "migrate" } | { name: "ai-status" } | { name: "appsec-status" }>,
+  invocation: Exclude<Invocation, BackupInvocation | AppsecInvocation | { name: "migrate" } | { name: "ai-status" } | { name: "appsec-status" }>,
   app: GitLibApp,
   env: Env,
   print: (text: string) => void,
@@ -600,12 +642,18 @@ function runAppsecStatus(invocation: { json?: boolean }, env: Env, print: (text:
     return 0;
   }
   print(`Application security is ${appsec.enabled ? "on" : "off"} (${APPSEC_SOURCES[appsec.source]}).`);
-  if (!appsec.enabled) {
-    print(
-      "Turn it on in Settings > Application security, with [appsec] enabled = true in config.toml, or with GITLIB_APPSEC_ENABLED=true.",
-    );
-  }
+  if (!appsec.enabled) print(APPSEC_TURN_ON);
   return 0;
+}
+
+/**
+ * Every appsec command but `status` stops here while appsec is off, before anything is opened or scanned: off means
+ * nothing appsec runs (docs/appsec-v1-plan.md, "Rules for every step").
+ */
+function appsecIsOff(invocation: AppsecInvocation, env: Env, printError: (text: string) => void): boolean {
+  if (loadConfig(env).appsec.enabled) return false;
+  printError(`Application security is off, so \`gitlib ${APPSEC_COMMAND_WORDS[invocation.name]}\` does nothing. ${APPSEC_TURN_ON}`);
+  return true;
 }
 
 /** Runs the CLI and resolves with the process exit code. */
@@ -642,7 +690,9 @@ export async function main(argv: readonly string[], io: CliIo = {}): Promise<num
     if (invocation.name === "migrate") return runMigrate(env, io, print);
     if (invocation.name === "ai-status") return runAiStatus(invocation, env, print);
     if (invocation.name === "appsec-status") return runAppsecStatus(invocation, env, print);
+    if (isAppsecInvocation(invocation) && appsecIsOff(invocation, env, printError)) return 1;
     const app = createApplication(env, io.system, io.searchBackend, undefined, io.dependabotBackend);
+    if (isAppsecInvocation(invocation)) return await runAppsecCommand(invocation, app, print);
     const color = Boolean((stdout as { isTTY?: boolean }).isTTY) && !env["NO_COLOR"];
     return await execute(invocation, app, env, print, printError, color);
   } catch (error) {

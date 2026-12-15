@@ -17,6 +17,7 @@
     "dev": "tsx src/bin.ts"
   },
   "dependencies": {
+    "@gitlib/appsec": "*",
     "@gitlib/core": "*",
     "commander": "^15.1.0",
     "ink": "^8.0.0",
