@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CloneDirectorySettings } from "#/components/clone-directory-settings";
 import { CommunityScoreSettings } from "#/components/community-score-settings";
 import { OllamaSettings } from "#/components/ollama-settings";
+import { ScanRunnerStatus } from "#/components/scan-runner-status";
 import { cn } from "#/lib/utils";
 import { OPTIONAL_REPO_TABS, useRepoTabs } from "#/lib/repo-tabs";
 import { THEMES, useTheme, type ThemeId } from "#/lib/themes";
@@ -215,6 +216,8 @@ function AppsecSettings() {
           {error}
         </p>
       ) : null}
+      {/* Only while appsec is on: with it off nothing is sent to the runner, and its server function answers 404. */}
+      {appsec.enabled ? <ScanRunnerStatus /> : null}
     </section>
   );
 }

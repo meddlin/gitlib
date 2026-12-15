@@ -1,0 +1,79 @@
+import { ScanRunnerClient, checkScanRunner, scanRunnerUrlFromEnv, type ScanRunner } from "@gitlib/appsec";
+import { isGitLibError, type GitLibApp } from "@gitlib/core";
+import { requireAppsec } from "./appsec.server";
+import { getApp } from "./gitlib.server";
+
+/** What the Settings page shows about the scan runner while appsec is on. */
+export interface ScanRunnerStatusView {
+  /** The address `web` uses: GITLIB_SCAN_RUNNER_URL, or http://scan-runner:4200. */
+  url: string;
+  urlFromEnv: boolean;
+  reachable: boolean;
+  /** Why it could not be reached; null when it could. */
+  error: string | null;
+  /** Each tool's version, or null when it could not be run. Null when the runner was not reached. */
+  tools: { git: string | null; syft: string | null; osvScanner: string | null } | null;
+  /** OSV database snapshots: how many ecosystems have one, of those the runner keeps. */
+  osv: { ready: number; total: number; refreshing: boolean } | null;
+  running: string | null;
+  queued: number;
+  /** What keeps some scans from working, in words. */
+  problems: string[];
+}
+
+/** The health check is quick when the runner is up; a stopped container fails at once on the Compose network. */
+const STATUS_TIMEOUT_MS = 10_000;
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** The runner `web` talks to, at GITLIB_SCAN_RUNNER_URL or its name on the Compose network. */
+export function scanRunnerFromEnv(env: Env = process.env): ScanRunner {
+  return new ScanRunnerClient(scanRunnerUrlFromEnv(env).url, { timeoutMs: STATUS_TIMEOUT_MS });
+}
+
+/**
+ * Whether the scan runner is reachable and ready. Only while appsec is on: with it off this answers 404 before
+ * anything is sent to the runner. `runner` is for tests; by default the address comes from the environment.
+ */
+export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: ScanRunner, env: Env = process.env): Promise<ScanRunnerStatusView> {
+  requireAppsec(app);
+  const unreachable = (url: string, urlFromEnv: boolean, error: string): ScanRunnerStatusView => ({
+    url,
+    urlFromEnv,
+    reachable: false,
+    error,
+    tools: null,
+    osv: null,
+    running: null,
+    queued: 0,
+    problems: [],
+  });
+
+  let url: string;
+  let urlFromEnv: boolean;
+  try {
+    ({ url, fromEnv: urlFromEnv } = scanRunnerUrlFromEnv(env));
+  } catch (error) {
+    if (isGitLibError(error)) return unreachable(env["GITLIB_SCAN_RUNNER_URL"]?.trim() ?? "", true, error.message);
+    throw error;
+  }
+
+  const check = await checkScanRunner(runner ?? scanRunnerFromEnv(env));
+  if (!check.reachable) return unreachable(url, urlFromEnv, check.error);
+  const { health, problems } = check;
+  return {
+    url,
+    urlFromEnv,
+    reachable: true,
+    error: null,
+    tools: health.tools,
+    osv: {
+      ready: health.osv.ecosystems.filter((item) => item.database !== null).length,
+      total: health.osv.ecosystems.length,
+      refreshing: health.osv.refreshing,
+    },
+    running: health.running,
+    queued: health.queued,
+    problems,
+  };
+}

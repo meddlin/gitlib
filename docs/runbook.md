@@ -290,8 +290,9 @@ leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -
 ### Appsec scan runner (scan-runner)
 
 The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
-Compose profile, and it does nothing until `web` sends it a job (the web side, its Settings status and the appsec
-switch come separately). It does two jobs today:
+Compose profile, and it does nothing until `web` sends it a job. `web` only sends it anything while the appsec switch
+is on (README, "Application security"), through the client in `@gitlib/appsec`. Nothing schedules scans yet; that comes
+with the next appsec slice. It does two jobs today:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
   clean copy of that commit (never the working folder: uncommitted files and build output are not in it).
@@ -325,7 +326,25 @@ docker compose exec scan-runner node -e "fetch('http://127.0.0.1:4200/health').t
 On its first start the runner downloads OSV's database for the ecosystems in `GITLIB_SCAN_OSV_ECOSYSTEMS` (by default
 Go, Hex, Maven, NuGet, Packagist, Pub, PyPI, RubyGems, crates.io and npm: about 310 MB, most of it npm). Until a
 snapshot has arrived, `database` is `null` for that ecosystem. Other ecosystems are downloaded the first time an SBOM
-needs them.
+needs them (for example GitHub Actions, for the actions a repository's workflows use).
+
+**4. See it from gitlib.** With appsec on, **Settings > Application security** has a **Scan runner** line under the
+switch. It asks the runner when the page opens, and again on **Check again**:
+
+| It says | Meaning and fix |
+| ------- | --------------- |
+| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner and git versions | Ready. Below it: how many ecosystems have an OSV database, and the job running, if any |
+| A yellow list under **Reachable** | Something keeps some scans from working: a tool that does not run (rebuild the image), an ecosystem whose database could not be downloaded (the runner needs outbound HTTPS to `osv-vulnerabilities.storage.googleapis.com`; it retries hourly), or ecosystems still downloading after the first start. Packages of an ecosystem without a database are reported as *unchecked*, never as clean |
+| **Not reachable** … `(ENOTFOUND)` or `(EAI_AGAIN)` | The runner is not running, so its name does not resolve. Set `COMPOSE_PROFILES=appsec` in `.env` and run `docker compose up -d --build scan-runner` |
+| **Not reachable** … `(ECONNREFUSED)` or `no answer within 10 seconds` | The container exists but does not answer: it is starting, or crashing. `docker compose ps scan-runner`, then `docker compose logs --tail 50 scan-runner` |
+| **Not reachable** … `GITLIB_SCAN_RUNNER_URL must be …` | `GITLIB_SCAN_RUNNER_URL` in `.env` is not an `http://` address. Leave it blank unless the runner runs somewhere else |
+
+With appsec off there is no Scan runner line, and `web` never contacts the runner (its status request answers 404).
+
+**After an upgrade.** `scripts/deploy.sh` builds only the web image. When a release changes the runner
+(`apps/scan-runner`, `Dockerfile.scan-runner` or the contract in `packages/appsec/src/scan-runner/contract.ts`),
+rebuild it as well: `docker compose up -d --build scan-runner`. The deploy then warns if appsec is on and the runner
+is not running: see [The scan runner isn't running](#the-scan-runner-isnt-running).
 
 **What it can reach.** The repositories, read-only, at `/repos` (the same `GITLIB_REPOS` folder `web` mounts). No
 gitlib tokens, no Docker socket, no published port. It runs as its own user (uid 10001, not the uid that owns your
@@ -356,6 +375,7 @@ the one it started with. A failed download is retried after an hour, and the old
 | `GITLIB_SCAN_JOB_TIMEOUT_SECONDS` | `900`          | Time limit per job (a job may ask for its own, up to 3600)                                          |
 | `GITLIB_SCAN_MAX_OUTPUT_MB`       | `64`           | Most a scanner may print (the SBOM, or OSV-Scanner's report) before the job fails                   |
 | `GITLIB_SCAN_MAX_COPY_MB`         | `2048`         | Largest commit, unpacked, the runner will copy                                                      |
+| `GITLIB_SCAN_RUNNER_URL`          | `http://scan-runner:4200` | Read by `web`, not the runner: where it reaches the runner. Only change it if the runner runs elsewhere |
 
 **Upgrading a scanner.** The scanner binaries come from their official images, pinned by digest in
 `Dockerfile.scan-runner` (Dependabot proposes bumps). Change tag and digest together, taking the digest from the
@@ -560,7 +580,8 @@ git pull && scripts/deploy.sh
 6. **Starts everything** with `docker compose up -d`, which also applies changes to `docker-compose.yml` and `.env`.
 7. **Waits until the app reports healthy** (up to 180 s), checks that the port answers, and says whether the AI
    features are on (`gitlib ai status`). When no AI setting exists anywhere it warns; see
-   [AI is off after an upgrade](#ai-is-off-after-an-upgrade).
+   [AI is off after an upgrade](#ai-is-off-after-an-upgrade). With appsec on (`gitlib appsec status`) it also checks
+   that the scan runner is running, and warns if not; see [The scan runner isn't running](#the-scan-runner-isnt-running).
 8. **Tidies up**: keeps the image that was running before as `gitlib-web:previous`, removes the one before that,
    and records the deployed commit in `logs/.last-deploy`, so the next run can list what's new.
 
@@ -597,6 +618,31 @@ It is only a warning; the deploy has succeeded. Turn AI on in one of these, the 
 To keep AI off and stop the warning, set `[ai] enabled = false` in `config.toml`. Check what is in effect with
 `docker compose run --rm gitlib ai status`. With AI on, `[ollama] enabled = false` still turns off just the model
 server. See the README's "AI features".
+
+### The scan runner isn't running
+
+With appsec on, appsec's scans need the `scan-runner` container ([Appsec scan runner](#appsec-scan-runner-scan-runner)),
+which only starts with the `appsec` Compose profile. When appsec is on and the runner is not running, the deploy ends
+with one of these warnings (only a warning; the deploy has succeeded):
+
+```text
+! Appsec is on, but the scan runner isn't running, so scans can't run.
+```
+
+`COMPOSE_PROFILES` in `.env` does not include `appsec`. Add `COMPOSE_PROFILES=appsec` to `.env`, then
+`docker compose up -d --build scan-runner`.
+
+```text
+! Appsec is on and COMPOSE_PROFILES has appsec, but the scan runner isn't running (exited).
+! Appsec is on, but the scan runner's health check fails, so scans can't run.
+```
+
+The profile is on, but the container stopped, was never built, or does not answer. `docker compose up -d --build
+scan-runner` starts it; if it stops again, `docker compose logs --tail 50 scan-runner` says why (a common one: running
+the image as root, which the runner refuses).
+
+If you do not want scans, turn appsec off instead (Settings > Application security); with appsec off the deploy says
+nothing about the runner. **Settings > Application security** shows the same status at any time.
 
 ### Git credentials on the server
 

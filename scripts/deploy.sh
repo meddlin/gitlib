@@ -933,6 +933,7 @@ do_health() {
     ok "Healthy after $(duration $((SECONDS - started)))"
     http_check
     check_ai_setting
+    check_scan_runner
     return
   fi
 
@@ -1037,6 +1038,48 @@ check_ai_setting() {
       ;;
     *) note "Couldn't read the AI setting (gitlib ai status said: $out)." ;;
   esac
+  return 0
+}
+
+# Appsec scans run in the scan-runner container, which only starts with the `appsec` Compose profile. Asks the new
+# image's CLI whether appsec is on, and warns when it is but the runner isn't running (Settings > Application security
+# then says "Not reachable"). Says nothing about the runner while appsec is off. Never fails the deploy.
+check_scan_runner() {
+  local out enabled state health profiles
+  if ! out="$(docker compose run --rm --no-deps -T gitlib appsec status --json 2>>"$LOG")"; then
+    note "Couldn't read the appsec setting (gitlib appsec status failed; see the log)."
+    return 0
+  fi
+  log "appsec status: $out"
+  enabled="$(grep -o '"enabled":[a-z]*' <<<"$out" | cut -d: -f2 || true)"
+  case "$enabled" in
+    true) ;;
+    false) return 0 ;;
+    *) note "Couldn't read the appsec setting (gitlib appsec status said: $out)."; return 0 ;;
+  esac
+
+  read -r state health <<<"$(docker compose ps -a --format '{{.State}} {{.Health}}' scan-runner 2>>"$LOG" | head -n 1 || true)" || true
+  log "scan-runner: state=${state:-none} health=${health:-none}"
+  if [[ "$state" == running && "$health" != unhealthy ]]; then
+    ok "Appsec is on and the scan runner is running${health:+ ($health)}"
+    return 0
+  fi
+
+  profiles="$(env_value COMPOSE_PROFILES)"
+  if [[ "$state" == running ]]; then
+    warn "Appsec is on, but the scan runner's health check fails, so scans can't run." \
+      "Its log: docker compose logs --tail 50 scan-runner" \
+      "Restart it: docker compose up -d --build scan-runner"
+  elif [[ ",${profiles// /}," != *,appsec,* ]]; then
+    warn "Appsec is on, but the scan runner isn't running, so scans can't run." \
+      "It only starts with the appsec Compose profile. Add COMPOSE_PROFILES=appsec to .env, then:" \
+      "  docker compose up -d --build scan-runner" \
+      "See docs/runbook.md, \"Appsec scan runner\". If you do not want scans, turn appsec off in Settings instead."
+  else
+    warn "Appsec is on and COMPOSE_PROFILES has appsec, but the scan runner isn't running (${state:-not created})." \
+      "Start it: docker compose up -d --build scan-runner" \
+      "If it stops again, its log says why: docker compose logs --tail 50 scan-runner"
+  fi
   return 0
 }
 

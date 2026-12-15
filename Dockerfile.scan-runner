@@ -20,12 +20,15 @@ FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb3
 # Node 24.24.0
 FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
 WORKDIR /app
-# Only the root and runner manifests: npm ci then skips the other workspaces' dependencies. The runner itself has no
-# runtime dependencies; the build bundles it into one file.
+# Only the root, runner and appsec manifests: npm ci then skips the other workspaces' dependencies. The runner has no
+# runtime dependencies; the build bundles it into one file. From @gitlib/appsec it takes only the HTTP contract it
+# shares with web (one file that imports nothing), so only that file is copied in.
 COPY package.json package-lock.json ./
 COPY apps/scan-runner/package.json apps/scan-runner/
+COPY packages/appsec/package.json packages/appsec/
 RUN npm ci
 COPY tsconfig.base.json tsconfig.json ./
+COPY packages/appsec/src/scan-runner/contract.ts packages/appsec/src/scan-runner/
 COPY apps/scan-runner apps/scan-runner
 RUN npm run build -w @gitlib/scan-runner
 

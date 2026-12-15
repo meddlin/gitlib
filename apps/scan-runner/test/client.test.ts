@@ -1,0 +1,122 @@
+// The web side's client (@gitlib/appsec) against this runner's real HTTP server and job queue: both are built from
+// the one contract, and this checks they agree on the wire. The sbom job runs the real handler, with real git and a
+// stand-in for syft; the match job's handler returns a canned result, since OSV snapshots have tests of their own.
+
+import { mkdir, writeFile } from "node:fs/promises";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ScanJobFailedError, ScanRunnerBusyError, ScanRunnerClient, checkScanRunner, runScanJob, type MatchResult } from "@gitlib/appsec";
+import { JobQueue } from "../src/jobs.js";
+import { Git } from "../src/repo.js";
+import { runSbomJob } from "../src/sbom.js";
+import { createRunnerServer } from "../src/server.js";
+import { ToolVersions } from "../src/tools.js";
+import { BASE_ENV, cleanTemps, fake, FAKE_OSV, FAKE_SYFT, git, tempDir } from "./helpers.js";
+
+const DB = {
+  ecosystem: "npm",
+  sha256: "e".repeat(64),
+  sizeBytes: 1234,
+  downloadedAt: "2026-12-14T11:00:00.000Z",
+  sourceUrl: "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip",
+  feedNewest: null,
+};
+
+let server: Server | undefined;
+let client: ScanRunnerClient;
+let commit: string;
+
+beforeEach(async () => {
+  const mount = await tempDir("repos");
+  const repo = join(mount, "octo", "demo");
+  await mkdir(repo, { recursive: true });
+  git(repo, "init", "-q");
+  await writeFile(join(repo, "package-lock.json"), '{"lockfileVersion":3}\n');
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "first");
+  commit = git(repo, "rev-parse", "HEAD");
+
+  const scripts = await tempDir("scripts");
+  const syft = await fake(FAKE_SYFT, scripts, { version: "1.57.2" });
+  const osvScanner = await fake(FAKE_OSV, scripts, {});
+  const g = new Git({ baseEnv: BASE_ENV, killGraceMs: 200 });
+  const versions = new ToolVersions({ syft, osvScanner }, g, BASE_ENV);
+  const jobs = new JobQueue({
+    scratchDir: await tempDir("scratch"),
+    defaultTimeoutSeconds: 60,
+    stopGraceMs: 50,
+    handlers: {
+      sbom: (request, ctx) =>
+        runSbomJob(request, ctx, { git: g, syft, versions, reposDir: mount, maxOutputBytes: 1024 * 1024, maxCopyBytes: 10 * 1024 * 1024, baseEnv: BASE_ENV, killGraceMs: 200 }),
+      match: async (request, ctx): Promise<MatchResult> => {
+        ctx.log("matching");
+        if (request.jobId === "match-broken") throw new Error("osv-scanner exited with status 127");
+        return {
+          jobId: request.jobId,
+          type: "match",
+          tool: { name: "osv-scanner", version: "2.7.1" },
+          databases: [DB],
+          unchecked: [],
+          outcome: "clean",
+          report: { results: [] },
+          startedAt: "2026-12-14T12:00:00.000Z",
+          finishedAt: "2026-12-14T12:00:01.000Z",
+        };
+      },
+    },
+  });
+  await jobs.init();
+  server = createRunnerServer({
+    jobs,
+    osv: { status: () => ({ refreshHours: 24, refreshing: false, ecosystems: [{ ecosystem: "npm", database: DB, checkedAt: null, lastError: null }] }), refresh: () => {} },
+    tools: () => versions.all(),
+    maxRequestBytes: 1024 * 1024,
+  });
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  client = new ScanRunnerClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+});
+
+afterEach(async () => {
+  server?.closeAllConnections();
+  await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+  server = undefined;
+  await cleanTemps();
+});
+
+describe("the web side's client against the runner", () => {
+  it("runs syft on a commit and gets the SBOM back, then matches that SBOM", async () => {
+    const logs: string[] = [];
+    const sbom = await runScanJob(client, { jobId: "sbom-1", type: "sbom", repo: { path: "octo/demo" }, commit }, { onLog: (text) => logs.push(text) });
+    expect(sbom).toMatchObject({ jobId: "sbom-1", type: "sbom", repo: { path: "octo/demo" }, commit, tool: { name: "syft", version: "1.57.2" }, format: "cyclonedx-json" });
+    expect(sbom.sbom.components).toEqual([{ type: "file", name: "/package-lock.json" }]);
+    expect(logs.length).toBeGreaterThan(0);
+
+    const match = await runScanJob(client, { jobId: "match-1", type: "match", sbom: sbom.sbom });
+    expect(match).toMatchObject({ jobId: "match-1", outcome: "clean", databases: [DB], unchecked: [] });
+
+    expect(await client.status("sbom-1")).toMatchObject({ jobId: "sbom-1", type: "sbom", state: "succeeded" });
+  });
+
+  it("reports a job that fails on the runner as ScanJobFailedError with the runner's reason", async () => {
+    await expect(runScanJob(client, { jobId: "sbom-2", type: "sbom", repo: { path: "octo/missing" }, commit })).rejects.toBeInstanceOf(ScanJobFailedError);
+    const failed = await runScanJob(client, { jobId: "match-broken", type: "match", sbom: { bomFormat: "CycloneDX" } }).catch((error: unknown) => error);
+    expect(failed).toMatchObject({ state: "failed", reason: expect.stringContaining("osv-scanner exited with status 127") });
+    await expect(client.result("match-broken")).rejects.toMatchObject({ state: "failed", reason: expect.stringContaining("status 127") });
+  });
+
+  it("is refused a second job with the same id, and the runner validates what it is sent", async () => {
+    await runScanJob(client, { jobId: "match-1", type: "match", sbom: { bomFormat: "CycloneDX" } });
+    await expect(client.submit({ jobId: "match-1", type: "match", sbom: { bomFormat: "CycloneDX" } })).rejects.toBeInstanceOf(ScanRunnerBusyError);
+    await expect(client.submit({ jobId: "bad", type: "sbom", repo: { path: "../etc" }, commit })).rejects.toThrow(/refused job bad \(400\): repo\.path must be/);
+  });
+
+  it("reads the runner's health, and an unknown job is null", async () => {
+    const check = await checkScanRunner(client);
+    expect(check).toMatchObject({ reachable: true, problems: [], health: { running: null, queued: 0, tools: { syft: "1.57.2" } } });
+    expect(await client.status("nobody")).toBeNull();
+    expect(await client.result("nobody")).toBeNull();
+    expect(await client.cancel("nobody")).toBeNull();
+  });
+});

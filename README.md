@@ -156,6 +156,14 @@ places; the first one that is set wins:
 
 `gitlib appsec status` says whether appsec is on and which of these set it.
 
+**Scan runner.** Scanners run in their own container, `scan-runner` (Syft makes SBOMs, OSV-Scanner matches them
+against OSV's vulnerability databases). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
+`.env`. With appsec on, **Settings > Application security** shows whether the web app can reach it, the scanner
+versions and how many OSV databases it has downloaded, and `scripts/deploy.sh` warns when appsec is on but the runner
+isn't running. With appsec off the web app sends it nothing. Nothing is scanned on its own yet: scheduled scans and a
+"Scan now" button come with the next slice. Setup and the meaning of each status: [`docs/runbook.md`](docs/runbook.md),
+"Appsec scan runner".
+
 Appsec keeps its data in its own file, `appsec.db`, next to `planning.db` in the app home (`~/.git-library`, or the
 `gitlib-data` volume in Docker). Nothing writes to it yet: it is created the first time appsec stores something
 (scans come in the next slice), and it is opened only while the switch is on. Turning the switch off only hides
