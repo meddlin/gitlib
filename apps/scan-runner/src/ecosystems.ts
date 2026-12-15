@@ -15,6 +15,10 @@ const BY_TYPE: Record<string, string> = {
   composer: "Packagist",
   cran: "CRAN",
   gem: "RubyGems",
+  // Syft gives the actions a workflow uses (`uses: actions/checkout@...`) `pkg:github/<owner>/<repo>@<version>` purls,
+  // and OSV-Scanner looks every pkg:github purl up in OSV's "GitHub Actions" database. Without this mapping that
+  // database was never downloaded, so every repository with a workflow reported "GitHub Actions" as unchecked.
+  github: "GitHub Actions",
   golang: "Go",
   hackage: "Hackage",
   hex: "Hex",
