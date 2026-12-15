@@ -1,9 +1,12 @@
+import fs from "node:fs";
 import {
   clientActor,
   lastIdentitySync,
   listWatched,
   openAppsecDatabase,
+  readerOf,
   syncIdentities,
+  watchedCopies,
   unwatchRepos,
   watchRepos,
   type ForgeClient,
@@ -112,11 +115,21 @@ export async function syncFromWeb(app: GitLibApp = getApp()): Promise<WatchedLis
  * followed. Only while appsec is on, never two at once, and a failure is logged rather than breaking the rescan.
  */
 export function syncAfterRescan(app: GitLibApp = getApp()): void {
-  if (!app.config.appsec.enabled || state.syncing) return;
-  const syncing = (async () => syncIdentities(context(app), { trigger: "rescan" }))()
+  // Nothing watched, nothing to follow: and a rescan should not be what creates appsec.db.
+  if (!app.config.appsec.enabled || state.syncing || !fs.existsSync(app.config.appsecDbPath)) return;
+  const syncing = (async () => {
+    const ctx = context(app);
+    if (watchedCopies(readerOf(ctx.db)).size === 0) return;
+    await syncIdentities(ctx, { trigger: "rescan" });
+  })()
     .catch((error: unknown) => console.warn("Appsec identities not synced:", error instanceof Error ? error.message : error))
     .finally(() => {
       if (state.syncing === syncing) state.syncing = undefined;
     });
   state.syncing = syncing;
+}
+
+/** Resolves once a background sync started by `syncAfterRescan`, if any, has finished. */
+export async function settleAppsecSync(): Promise<void> {
+  await state.syncing?.catch(() => undefined);
 }

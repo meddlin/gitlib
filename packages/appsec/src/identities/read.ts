@@ -81,14 +81,14 @@ export const forgeCopies = (read: FactReader, asOf?: AsOfQuery["asOf"]) =>
 
 /** The remotes of one local copy that are linked to a forge repository. */
 export const remotesOf = (read: FactReader, copy: string, asOf?: AsOfQuery["asOf"]) =>
-  read<CopyRemoteRow>(COPY_REMOTES, { where: "copy = ?", params: [copy], ...(asOf === undefined ? {} : { asOf }) });
+  read<CopyRemoteRow>(COPY_REMOTES, { keys: { copy }, ...(asOf === undefined ? {} : { asOf }) });
 
 /** The refs of one copy that are there (not gone), by full ref name. */
 export const refsOf = (read: FactReader, copy: string, asOf?: AsOfQuery["asOf"]) =>
   new Map(
-    read<RefRow>(REF_OBSERVATIONS, { where: "copy = ?", params: [copy], ...(asOf === undefined ? {} : { asOf }) }).map((row) => [row.ref, row]),
+    read<RefRow>(REF_OBSERVATIONS, { keys: { copy }, ...(asOf === undefined ? {} : { asOf }) }).map((row) => [row.ref, row]),
   );
 
 /** The release rows of one copy, every source, not retracted. */
 export const releaseRowsOf = (read: FactReader, copy: string, asOf?: AsOfQuery["asOf"]) =>
-  read<ReleaseRow>(RELEASES, { where: "copy = ?", params: [copy], ...(asOf === undefined ? {} : { asOf }) });
+  read<ReleaseRow>(RELEASES, { keys: { copy }, ...(asOf === undefined ? {} : { asOf }) });

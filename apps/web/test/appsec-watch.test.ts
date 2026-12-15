@@ -6,7 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApplication, type GitLibApp } from "@gitlib/core";
 import { ForgeError, type ForgeClient } from "@gitlib/appsec";
 import { createWebForgeClient } from "../src/server/appsec-forge.server";
-import { buildWatchedView, setForgeClientFactory, syncAfterRescan, syncFromWeb, unwatchFromWeb, watchFromWeb } from "../src/server/appsec-watch.server";
+import {
+  buildWatchedView,
+  setForgeClientFactory,
+  settleAppsecSync,
+  syncAfterRescan,
+  syncFromWeb,
+  unwatchFromWeb,
+  watchFromWeb,
+} from "../src/server/appsec-watch.server";
 
 const IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
 
@@ -80,13 +88,31 @@ describe("the watched list from the web app", () => {
     expect(buildWatchedView(app).repos).toEqual([]);
   });
 
-  it("syncs after a rescan only while appsec is on", async () => {
+  it("syncs after a rescan only while appsec is on, following a watched clone that moved", async () => {
     const off = makeApp(false);
     setForgeClientFactory(() => {
       throw new Error("No forge should be made while appsec is off.");
     });
     expect(() => syncAfterRescan(off)).not.toThrow();
+    await settleAppsecSync();
     expect(fs.existsSync(off.config.appsecDbPath)).toBe(false);
+
+    githubClone("widget", "acme/widget");
+    const app = makeApp(true);
+    app.refresh();
+    // Nothing watched yet: a rescan does not create appsec.db.
+    syncAfterRescan(app);
+    await settleAppsecSync();
+    expect(fs.existsSync(app.config.appsecDbPath)).toBe(false);
+
+    setForgeClientFactory(fakeForge);
+    const { view } = await watchFromWeb(["widget"], app);
+    fs.mkdirSync(path.join(gitRoot, "archive"));
+    fs.renameSync(path.join(gitRoot, "widget"), path.join(gitRoot, "archive", "widget"));
+    app.refresh();
+    syncAfterRescan(app);
+    await settleAppsecSync();
+    expect(buildWatchedView(app).repos).toMatchObject([{ copy: view.repos[0]!.copy, path: "archive/widget", found: true, canScan: true }]);
   });
 });
 

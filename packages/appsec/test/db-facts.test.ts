@@ -100,6 +100,19 @@ describe("reading as of a time", () => {
     ]);
   });
 
+  it("narrows to some keys before ranking, with the same answer as a where condition on them", () => {
+    history();
+    const narrowed = (asOf: string, key: string) => keys(db.readAsOf(SUPPRESSIONS, { asOf, keys: { finding_key: key } }));
+    for (const asOf of ["2026-12-02", "2026-12-04", "2026-12-06", "2026-12-08"]) {
+      for (const key of ["issue-1", "issue-2"]) {
+        expect(narrowed(asOf, key)).toEqual(keys(db.readAsOf(SUPPRESSIONS, { asOf, where: "finding_key = ?", params: [key] })));
+      }
+    }
+    expect(narrowed("2026-12-06", "issue-2")).toEqual(["issue-2=under_investigation"]);
+    expect(keys(db.readAsOf(SUPPRESSIONS, { keys: { finding_key: "issue-1" }, where: "status = ?", params: ["affected"] }))).toEqual(["issue-1=affected"]);
+    expect(() => asOfSql(SUPPRESSIONS, { keys: { status: "affected" } })).toThrow(/not a key column/);
+  });
+
   it("has a *_current view: as of now and in force now", () => {
     history();
     suppress(db, "issue-3", { validFrom: "2999-01-01T00:00:00.000Z" }); // not in force yet

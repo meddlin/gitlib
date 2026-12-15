@@ -165,13 +165,50 @@ with every deploy, and it warns when appsec is on but the runner isn't running. 
 "Appsec scan runner".
 
 Appsec keeps its data in its own file, `appsec.db`, next to `planning.db` in the app home (`~/.git-library`, or the
-`gitlib-data` volume in Docker). Nothing writes to it yet: it is created the first time appsec stores something
-(scans come in the next slice), and it is opened only while the switch is on. Turning the switch off only hides
+`gitlib-data` volume in Docker). It is created the first time appsec needs it (the Security page, or the first
+repository you watch), and it is opened only while the switch is on. Turning the switch off only hides
 appsec: the file stays where it is, its data is there again when you turn appsec back on, and backups include it
 either way. Appsec never changes or deletes what it has recorded; it adds new rows, so it can say what it knew at
 any past time (see [`docs/appsec-time-model.md`](docs/appsec-time-model.md)). The
 design is in [`docs/appsec-platform.md`](docs/appsec-platform.md), and the build plan in
 [`docs/appsec-v1-plan.md`](docs/appsec-v1-plan.md).
+
+### Watched repositories
+
+Appsec looks only at the repositories you add to its watched list. Add any number at once from the repository list
+(the **Local** tab, **Watch for security…**), or from the CLI. The **Security** page lists them, with **Sync now** and
+**Remove**.
+
+```bash
+gitlib appsec watch add <repo>...                 # paths or names, as `gitlib list` shows them
+gitlib appsec watch list [--json] [--no-sync]     # rescans and follows moved repos first, unless --no-sync
+gitlib appsec watch remove <repo>...              # stops watching; what was recorded is kept
+gitlib appsec watch relink <old path> <new path>  # after a move gitlib could not follow
+gitlib appsec releases <repo> [--json]            # releases and when each shipped
+gitlib appsec ship-time <repo> <tag> <time>       # set a ship time by hand (--clear removes it)
+```
+
+With appsec off, each of these stops with "Application security is off" and how to turn it on; only
+`gitlib appsec status` works. For each watched repository gitlib records
+([`docs/appsec-identities.md`](docs/appsec-identities.md)):
+
+- **Lineage:** the first commit on its default branch, following first parents. The default branch is the one
+  `origin/HEAD` names, else `main`, else `master`. A repository with none of those (a local-only repo on `trunk`), a
+  shallow clone, or one with no commits has no lineage. It stays on the list marked **can't be scanned**, with the
+  reason and the fix.
+- **Its local copy:** the clone gets an ID of its own that it keeps when it moves. A rescan (**Rescan** on the
+  repository list, **Sync now**, or `gitlib appsec watch list`) follows a moved clone when exactly one clone has its
+  lineage, the same way planning follows repos. When two clones could be the one that moved, gitlib asks: relink it.
+- **Forge copies:** the GitHub and GitLab repositories its remotes name. Each is keyed by the forge's numeric
+  repository ID, so a rename or transfer keeps the link; the `owner/repo` name is kept only for display. The web app
+  looks them up when you add a repo, sync or rescan, with the same `GITLIB_GITHUB_TOKEN` and `GITLIB_GITLAB_*`
+  settings as the rest of gitlib (a private repo needs the token). The CLI doesn't contact GitHub or GitLab, and it
+  leaves what the web app found as it is. Remote URLs are never stored, because they can hold credentials.
+- **Refs:** the default branch's newest commit and every tag, recorded whenever they change.
+- **Releases:** one per tag, with when it shipped. That is a time you set (`gitlib appsec ship-time`), else the GitHub or
+  GitLab release's time, else the first time gitlib saw the tag, marked approximate.
+
+Nothing is scanned yet: scheduled scans of each default branch and tag come with the next slice.
 
 ## Chat
 

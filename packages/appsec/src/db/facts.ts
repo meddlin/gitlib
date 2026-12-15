@@ -106,6 +106,12 @@ export interface AsOfQuery {
    */
   where?: string;
   params?: readonly SQLInputValue[];
+  /**
+   * Equality conditions on key columns (`{ copy: "local:…" }`), applied before the newest row per key is chosen.
+   * Because they name key columns, every row of a key is either in or out, so the answer is the same as with `where`,
+   * but only those keys' rows are ranked: use it to read one thing's facts from a large table.
+   */
+  keys?: Readonly<Record<string, SQLInputValue>>;
 }
 
 function checkedSpec(spec: FactTable) {
@@ -119,8 +125,15 @@ function checkedSpec(spec: FactTable) {
 }
 
 /** Builds the query for both the parameterised reads and the `*_current` views. */
-function asOfQuery(spec: FactTable, asOf: string | null, validAt: string | null, where: string | undefined): string {
+function asOfQuery(spec: FactTable, asOf: string | null, validAt: string | null, where: string | undefined, keyColumns: readonly string[] = []): string {
   const { table, key, retracted, valid } = checkedSpec(spec);
+  const scope = [
+    ...(asOf === null ? [] : [`recording.recorded_at <= ${asOf}`]),
+    ...keyColumns.map((column) => {
+      if (!spec.key.includes(column)) throw new AppsecFactError(`${column} is not a key column of ${table}, so it cannot narrow which keys are read.`);
+      return `fact.${sqlIdentifier(column, "column name")} = ?`;
+    }),
+  ];
   const conditions = ["ranked.newest = 1"];
   if (retracted) conditions.push(`fact.${retracted} = 0`);
   if (validAt !== null) {
@@ -133,7 +146,7 @@ function asOfQuery(spec: FactTable, asOf: string | null, validAt: string | null,
       SELECT fact.id AS fact_id, recording.recorded_at AS recorded_at,
              ROW_NUMBER() OVER (PARTITION BY ${key} ORDER BY recording.recorded_at DESC, fact.id DESC) AS newest
       FROM ${table} fact JOIN recordings recording ON recording.id = fact.recording_id
-      ${asOf === null ? "" : `WHERE recording.recorded_at <= ${asOf}`}
+      ${scope.length === 0 ? "" : `WHERE ${scope.join(" AND ")}`}
     )
     SELECT fact.*, ranked.recorded_at AS recorded_at
     FROM ranked JOIN ${table} fact ON fact.id = ranked.fact_id
@@ -154,6 +167,8 @@ export function asOfSql(spec: FactTable, query: AsOfQuery = {}): { sql: string; 
     asOf = "?";
     params.push(isoTime(query.asOf));
   }
+  const keyColumns = Object.keys(query.keys ?? {});
+  params.push(...Object.values(query.keys ?? {}));
   if (query.validAt !== undefined) {
     validAt = "?";
     const time = isoTime(query.validAt);
@@ -161,7 +176,7 @@ export function asOfSql(spec: FactTable, query: AsOfQuery = {}): { sql: string; 
   }
   if (query.params && query.where === undefined) throw new AppsecFactError("params were given without a where condition.");
   params.push(...(query.params ?? []));
-  return { sql: asOfQuery(spec, asOf, validAt, query.where), params };
+  return { sql: asOfQuery(spec, asOf, validAt, query.where, keyColumns), params };
 }
 
 /** Runs `asOfSql` on `db`. `AppsecDatabase.readAsOf` does this on a read-only connection. */

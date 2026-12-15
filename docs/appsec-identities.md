@@ -1,8 +1,9 @@
 # Appsec data: identities
 
-Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Nothing is
-built. Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec
-decision in `docs/appsec-platform.md`.
+Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Repositories,
+copies, refs and releases are built (E3, see "As built"); packages, vulnerabilities and findings are not yet.
+Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec decision
+in `docs/appsec-platform.md`.
 
 ## Context
 
@@ -160,5 +161,37 @@ Made by the owner on 2026-12-10.
 2. **The fallback fingerprint for code findings:** how much surrounding code it hashes, and how whitespace and
    formatting changes are normalised.
 3. **Container images and infrastructure-as-code findings:** their issue keys, once those scanners are chosen.
-4. **Following a local copy across moves:** reuse planning's matching as it is, or move it into a shared place both
-   use.
+4. **Following a local copy across moves:** answered by E3: planning's matching moved into a shared helper,
+   `matchMovedRepos` in `@gitlib/core` (`GitLibApp.followMovedRepos`), which both use. See "As built".
+
+## As built (E3)
+
+Repositories, copies, refs and releases are built in `packages/appsec/src/identities` (appsec migration 2). Where it
+fills in what this note left open:
+
+- **Copy keys** are text: `local:<uuid>` for a clone, `<provider>:<host>:<numeric id>` for a forge repository
+  (`github:github.com:1296269`). Fact tables: `local_copies` (where a clone is; a row per move), `forge_copies`
+  (slug, default branch and address as data), `copy_remotes` (which forge repository each remote of a clone names),
+  `copy_lineages`, `watched_copies`, `ref_observations` and `releases`.
+- **No lineage, no lineage row.** A clone that is shallow, has no default branch (`origin/HEAD`, `main`, `master`;
+  `init.defaultBranch` is not tried) or has no commits gets no `copy_lineages` row. It stays watched and is shown as
+  "can't be scanned", with the reason from `inspectLineage` in `@gitlib/core`. Its refs are still recorded: they have
+  keys of their own.
+- **Following moves:** only watched clones with a recorded lineage are followed. Every path a known clone is at, watched
+  or not, is claimed, as archived planning repos claim theirs. A clone found at its path stays the same copy even if
+  its root changes there (a rewritten history shows as a new `copy_lineages` row). Relinking by hand is
+  `gitlib appsec watch relink`.
+- **A forge copy's lineage** is recorded only when the clone's default branch came from `origin/HEAD` and the forge
+  names the same branch as its default.
+- **Refs** followed are the default branch (by the branch `origin/HEAD` points at, e.g. `refs/remotes/origin/main`)
+  and every tag that names a commit. A row is written when a ref is first seen, moves, or goes; "gone" also covers a
+  branch that stopped being the default. When gitlib looked is in the sync job's recordings.
+- **Releases** have one row per source. Forge rows are on the forge copy (with GitHub's release ID; GitLab releases
+  have none). `tag_seen` and `manual` rows are on the clone. A clone's release list takes each tag it has seen and
+  its ship time from manual, then the forge copy `origin` names, then `tag_seen`. A forge release is retracted only
+  when the forge's list was complete.
+- **Forge lookups** happen in the web app, through gitlib's own GitHub and GitLab clients. The CLI has none: its
+  syncs neither add nor remove forge links. Remote URLs are never stored, because they can carry credentials; only
+  the host and path from the landing page are used.
+- **Actors:** a person acting through a client is `user:cli` or `user:web` (no login yet). Syncs are
+  `job:identity-sync`, with what started them (`watch`, `rescan`, `web`, `cli`, `relink`) in the recording's detail.
