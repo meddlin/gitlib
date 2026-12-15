@@ -38,6 +38,7 @@ import {
 } from "./dependabot/index.js";
 import { discoverRepos } from "./discovery.js";
 import { GitLibError } from "./errors.js";
+import { matchMovedRepos, type LostRepo, type MovedRepo } from "./follow.js";
 import { hasCommit, lineageRoot } from "./lineage.js";
 import type { DiscoveredRepo, RemoteTarget, RepoDetails, RepoRecord } from "./models.js";
 import {
@@ -266,48 +267,34 @@ export class GitLibApp {
     if (lost.length === 0) return;
 
     // Archived repos still own their paths, so a repo that moved is never handed one of them.
-    const claimed = new Set(this.planning.listRepos().map((repo) => repo.path));
-    const candidates = repositories.filter((record) => !record.isWorktree && !claimed.has(record.relativePath));
-    const byRoot = new Map<string, RepoRecord[]>();
-    for (const record of candidates) {
-      const root = this.rootCommitOf(record);
-      if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), record]);
-    }
-
-    // Every repo each lost planning repo could be.
-    const options = lost.map((repo) => ({
-      repo,
-      matches:
-        repo.rootCommit !== null
-          ? (byRoot.get(repo.rootCommit) ?? [])
-          : this.legacyMatches(legacy.get(repo.id)!, byRoot, candidates),
-    }));
+    const claimed = this.planning.listRepos().map((repo) => repo.path);
+    const lostRepos = lost.map((repo) => ({ item: repo, root: repo.rootCommit, legacyRoot: legacy.get(repo.id) ?? null }));
     const now = utcNow();
-    for (const { repo, matches } of options) {
-      const match = matches.length === 1 ? matches[0]! : null;
-      if (!match || options.filter((other) => other.matches.includes(match)).length !== 1) continue;
-      this.planning.moveRepo(repo.id, match.relativePath, this.rootCommitOf(match), now);
+    for (const { item, repo } of this.followMovedRepos(lostRepos, claimed, repositories)) {
+      this.planning.moveRepo(item.id, repo.relativePath, this.rootCommitOf(repo), now);
     }
   }
 
   /**
-   * The repos a lost planning repo might be when all it has is a root commit recorded before lineage roots (the
-   * lowest root reachable from HEAD). For a repo with a single root that is also its lineage root, so the repo whose
-   * lineage root it is matches. But it may instead be the root of an unrelated history the repo had merged in, and
-   * then the repo that matches is a clone of that other history while the one that moved is elsewhere. So when one
-   * repo matches, every other repo holding that commit at all is returned with it, which leaves the choice to the
-   * user rather than attaching the planning repo to the wrong one.
+   * Where repos that gitlib follows by path went, for those whose new place is certain: the matching planning uses
+   * for planning repos and appsec for local copies (see `matchMovedRepos`). `claimed` lists every path the caller
+   * still keeps something under; `repositories` defaults to the last scan. Lineage roots come from gitlib.db's cache.
    */
-  private legacyMatches(
-    legacyRoot: string,
-    byRoot: ReadonlyMap<string, readonly RepoRecord[]>,
-    candidates: readonly RepoRecord[],
-  ): RepoRecord[] {
-    const matches = [...(byRoot.get(legacyRoot) ?? [])];
-    if (matches.length !== 1) return matches;
+  followMovedRepos<T>(
+    lost: readonly LostRepo<T>[],
+    claimed: Iterable<string>,
+    repositories: readonly RepoRecord[] = this.loadRepositories(),
+  ): MovedRepo<T>[] {
     const run = (command: readonly string[]) => this.system.runCommand(command);
-    const holders = candidates.filter((record) => record !== matches[0] && hasCommit(record.absolutePath, legacyRoot, run));
-    return [...matches, ...holders];
+    return matchMovedRepos(lost, repositories, new Set(claimed), {
+      rootOf: (record) => this.rootCommitOf(record),
+      holdsCommit: (record, commit) => hasCommit(record.absolutePath, commit, run),
+    });
+  }
+
+  /** The repo's lineage root (see `lineageRoot`) from gitlib.db's cache, worked out and cached when it is not there. */
+  repoLineageRoot(record: RepoRecord): string | null {
+    return this.rootCommitOf(record);
   }
 
   /** The repo's lineage root (see `lineageRoot`), cached in gitlib.db because walking a long history is slow. */
