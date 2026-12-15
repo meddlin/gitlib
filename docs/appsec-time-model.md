@@ -256,3 +256,42 @@ The storage above is built in `packages/appsec/src/db` (`@gitlib/appsec`). Where
 - **Backups include `appsec.db`** whenever it exists, whether appsec is on or off. Core names the file
   (`APPSEC_DATABASE_FILE`) and never imports appsec. A restore of a backup without it leaves the current file.
 
+## As built (E5a: SBOMs, advisory versions, match runs)
+
+The content-keyed half of E5 is built in `packages/appsec/src/dependencies`, as one migration. The commit side
+(scan observations, the scheduler, "Scan now", dependency issues, "since when") is E5b. Where it differs from the
+sections above or adds to them:
+
+- **What an SBOM's hash covers.** `sboms.sha256` is the SHA-256 of the normalised component list: for each package
+  component, its CycloneDX type, normalised purl, name, version, hashes, locations (Syft's `syft:location:N:path`)
+  and licences, sorted. Serial number, metadata (timestamp, tool, the scanned repo and commit), `bom-ref`s and the
+  dependency graph are left out. This is more than `docs/appsec-identities.md` lists (purls plus the file hashes of
+  unmatchable components): locations are in because a dependency issue is one per manifest, so the same packages in
+  different manifests must be different SBOMs; licences are in because E5 reads them from the SBOM. `normalisation`
+  records the version of these rules.
+- **Operating-system and file components are skipped** and counted (`skipped_count`). A package component with no
+  purl, or one that cannot be read, is stored as unmatchable and counted (`unmatchable_count`).
+- **The first document seen with a content is kept**, with the user name and password taken out of every URL in it
+  (plain or percent-encoded in a purl qualifier), because Syft copies registry and download URLs, which can carry
+  tokens.
+- **Purls** are normalised by `packageurl-js`, pinned to an exact version, since a change in its output would change
+  hashes. Each component also gets `package` (no version or qualifiers) and `package_version` (version plus the
+  `distro` qualifier, the one qualifier that changes which advisories apply).
+- **Advisory versions** are the OSV records a match run's output carries, written in that run's recording. A record
+  identical to one held adds no row. A record older (`modified`) than the newest held is not stored: it comes from an
+  older snapshot of another ecosystem's database, and storing it would make the newest row an older version.
+  Severity is worked out when read, not stored: a CVSS v3 vector's base score, else GitHub's label, else Ubuntu's
+  priority, else a CVSS v2 score. CVSS v4 vectors are not scored.
+- **A match run is one recording per SBOM.** Its outcome row's source is
+  `osv-scanner <version>; OSV databases sha256:<digest>`, the digest being SHA-256 over each snapshot's ecosystem,
+  SHA-256 and download time. The full snapshot list is in `sbom_matches.databases` and the outcome row's detail.
+  The outcome is `ok`, or `partial` when an ecosystem had no database (`sbom_matches.unchecked`). A failed run has
+  only its recordings, so the SBOM's last good run stays current.
+- **Results are current while their run is.** `match_results` rows hang off their run, and `match_results_current`
+  is the results of each SBOM's newest run, so a later run that no longer reports an advisory ends that result
+  without touching the old row. This differs from the views `currentViewSql` makes (newest row per key). A result
+  names the package as OSV-Scanner does and carries the SBOM's purl when exactly one component matches.
+- **Vulnerability groups are derived on read** from the advisory versions held as of a time: aliases joined
+  transitively, never `related`. `groupAdvisories` takes alias corrections as a parameter until E6 records them.
+- **No scheduler.** `rematchStoredSboms` re-matches every stored SBOM (or the ones given), one recorded run each.
+

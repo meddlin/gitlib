@@ -12,6 +12,7 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@gitlib/core": "*"
+    "@gitlib/core": "*",
+    "packageurl-js": "2.0.1"
   }
 }
