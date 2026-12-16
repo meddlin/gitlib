@@ -302,7 +302,7 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
       lineageRoot: lineages.get(copy)?.lineage_root ?? null,
       tip: tipTarget && tipRef ? { commit: tipTarget.commit, ref: tipRef, state: tipState ?? "not-checked" } : null,
       commits: exposed,
-      sinceWhen: sinceWhenFor(ctx, copy, placesNow.get(copy)?.path ?? path, exposed, options.sinceWhen === false ? null : history),
+      sinceWhen: sinceWhenFor(copy, placesNow.get(copy)?.path ?? path, exposed, componentsOfSbom, options.sinceWhen === false ? null : history),
     });
   }
   return result;
@@ -313,10 +313,10 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
  * it is affected, else the newest affected tag, else the newest earlier scanned commit.
  */
 function sinceWhenFor(
-  ctx: IdentityContext,
   copy: string,
   path: string,
   commits: readonly ExposedCommit[],
+  componentsOfSbom: (sbom: string) => SbomComponent[],
   history: ((copy: string, path: string) => ManifestHistory | null) | null,
 ): PackageSinceWhen[] {
   const done = new Map<string, PackageSinceWhen>();
@@ -325,7 +325,7 @@ function sinceWhenFor(
     for (const pkg of commit.packages) {
       const components = componentsOf(
         { purl: pkg.purl, ecosystem: pkg.ecosystem, packageName: pkg.name, packageVersion: pkg.version },
-        getSbomComponents(ctx.db, commit.sbom),
+        componentsOfSbom(commit.sbom),
       );
       for (const manifest of pkg.manifests) {
         const key = [manifest, pkg.ecosystem, pkg.name, pkg.version].join("\u0000");

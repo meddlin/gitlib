@@ -6,7 +6,8 @@
  * page or `[appsec] enabled` in config.toml.
  *
  * Slice 2 ("first scan, end to end") is built: the watched list, scans of each watched repo's default-branch tip and
- * tags through the scan runner, SBOMs, match runs and the reads the Security pages show.
+ * tags through the scan runner, SBOMs, match runs and the reads the Security pages show. From slice 3: the CVE exposure
+ * search with "since when" (read from git history) and the release report.
  */
 export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
 

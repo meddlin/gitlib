@@ -326,3 +326,44 @@ from the sections above or adds to them:
   reads one copy's attempts without scanning every recording.
 - **Clean** is `outcome === "clean"` with every ecosystem checked (`isClean`); the pages and the CLI say "none found in
   the ecosystems checked" otherwise, and list the unchecked ecosystems.
+
+## As built (slice 3b: "since when", the CVE search, the release report)
+
+Questions 1 and 3 are built in `packages/appsec/src/reports` as reads only: no migration, no new fact table, nothing
+written. Where they fill in what "How questions 1–3 read the model" left open:
+
+- **"Since when" is derived, not recorded.** It is a function of git objects that never change: the first-parent line
+  behind a commit and the manifest blobs on it. So it is worked out on read from the clone's object store
+  (`git rev-list --first-parent`, `git cat-file --batch-check` for the manifest's blob at each commit, `git cat-file
+  blob` for each distinct version), never the working folder, and kept in memory per process, keyed by commit,
+  manifest, package and version. It is not "as of" anything: the same answer whenever it is asked. Git runs with
+  `GIT_NO_LAZY_FETCH=1` and `GIT_OPTIONAL_LOCKS=0`, so it never reaches a remote or takes a lock.
+- **What it walks:** from the newest affected scanned commit of a copy (the default-branch tip when it is affected,
+  else the newest affected tag, else the newest earlier scanned commit), back along first parents, reading the manifest
+  the SBOM component was found in (its Syft location). It stops at the first commit, going back, whose manifest does not
+  list the package at that exact version, or has no such manifest. "Since when" is the commit after that: the start of
+  the unbroken run that reaches the scanned commit. An earlier run (added, removed, added again) is not reported. A
+  version merged in from a branch arrived with the merge commit.
+- **How far back:** at most 20,000 commits and 300 distinct versions of the manifest. Past either, or past a manifest
+  version that can't be read, the answer is "at or before" the oldest commit checked (`bound: limit`); having it since
+  the branch's first commit is `bound: root`.
+- **"Has the version"** is read per kind of manifest, by name and exact version as the file lists them, never by
+  searching for the version text: npm (`package-lock.json` v1–v3, `npm-shrinkwrap.json`, `yarn.lock` classic and
+  Berry, `pnpm-lock.yaml` v5–v9, an installed `package.json`), Python (`requirements*.txt`, `Pipfile.lock`,
+  `poetry.lock`, `uv.lock`, `pdm.lock`, names compared as PEP 503 normalises them), `Cargo.lock`, `go.mod`, `go.sum`,
+  `Gemfile.lock` and `composer.lock`. Any other manifest (`pom.xml`, Gradle, NuGet, a binary) gets "since when unknown".
+  The package is looked for as Syft named it in the SBOM, the way the manifest names it.
+- **Only the exact affected version** is followed. An earlier, different version that the same advisory also affects
+  ends the run: finding that would mean matching every historical manifest, which gitlib leaves to the matcher.
+- **The CVE search** finds the id (any alias, any case) in `vulnerabilityGroupsAsOf(asOf)`, then, for each copy
+  watched at that time, reads its followed refs and the commits scanned through it as of then, each commit's newest
+  SBOM observation (from any copy) and that SBOM's newest match run as of then, and keeps the findings whose advisory is
+  in the group. A followed commit with no SBOM, no match run, or a run that had no database for an ecosystem the group's
+  advisories name (`affected[].package.ecosystem`) is a coverage gap, never "not affected". It takes `asOf`, so it
+  answers "what did gitlib know about CVE-X at T".
+- **The release report** reads the release from `listReleases` (ship time by source, `approximate` for `tag_seen`) and
+  the tag's commit as of the ship time (else the one it points at now, with the move reported). "gitlib knew" reads the
+  observation, the match run and the groups as of the ship time; "publicly known" takes the newest match run now and
+  keeps advisories whose newest version gitlib holds has `published` at or before the ship time and no `withdrawn`
+  before it, grouped among themselves; "learned since" compares "known now" with "gitlib knew" per package by advisory
+  ids, so a vulnerability whose group gained aliases since is not counted as new.

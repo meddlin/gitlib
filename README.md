@@ -246,6 +246,50 @@ gitlib appsec rematch                # match every SBOM at a current tip or tag 
 
 In Docker these run in the `web` container (`docker compose exec web gitlib appsec scan`), which reaches the runner.
 
+### CVE search
+
+**Security > CVE search** (`/security/cve`) answers "which of my repositories, at which commits, include a package
+affected by this vulnerability, and since when?". Type any id of the vulnerability: its CVE, a GitHub advisory
+(`GHSA-…`), or an ecosystem's own id (`PYSEC-…`, `GO-…`, `RUSTSEC-…`), in any case. The page shows the vulnerability
+once, by its CVE when it has one, then each watched repository that has it: the scanned commits and the refs that
+point at them (the default-branch tip and tags, and earlier scanned tips no ref points at now), whether the tip still
+has it, and **since when**. A repository whose tip and tags were all scanned and matched without it is listed as not
+affected; a commit that was not scanned, not matched yet, or matched without a database for the vulnerability's
+ecosystem is listed as **not checked**, never as not affected.
+
+**Since when** is the commit on the default branch where the affected version arrived in the manifest the SBOM found
+it in (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`,
+`Pipfile.lock`, `Cargo.lock`, `go.mod`, `go.sum`, `Gemfile.lock`, `composer.lock`, or an installed `package.json`),
+shown with its date. gitlib reads it from the clone's git history (never the working folder), walking back the default
+branch's first-parent line from the newest affected commit until the manifest no longer lists that version, at most
+20,000 commits and 300 versions of the manifest; past that it says "at or before" the oldest commit it looked at. A
+version merged in from a branch arrived with the merge. For other manifests (`pom.xml`, a binary) it says since when
+is unknown.
+
+gitlib only holds advisories that affected a scanned commit, so an id no match run reported says so: nothing scanned
+is known to have it.
+
+### Release reports
+
+**Security > Release reports** (`/security/releases`, and a link on each repository's Security tab) answers "for this
+release, what did we know when it shipped, and what do we know now?". A release is a tag of a watched repository, with
+the ship time described under [Watched repositories](#watched-repositories); an approximate one (when gitlib first saw
+the tag) is labelled, with the command that sets the real time. The report on the commit the tag pointed at when it
+shipped has four parts:
+
+- **What gitlib knew at ship time:** the commit's SBOM, its match run and the advisories, as gitlib had recorded them
+  by the ship time. With nothing recorded by then it says **not scanned by ship time**, not "nothing found".
+- **Publicly known at ship time:** today's advisories for the commit, kept by their own published date. It is
+  reconstructed from the newest version of each advisory gitlib holds, and labelled so.
+- **Known now:** the commit's newest match run.
+- **Learned since shipping:** what is known now that gitlib did not know then, each marked **public at ship time**
+  (already published, not matched yet) or **published after shipping**, and anything no longer reported.
+
+```bash
+gitlib appsec cve <id> [--json] [--as-of <time>]     # who has it, where, since when; --as-of: as gitlib knew it then
+gitlib appsec release-report <repo> <tag> [--json]   # the four views of a release
+```
+
 ## Chat
 
 With AI on (see [AI features](#ai-features)), the **Ask** button in the web app's top bar slides out a chat panel on

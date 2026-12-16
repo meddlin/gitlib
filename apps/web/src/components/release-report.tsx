@@ -140,10 +140,15 @@ function ReleaseReportPage({ repo, tag }: { repo: string; tag: string }) {
           {report.firstScannedAt ? <span>first scanned {when(report.firstScannedAt)}</span> : <span>never scanned</span>}
         </p>
         {report.approximate ? (
-          <p role="note" className="inline-flex items-start gap-2 border bg-muted/40 px-3 py-2 text-sm">
+          <p role="note" className="flex items-start gap-2 border bg-muted/40 px-3 py-2 text-sm">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-            The ship time is approximate: it is when gitlib first saw the tag, which can be long after the release. Set the real one with{" "}
-            <code className="font-mono">gitlib appsec ship-time {report.path} {report.tag} &lt;time&gt;</code>.
+            <span>
+              The ship time is approximate: it is when gitlib first saw the tag, which can be long after the release. Set the real one with{" "}
+              <code className="font-mono">
+                gitlib appsec ship-time {report.path} {report.tag} &lt;time&gt;
+              </code>
+              .
+            </span>
           </p>
         ) : null}
         {report.movedTo ? (

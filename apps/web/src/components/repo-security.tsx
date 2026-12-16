@@ -137,6 +137,12 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
           </div>
         </section>
       ) : null}
+      <p className="text-sm">
+        <Link to="/security/releases" search={{ repo: view.path }} className="underline">
+          Release reports
+        </Link>
+        <span className="text-muted-foreground">: for each tag, what gitlib knew when it shipped and what is known now.</span>
+      </p>
       <Attempts attempts={view.attempts} />
     </div>
   );
