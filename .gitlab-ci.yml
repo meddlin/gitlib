@@ -2,6 +2,8 @@
 #   build     typecheck and build every workspace: the build step each MR has to pass
 #   test      unit tests, with a JUnit report that the MR page shows
 #   opengrep  static analysis (scripts/ci/opengrep-scan.sh); fails on ERROR-severity findings
+#   opengrep:explain
+#             a local model's notes on each opengrep finding (scripts/ci/opengrep-explain.ts); never fails the pipeline
 #
 # The jobs run on the Linux Docker runner (tags linux, docker) in a Node 24 image pinned by digest.
 # .github/workflows/ci.yml runs the same build and tests on GitHub.
@@ -90,4 +92,44 @@ opengrep:
       - opengrep.txt
     reports:
       sast: gl-sast-report.json
+    expire_in: 30 days
+
+# A local model's notes on the opengrep findings: each one goes to the Ollama server on the LAN with the code around
+# it, and the model says what the risk is, whether the finding looks like a false positive, and how to fix it. The
+# notes are in the job log, in opengrep-explained.md (linked from the MR page) and in the MR's Code Quality widget,
+# which lists the findings that are new on the branch.
+#
+# It only adds notes: the opengrep job alone passes or fails the pipeline, and allow_failure keeps a model server that
+# is down or slow to a warning. Answers are cached by model and prompt, so a pipeline only asks about findings that are
+# new or whose code changed. The code is sent only to OLLAMA_HOST. To use another server or model, set OLLAMA_HOST or
+# OLLAMA_MODEL as project CI/CD variables (they override the values here).
+opengrep:explain:
+  stage: test
+  # Runs on the scan's opengrep.sarif, also when the scan failed on findings: that is when the notes matter most.
+  needs:
+    - job: opengrep
+      artifacts: true
+  when: always
+  allow_failure: true
+  timeout: 30 minutes
+  variables:
+    OLLAMA_HOST: http://192.168.1.164:11434
+    OLLAMA_MODEL: qwen3:8b
+    # qwen3 reasons before it answers: about 6 s a finding instead of 1.5 s, and noticeably fewer wrong verdicts.
+    # "false" turns that off.
+    OLLAMA_THINK: "true"
+    OPENGREP_EXPLAIN_CACHE_DIR: $CI_PROJECT_DIR/.cache/opengrep-explain
+  cache:
+    key: opengrep-explain
+    paths: [.cache/opengrep-explain/]
+    when: always
+  # Needs only Node, which the image has: no npm ci.
+  script:
+    - node scripts/ci/opengrep-explain.ts
+  artifacts:
+    when: always
+    expose_as: Opengrep findings explained
+    paths: [opengrep-explained.md, opengrep-explained.json]
+    reports:
+      codequality: gl-code-quality-report.json
     expire_in: 30 days
