@@ -19,3 +19,7 @@ gl-sast-report.json
 opengrep.json
 opengrep.sarif
 opengrep.txt
+
+# CI caches inside the checkout (opengrep binary and rules, npm downloads)
+.cache/
+.npm/
