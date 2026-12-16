@@ -1,0 +1,120 @@
+# GitLab: CI and the push mirror to GitHub
+
+gitlib has a copy on a self-hosted GitLab (Community Edition, Free tier) next to the GitHub repository. This page
+covers the GitLab pipeline and how to set up a push mirror so GitLab sends every change on to GitHub.
+
+## CI
+
+`.gitlab-ci.yml` runs a pipeline for every merge request, and again on the default branch after a merge:
+
+| Job        | What it does                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------- |
+| `build`    | `npm ci`, `npm run typecheck`, `npm run build`                                                     |
+| `test`     | `npm test`, with a JUnit report that the MR page shows                                             |
+| `opengrep` | `scripts/ci/opengrep-scan.sh`: opengrep with the community rules; fails on ERROR-severity findings |
+
+- **Runner.** The jobs carry the tags `macos` and `arm64`, which match the self-hosted macOS shell runner, and that
+  runner doesn't take untagged jobs. A new runner needs those tags, or change `default.tags` in `.gitlab-ci.yml`.
+  The runner's own Node is too old, so the Node jobs load Node 24 with nvm (`~/.nvm`) when it is there.
+- **opengrep.** The script pins the opengrep release and checks its SHA-256 against the digest GitHub publishes for
+  the release asset. It also pins the [opengrep-rules](https://github.com/opengrep/opengrep-rules) commit. Both are
+  cached under `~/.cache/gitlib-ci` on the runner. WARNING and INFO findings (mostly style) don't fail the job. They
+  go into the job artifacts: `gl-sast-report.json` (GitLab SAST format), `opengrep.sarif`, `opengrep.json` and
+  `opengrep.txt`. To upgrade, change `OPENGREP_VERSION` and the three digests at the top of the script. The comment
+  there gives the `gh` command that prints the digests. Run the script from the repo root to scan locally.
+- **Making the build required.** In the project, go to **Settings > Merge requests > Merge checks** and tick
+  **Pipelines must succeed**. An MR then can't merge until `build`, `test` and `opengrep` pass.
+
+## Push mirror: GitLab to GitHub
+
+A push mirror makes GitLab the source of truth. After every push to GitLab, GitLab pushes its branches and tags to
+GitHub. Commits made on GitHub are overwritten (or, with **Keep divergent refs**, they block the mirror), so from
+then on merge only on GitLab.
+
+### 1. Bring GitLab up to date first
+
+If anything was merged on GitHub since the GitLab copy was made, push it to GitLab before you turn the mirror on:
+
+```bash
+git fetch origin
+git push gitlab origin/main:main
+```
+
+(`origin` is GitHub and `gitlab` is the GitLab remote here; use your own remote names.)
+
+### 2. Create a GitHub token for the mirror
+
+On GitHub, open **Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate new
+token**:
+
+- **Repository access:** *Only select repositories*, and pick only this repository.
+- **Permissions:**
+  - **Contents:** Read and write. This permission lets the mirror push branches and tags.
+  - **Workflows:** Read and write. The repository has `.github/workflows`, and GitHub rejects any push that changes
+    a workflow file unless the token has this permission.
+  - **Metadata:** read-only, which GitHub adds on its own.
+- **Expiration:** pick a date and note it. When the token expires, the mirror stops updating.
+
+Copy the token. GitHub shows it only once.
+
+### 3. Add the mirror in GitLab
+
+In the GitLab project, open **Settings > Repository** and expand **Mirroring repositories**. Select **Add new**, then
+fill in:
+
+- **Git repository URL:** `https://github.com/<owner>/<repo>.git`
+- **Mirror direction:** Push
+- **Authentication method:** Username and password
+- **Username:** the GitHub username that owns the token
+- **Password:** the token
+- **Keep divergent refs:** recommended while you move over. If a branch on GitHub has commits that GitLab
+  doesn't have, GitLab skips that branch and marks the update failed instead of overwriting it. Without this
+  option, GitLab force-pushes over them. After you create the mirror, you can change this option only through the API.
+- **Only mirror protected branches:** optional. Branches that aren't protected (such as MR branches) stay on GitLab,
+  and updates go out within a minute instead of five.
+
+Select **Mirror repository**. (**Mirror specific branches**, the regex filter, is a Premium feature and doesn't
+appear on CE.)
+
+### 4. Check that it works
+
+In **Mirrored repositories**, select **Update now** (the retry icon) on the new mirror. When **Last successful
+update** shows a time, compare the two copies:
+
+```bash
+git ls-remote origin refs/heads/main
+git ls-remote gitlab refs/heads/main
+```
+
+The two SHAs should match. After that, every push to GitLab reaches GitHub within about five minutes.
+
+### Doing it with the API instead
+
+`glab` can create the same mirror. GitLab's API takes the credentials inside the URL and doesn't show them back:
+
+```bash
+read -rs GITHUB_TOKEN   # paste the token; it isn't echoed
+glab api -X POST "projects/<namespace>%2F<project>/remote_mirrors" \
+  -f url="https://<github-username>:${GITHUB_TOKEN}@github.com/<owner>/<repo>.git" \
+  -F enabled=true -F keep_divergent_refs=true -F only_protected_branches=false
+unset GITHUB_TOKEN
+```
+
+The response includes the mirror's `id`. To push now, run
+`glab api -X POST "projects/<namespace>%2F<project>/remote_mirrors/<id>/sync"`. To put in a new token later, run
+`PUT .../remote_mirrors/<id>` with a new `url`.
+
+### Things to know once it runs
+
+- **GitHub Actions keep running.** Mirrored pushes to `main` trigger `.github/workflows/ci.yml` on GitHub, as a
+  direct push would.
+- **Dependabot PRs are opened on GitHub.** Merging one there makes GitHub's `main` diverge from GitLab's. Bring the
+  change in through a GitLab MR instead (for example, cherry-pick the Dependabot commit), then close the GitHub PR.
+- **Branches and tags.** Tags are mirrored too. A branch deleted on GitLab after it was merged into the default
+  branch is deleted on GitHub at the next push. Unmerged branches are kept. Branches that exist only on GitHub are
+  left alone.
+- **The token is tied to its owner.** If the token expires or is revoked, or the GitLab user who set up the mirror
+  is removed, the mirror stops. Replace the token with the API call above, or delete the mirror and add it again.
+- **The GitLab server must reach github.com** over HTTPS (port 443) to push.
+- **"Received RST_STREAM with error code 2"** from GitHub usually means GitHub's *Block command line pushes that
+  expose my email* setting is on and a commit uses a private email, or a file is over GitHub's 100 MB limit.

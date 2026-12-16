@@ -1,0 +1,83 @@
+# GitLab CI for gitlib. Pipelines run for merge requests and for the default branch:
+#   build     typecheck and build every workspace: the build step each MR has to pass
+#   test      unit tests, with a JUnit report that the MR page shows
+#   opengrep  static analysis (scripts/ci/opengrep-scan.sh); fails on ERROR-severity findings
+#
+# The jobs target the self-hosted macOS shell runner (tags macos, arm64). It doesn't take untagged jobs, so a
+# job without those tags waits forever. Node comes from nvm on that host, because its system Node is too old.
+# .github/workflows/ci.yml runs the same build and tests on GitHub.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # A branch with an open MR already gets the MR pipeline; skip a second, duplicate branch pipeline.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+  auto_cancel:
+    on_new_commit: interruptible
+
+stages: [build, test]
+
+default:
+  tags: [macos, arm64]
+  interruptible: true
+  timeout: 15 minutes
+
+variables:
+  # The runner starts from launchd with no locale, and opengrep fails to read its rules without UTF-8.
+  LANG: en_US.UTF-8
+  LC_ALL: en_US.UTF-8
+  NODE_MAJOR: "24"
+  npm_config_audit: "false"
+  npm_config_fund: "false"
+
+.node:
+  before_script:
+    - |
+      if [ -s "$HOME/.nvm/nvm.sh" ]; then
+        . "$HOME/.nvm/nvm.sh"
+        nvm use "$NODE_MAJOR" >/dev/null || nvm install "$NODE_MAJOR"
+      fi
+    - >-
+      node -e 'const major = +process.versions.node.split(".")[0];
+      if (major < +process.env.NODE_MAJOR) { console.error(`Node ${process.version} is older than ${process.env.NODE_MAJOR}`); process.exit(1); }'
+    - echo "node $(node --version), npm $(npm --version)"
+    - npm ci --prefer-offline
+
+build:
+  stage: build
+  extends: .node
+  needs: []
+  script:
+    - npm run typecheck
+    - npm run build
+
+test:
+  stage: test
+  extends: .node
+  needs: []
+  script:
+    - npm test -- --reporter=default --reporter=junit --outputFile.junit=junit.xml
+  artifacts:
+    when: always
+    reports:
+      junit: junit.xml
+    expire_in: 30 days
+
+opengrep:
+  stage: test
+  needs: []
+  script:
+    - scripts/ci/opengrep-scan.sh
+  artifacts:
+    when: always
+    paths:
+      - gl-sast-report.json
+      - opengrep.sarif
+      - opengrep.json
+      - opengrep.txt
+    reports:
+      sast: gl-sast-report.json
+    expire_in: 30 days

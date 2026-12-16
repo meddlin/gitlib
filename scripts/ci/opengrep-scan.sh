@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Static analysis for the `opengrep` job in .gitlab-ci.yml; also runs from the repo root on a dev machine.
+#
+# Uses a pinned opengrep release (checked against its SHA-256) and a pinned commit of the community rules,
+# both cached under ~/.cache/gitlib-ci so a shell runner downloads them once. Writes gl-sast-report.json,
+# opengrep.sarif, opengrep.json and opengrep.txt to the current directory, and fails only when a finding
+# has ERROR severity: the WARNING and INFO rules are mostly style and stay in the reports.
+#
+# Needs curl, git and jq.
+set -euo pipefail
+
+# To upgrade: change the version and take each asset's digest from the GitHub release
+# (gh api repos/opengrep/opengrep/releases/tags/<version> --jq '.assets[] | .name + " " + .digest').
+OPENGREP_VERSION=v2.1.0
+OPENGREP_RULES_REPO=https://github.com/opengrep/opengrep-rules.git
+OPENGREP_RULES_REF=f1d2b562b414783763fd02a6ed2736eaed622efa
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/gitlib-ci"
+
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) asset=opengrep_osx_arm64 sha=0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd ;;
+  Linux-x86_64) asset=opengrep_linux_x86 sha=d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974 ;;
+  Linux-aarch64 | Linux-arm64)
+    asset=opengrep_linux_aarch64 sha=3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092 ;;
+  *) echo "opengrep-scan: no pinned opengrep build for $(uname -s)-$(uname -m)" >&2; exit 2 ;;
+esac
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# The binary, checked on every run so a cached file that changed is fetched again.
+bin="$CACHE_DIR/opengrep-$OPENGREP_VERSION/$asset"
+if [ ! -x "$bin" ] || [ "$(sha256 "$bin")" != "$sha" ]; then
+  echo "Downloading opengrep $OPENGREP_VERSION ($asset)"
+  mkdir -p "$(dirname "$bin")"
+  tmp="$(mktemp "$bin.XXXXXX")"
+  curl -fsSL --retry 3 -o "$tmp" "https://github.com/opengrep/opengrep/releases/download/$OPENGREP_VERSION/$asset"
+  got="$(sha256 "$tmp")"
+  if [ "$got" != "$sha" ]; then
+    rm -f "$tmp"
+    echo "opengrep-scan: $asset has SHA-256 $got, expected $sha" >&2
+    exit 2
+  fi
+  chmod +x "$tmp"
+  mv "$tmp" "$bin"
+fi
+
+# The rules, at a fixed commit: a commit SHA can't be moved the way a branch can.
+rules="$CACHE_DIR/opengrep-rules-$OPENGREP_RULES_REF"
+if [ ! -d "$rules" ]; then
+  echo "Fetching opengrep-rules at $OPENGREP_RULES_REF"
+  mkdir -p "$CACHE_DIR"
+  tmpd="$(mktemp -d "$rules.XXXXXX")"
+  git -C "$tmpd" init -q
+  git -C "$tmpd" fetch -q --depth 1 "$OPENGREP_RULES_REPO" "$OPENGREP_RULES_REF"
+  git -C "$tmpd" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  rm -rf "$tmpd/.git"
+  mv "$tmpd" "$rules"
+fi
+
+# Rule sets for what this repo holds: TypeScript/React, Node, shell, Dockerfiles, compose and CI YAML.
+# typescript/react/portability is left out: it is an i18n lint that flags every literal string in JSX.
+configs=(
+  javascript
+  typescript/angular typescript/aws-cdk typescript/lang typescript/nestjs
+  typescript/react/best-practice typescript/react/security
+  json bash dockerfile yaml generic
+)
+args=()
+for c in "${configs[@]}"; do args+=(--config "$rules/$c"); done
+
+"$bin" --version
+# Text goes to opengrep.txt, not the job log; stderr keeps the scan summary. In a git checkout, opengrep
+# scans only tracked files, so node_modules and build output are skipped.
+"$bin" scan --disable-version-check "${args[@]}" \
+  --gitlab-sast-output=gl-sast-report.json \
+  --sarif-output=opengrep.sarif \
+  --json-output=opengrep.json \
+  --text-output=opengrep.txt \
+  . >/dev/null
+
+echo
+echo "Findings by severity:"
+jq -r '.results | group_by(.extra.severity) | map("  \(.[0].extra.severity): \(length)") | .[]' opengrep.json
+
+errors="$(jq '[.results[] | select(.extra.severity == "ERROR")] | length' opengrep.json)"
+if [ "$errors" -gt 0 ]; then
+  echo
+  echo "ERROR findings:"
+  jq -r '.results[] | select(.extra.severity == "ERROR")
+    | "  \(.path):\(.start.line)  \(.check_id | split(".") | last)\n    \(.extra.message | split("\n") | first)"' opengrep.json
+  echo
+  echo "opengrep-scan: $errors ERROR finding(s). The full report is in the job artifacts." >&2
+  exit 1
+fi
+echo "No ERROR findings. The full report is in the job artifacts."
