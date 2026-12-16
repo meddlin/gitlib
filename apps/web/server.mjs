@@ -19,6 +19,7 @@ const MIME = {
   ".css": "text/css",
   ".html": "text/html",
   ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
@@ -41,8 +42,10 @@ function serveStatic(req, res) {
   res.writeHead(200, {
     "content-type": MIME[path.extname(file)] ?? "application/octet-stream",
     "content-length": stat.size,
-    // Vite fingerprints everything under /assets/, so it is safe to cache forever.
+    // Vite fingerprints everything under /assets/, so it is safe to cache forever. The service worker and the app
+    // manifest are not fingerprinted, and an installed app must see a new version of either at once.
     ...(pathname.startsWith("/assets/") && { "cache-control": "public, max-age=31536000, immutable" }),
+    ...((pathname === "/sw.js" || pathname === "/manifest.webmanifest") && { "cache-control": "no-cache" }),
   });
   if (req.method === "HEAD") res.end();
   else fs.createReadStream(file).pipe(res);

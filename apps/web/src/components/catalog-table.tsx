@@ -156,19 +156,22 @@ export function CatalogTable({
   community: CommunityScoresView | undefined;
 }) {
   return (
+    // Narrower screens drop columns rather than scroll sideways: below `lg` (tablets held upright) the community
+    // score and the last update; below `sm` (phones) also the stack, with the description moved under the name.
     <div className="overflow-x-auto border-y">
-      <table className="w-full min-w-200 table-fixed border-collapse text-sm" data-testid="catalog-table">
+      <table className="w-full table-fixed border-collapse text-sm lg:min-w-200" data-testid="catalog-table">
         <thead className="border-b">
           <tr className="h-9 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
             <th scope="col" className="w-10 px-3">
               <span className="sr-only">Favorite</span>
             </th>
-            <th scope="col" className="w-[23%] px-3">Repository</th>
-            <th scope="col" className="w-[23%] px-3">Description</th>
-            <th scope="col" className="w-[19%] px-3">Where</th>
-            <th scope="col" className="w-[10%] px-3">Stack</th>
-            <th scope="col" className="w-[12%] px-3" title="GitHub community profile score">Community</th>
-            <th scope="col" className="w-[10%] px-3">Updated</th>
+            {/* With columns dropped, an auto-width column takes the room they leave: the name on a phone, else the description. */}
+            <th scope="col" className="w-[23%] px-3 max-sm:w-auto">Repository</th>
+            <th scope="col" className="w-[23%] px-3 max-lg:w-auto max-sm:hidden">Description</th>
+            <th scope="col" className="w-[19%] px-3 max-sm:w-32">Where</th>
+            <th scope="col" className="w-[10%] px-3 max-sm:hidden">Stack</th>
+            <th scope="col" className="w-[12%] px-3 max-lg:hidden" title="GitHub community profile score">Community</th>
+            <th scope="col" className="w-[10%] px-3 max-lg:hidden">Updated</th>
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -216,8 +219,11 @@ export function CatalogTable({
                   {flags.length > 0 ? (
                     <span className="block text-xs text-muted-foreground">{flags.join(" · ")}</span>
                   ) : null}
+                  {entry.description ? (
+                    <span className="mt-1 block text-xs leading-snug break-words sm:hidden">{entry.description}</span>
+                  ) : null}
                 </td>
-                <td className="px-3 py-3">
+                <td className="px-3 py-3 max-sm:hidden">
                   {entry.description ? (
                     <span className="leading-snug">{entry.description}</span>
                   ) : (
@@ -245,7 +251,7 @@ export function CatalogTable({
                     <RemoteChip label="GitLab" link={entry.gitlab} listed={wasListed(gitlab)} />
                   </div>
                 </td>
-                <td className="px-3 py-3">
+                <td className="px-3 py-3 max-sm:hidden">
                   {technologies.length > 0 ? (
                     <div className="flex flex-wrap gap-x-3 gap-y-1">
                       {technologies
@@ -261,10 +267,10 @@ export function CatalogTable({
                     <span className="text-muted-foreground">—</span>
                   )}
                 </td>
-                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums max-lg:hidden">
                   <CommunityCell entry={entry} community={community} />
                 </td>
-                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums max-lg:hidden">
                   {entry.updatedAt ? formatAgo(entry.updatedAt) : "—"}
                 </td>
               </tr>

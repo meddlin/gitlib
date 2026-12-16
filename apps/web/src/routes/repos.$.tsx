@@ -109,11 +109,8 @@ function RepoDetail() {
           navigate({ search: { tab: TABS.find((t) => t === next && t !== "overview") }, replace: true })
         }
       >
-        {/* Five or more tabs don't fit a phone's width, so the row scrolls sideways there instead of clipping. */}
-        <TabsList
-          aria-label="Repository sections"
-          className="overflow-x-auto overflow-y-hidden [scrollbar-width:none] *:shrink-0 *:whitespace-nowrap"
-        >
+        {/* Five or more tabs don't fit a phone's width; TabsList scrolls sideways there instead of clipping. */}
+        <TabsList aria-label="Repository sections">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           {visibleTabs.issues ? (
             <TabsTrigger value="issues">

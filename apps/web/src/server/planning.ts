@@ -1,7 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
 import {
-  MAX_ISSUE_BODY_LENGTH,
-  MAX_ISSUE_TITLE_LENGTH,
   isIssueStatus,
   type IssueStatus,
   type LocalIssue,
@@ -9,6 +7,7 @@ import {
   type RepoRecord,
 } from "@gitlib/core";
 import { getApp, loadRepositories } from "./gitlib.server";
+import { issueLimits } from "./planning.server";
 import type { EpicOption } from "./epics";
 import type { MilestoneOption } from "./milestones";
 
@@ -50,9 +49,6 @@ export interface LocalIssueDetail {
   /** Epics of the issue's project, likewise. */
   epics: EpicOption[];
 }
-
-// A function, not a constant: client bundles must not keep a runtime import of @gitlib/core.
-const issueLimits = (): IssueLimits => ({ title: MAX_ISSUE_TITLE_LENGTH, body: MAX_ISSUE_BODY_LENGTH });
 
 export function toView(issue: LocalIssue, repos: readonly RepoRecord[]): LocalIssueView {
   const repo = repos.find((candidate) => candidate.relativePath === issue.repoPath);
@@ -153,15 +149,29 @@ export const getRepoPlanning = createServerFn({ method: "GET" })
     };
   });
 
+const isOptionalId = (value: unknown): value is number | null | undefined => value === undefined || value === null || isId(value);
+
+/** `projectId` and `milestoneId` file the new issue under a project and one of its milestones in the same step. */
 export const createLocalIssue = createServerFn({ method: "POST" })
-  .validator((input: { repo: string; title: string; body: string }) => {
-    if (typeof input?.repo !== "string" || typeof input?.title !== "string" || typeof input?.body !== "string") {
+  .validator((input: { repo: string; title: string; body: string; projectId?: number | null; milestoneId?: number | null }) => {
+    if (
+      typeof input?.repo !== "string" ||
+      typeof input?.title !== "string" ||
+      typeof input?.body !== "string" ||
+      !isOptionalId(input?.projectId) ||
+      !isOptionalId(input?.milestoneId)
+    ) {
       throw new Error("Invalid issue payload.");
     }
     return input;
   })
   .handler(async ({ data }): Promise<LocalIssueView> => {
-    const issue = getApp().createLocalIssue(data.repo, { title: data.title, body: data.body });
+    const issue = getApp().createLocalIssue(data.repo, {
+      title: data.title,
+      body: data.body,
+      projectId: data.projectId ?? null,
+      milestoneId: data.milestoneId ?? null,
+    });
     return toView(issue, loadRepositories());
   });
 

@@ -1,7 +1,9 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { Archive, FolderKanban, Plus } from "lucide-react";
+import { Archive, ChevronRight, Flag, FolderKanban, Plus } from "lucide-react";
 import { ProjectNameDialog } from "#/components/project-name-dialog";
+import { NextMilestoneText, StatusBar } from "#/components/project-status";
 import { Button } from "#/components/ui/button";
+import { nextMilestone } from "#/lib/project-status";
 import { getProjects, type ProjectSummary } from "#/server/projects";
 
 export const Route = createFileRoute("/projects/")({
@@ -61,32 +63,49 @@ function Projects() {
 function ProjectList({ projects, testId }: { projects: ProjectSummary[]; testId: string }) {
   return (
     <ul className="divide-y border-y" data-testid={testId}>
-      {projects.map((project) => (
-        <li key={project.id} className="flex items-center gap-3 py-3">
-          {project.archived ? (
-            <Archive className="size-4 shrink-0 text-muted-foreground" aria-label="Archived" />
-          ) : (
-            <FolderKanban className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-          )}
-          <div className="min-w-0 flex-1">
-            <Link
-              to="/projects/$id"
-              params={{ id: String(project.id) }}
-              className={
-                project.archived
-                  ? "font-medium text-muted-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                  : "font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-              }
-            >
-              {project.name}
-            </Link>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {count(project.repoCount, "repository", "repositories")} · {count(project.issueCount, "gitlib issue", "gitlib issues")}
-              {project.issueCount > 0 ? ` (${project.openIssueCount} open)` : ""}
-            </p>
-          </div>
-        </li>
-      ))}
+      {projects.map((project) => {
+        // An archived project is put away, so it shows no progress to chase.
+        const next = project.archived ? null : nextMilestone(project.milestones);
+        return (
+          // The link's ::after covers the row, so the whole row opens the project: a big target on a touch screen.
+          <li key={project.id} className="relative flex items-start gap-3 py-3">
+            {project.archived ? (
+              <Archive className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-label="Archived" />
+            ) : (
+              <FolderKanban className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            )}
+            <div className="grid min-w-0 flex-1 gap-1.5">
+              <div>
+                <Link
+                  to="/projects/$id"
+                  params={{ id: String(project.id) }}
+                  className={
+                    project.archived
+                      ? "font-medium break-words text-muted-foreground outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                      : "font-medium break-words outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                >
+                  {project.name}
+                </Link>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {count(project.repoCount, "repository", "repositories")} · {count(project.issueCount, "gitlib issue", "gitlib issues")}
+                  {project.issueCount > 0 ? ` (${project.openIssueCount} open)` : ""}
+                </p>
+              </div>
+              {project.archived ? null : <StatusBar counts={project.statusCounts} className="h-1.5 max-w-sm" />}
+              {next ? (
+                <p className="flex items-start gap-1.5 text-xs" data-testid="project-list-next-milestone">
+                  <Flag className="mt-px size-3.5 shrink-0 text-muted-foreground" aria-label="Next milestone" />
+                  <span className="min-w-0 break-words">
+                    <NextMilestoneText next={next} />
+                  </span>
+                </p>
+              ) : null}
+            </div>
+            <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground sm:hidden" aria-hidden />
+          </li>
+        );
+      })}
     </ul>
   );
 }

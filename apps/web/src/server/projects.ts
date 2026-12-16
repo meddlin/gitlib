@@ -1,13 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
-import { MAX_PROJECT_NAME_LENGTH, type ProjectRemote, type ProjectRepo, type RepoRecord } from "@gitlib/core";
+import { MAX_PROJECT_NAME_LENGTH, type IssueStatus, type ProjectRemote, type ProjectRepo, type RepoRecord } from "@gitlib/core";
 import type { CatalogEntry, RemoteProvider } from "#/lib/catalog";
+import { statusCounts } from "#/lib/project-status";
 import { buildCatalog } from "./catalog.server";
 import { getApp, loadRepositories } from "./gitlib.server";
 import type { EpicLimits, EpicView } from "./epics";
 import { epicLimits, epicViews } from "./epics.server";
 import type { MilestoneLimits, MilestoneView } from "./milestones";
 import { milestoneLimits, milestoneViews } from "./milestones.server";
-import { toView, type LocalIssueView, type PlanningRepoOption } from "./planning";
+import { toView, type IssueLimits, type LocalIssueView, type PlanningRepoOption } from "./planning";
+import { issueLimits } from "./planning.server";
 
 export interface ProjectRepoView {
   /** The planning repo's id, which stays the same when the repo moves. */
@@ -46,6 +48,10 @@ export interface ProjectSummary {
   repoCount: number;
   openIssueCount: number;
   issueCount: number;
+  /** Its issues by board status, a closed one counting as done (see `statusCounts`). */
+  statusCounts: Record<IssueStatus, number>;
+  /** Unarchived milestones, soonest due first, for the next one to show (see `nextMilestone`). */
+  milestones: MilestoneView[];
 }
 
 export interface ProjectsView {
@@ -68,6 +74,8 @@ export interface ProjectDetail {
   /** Repos GitHub or GitLab list that are not cloned and not yet in the project. */
   availableRemotes: AvailableRemote[];
   issues: LocalIssueView[];
+  /** For the new-issue form. */
+  issueLimits: IssueLimits;
   /** Issues in no project, which can be added. */
   unassignedIssues: LocalIssueView[];
   /** Soonest due date first, then milestones with no due date; archived ones included (see `MilestoneView.archived`). */
@@ -108,6 +116,8 @@ export const getProjects = createServerFn({ method: "GET" }).handler(async (): P
         repoCount: project.repoPaths.length + project.remotes.length,
         issueCount: inProject.length,
         openIssueCount: inProject.filter((issue) => issue.state === "open").length,
+        statusCounts: statusCounts(inProject),
+        milestones: milestoneViews(app.listMilestones(project.id), inProject),
       };
     }),
     nameLimit: nameLimit(),
@@ -176,6 +186,7 @@ export const getProjectDetail = createServerFn({ method: "GET" })
         .filter((repo) => !repo.isWorktree && !project.repoPaths.includes(repo.relativePath))
         .map(({ relativePath, name }) => ({ relativePath, name })),
       issues: issues.filter((issue) => issue.projectId === project.id).map((issue) => toView(issue, repos)),
+      issueLimits: issueLimits(),
       unassignedIssues: issues
         .filter((issue) => issue.projectId === null && !issue.archived)
         .map((issue) => toView(issue, repos)),

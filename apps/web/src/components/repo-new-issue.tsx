@@ -105,7 +105,7 @@ export function RepoNewIssue({ relativePath }: { relativePath: string }) {
             onChange={(event) => setBody(event.target.value)}
             maxLength={limits.body}
             rows={8}
-            className="max-h-80 font-mono text-sm"
+            className="max-h-80 font-mono md:text-sm"
             placeholder="Optional. Markdown is supported."
           />
         </div>

@@ -76,6 +76,13 @@ export interface NewLocalIssue {
   repoPath: string;
   title: string;
   body: string;
+  /**
+   * Files the issue under this project as it is created, adding its repo to the project when it is not in it yet
+   * (as `setIssueProject` does). Omitted or null: no project.
+   */
+  projectId?: number | null;
+  /** Puts the issue in this milestone as it is created. It must be a milestone of `projectId`. */
+  milestoneId?: number | null;
 }
 
 export interface LocalIssueChanges {
