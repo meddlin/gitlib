@@ -13,19 +13,24 @@ covers the GitLab pipeline and how to set up a push mirror so GitLab sends every
 | `test`     | `npm test`, with a JUnit report that the MR page shows                                             |
 | `opengrep` | `scripts/ci/opengrep-scan.sh`: opengrep with the community rules; fails on ERROR-severity findings |
 
-- **Runner.** The jobs carry the tags `macos` and `arm64`, which match the self-hosted macOS shell runner, and that
-  runner doesn't take untagged jobs. A new runner needs those tags, or change `default.tags` in `.gitlab-ci.yml`.
-  The runner's own Node is too old, so the Node jobs load Node 24 with nvm (`~/.nvm`) when it is there.
+- **Runner.** The jobs carry the tags `linux` and `docker`, which match the Linux runner that uses the Docker
+  executor. They run in `node:24-trixie`, pinned by digest in `default.image`. To move to a newer image, look up the
+  tag's current digest and replace both the tag and the digest. npm's download cache is kept in GitLab's cache, keyed
+  on `package-lock.json`.
 - **opengrep.** The script pins the opengrep release and checks its SHA-256 against the digest GitHub publishes for
-  the release asset. It also pins the [opengrep-rules](https://github.com/opengrep/opengrep-rules) commit. Both are
-  cached under `~/.cache/gitlib-ci` on the runner. WARNING and INFO findings (mostly style) don't fail the job. They
-  go into the job artifacts: `gl-sast-report.json` (GitLab SAST format), `opengrep.sarif`, `opengrep.json` and
-  `opengrep.txt`. To upgrade, change `OPENGREP_VERSION` and the three digests at the top of the script. The comment
-  there gives the `gh` command that prints the digests. Run the script from the repo root to scan locally.
-- **Slow release downloads.** Downloads from GitHub releases are sometimes very slow. If you already have the same
-  opengrep release installed, copy it to `~/.cache/gitlib-ci/opengrep-<version>/<asset>` (for example
-  `opengrep-v1.14.1/opengrep_osx_arm64`) on the runner. The script checks the copy's SHA-256 and uses it instead of
-  downloading.
+  the release asset. It also pins the [opengrep-rules](https://github.com/opengrep/opengrep-rules) commit. In CI,
+  both are kept in GitLab's cache (`.cache/opengrep`). The cache key comes from the script, so changing a pinned
+  version starts a fresh download. WARNING and INFO findings (mostly style) don't fail the job. They go into the job
+  artifacts: `gl-sast-report.json` (GitLab SAST format), `opengrep.sarif`, `opengrep.json` and `opengrep.txt`. To
+  upgrade, change `OPENGREP_VERSION` and the three digests at the top of the script. The comment there gives the
+  `gh` command that prints the digests.
+- **Slow release downloads.** Downloads from GitHub releases are sometimes very slow from this network. The first
+  `opengrep` run (or the first after an upgrade or a cleared cache) may then take most of the hour the job allows.
+  Later runs take the binary from the cache.
+- **Scanning locally.** Run `scripts/ci/opengrep-scan.sh` from the repo root (it needs curl, git and jq). It keeps the
+  binary and rules in `~/.cache/gitlib-ci`. If you already have the same opengrep release installed, copy it to
+  `~/.cache/gitlib-ci/opengrep-<version>/<asset>` (for example `opengrep-v1.14.1/opengrep_osx_arm64`). The script
+  checks the copy's SHA-256 and uses it instead of downloading.
 - **Making the build required.** In the project, go to **Settings > Merge requests > Merge checks** and tick
   **Pipelines must succeed**. An MR then can't merge until `build`, `test` and `opengrep` pass.
 

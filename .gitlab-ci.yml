@@ -3,8 +3,7 @@
 #   test      unit tests, with a JUnit report that the MR page shows
 #   opengrep  static analysis (scripts/ci/opengrep-scan.sh); fails on ERROR-severity findings
 #
-# The jobs target the self-hosted macOS shell runner (tags macos, arm64). It doesn't take untagged jobs, so a
-# job without those tags waits forever. Node comes from nvm on that host, because its system Node is too old.
+# The jobs run on the Linux Docker runner (tags linux, docker) in a Node 24 image pinned by digest.
 # .github/workflows/ci.yml runs the same build and tests on GitHub.
 
 workflow:
@@ -21,30 +20,26 @@ workflow:
 stages: [build, test]
 
 default:
-  tags: [macos, arm64]
+  # node:24-trixie (Node 24.24.0). The full image, not -slim: the tests run git, and opengrep-scan.sh needs curl.
+  image: node:24-trixie@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d
+  tags: [linux, docker]
   interruptible: true
   timeout: 15 minutes
 
 variables:
-  # The runner starts from launchd with no locale, and opengrep fails to read its rules without UTF-8.
-  LANG: en_US.UTF-8
-  LC_ALL: en_US.UTF-8
-  NODE_MAJOR: "24"
+  # Debian images set no locale, and opengrep fails to read its rules without UTF-8.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
   npm_config_audit: "false"
   npm_config_fund: "false"
 
 .node:
+  cache:
+    key:
+      files: [package-lock.json]
+    paths: [.npm/]
   before_script:
-    - |
-      if [ -s "$HOME/.nvm/nvm.sh" ]; then
-        . "$HOME/.nvm/nvm.sh"
-        nvm use "$NODE_MAJOR" >/dev/null || nvm install "$NODE_MAJOR"
-      fi
-    - >-
-      node -e 'const major = +process.versions.node.split(".")[0];
-      if (major < +process.env.NODE_MAJOR) { console.error(`Node ${process.version} is older than ${process.env.NODE_MAJOR}`); process.exit(1); }'
-    - echo "node $(node --version), npm $(npm --version)"
-    - npm ci --prefer-offline
+    - npm ci --cache .npm --prefer-offline
 
 build:
   stage: build
@@ -69,6 +64,21 @@ test:
 opengrep:
   stage: test
   needs: []
+  # The first run downloads opengrep (about 40 MB) from GitHub releases, which has been very slow from this
+  # network. The cache keeps it for later runs, and its key changes when the script (and so the pinned
+  # version) does.
+  timeout: 1 hour
+  variables:
+    OPENGREP_CACHE_DIR: $CI_PROJECT_DIR/.cache/opengrep
+  cache:
+    key:
+      files: [scripts/ci/opengrep-scan.sh]
+      prefix: opengrep
+    paths: [.cache/opengrep/]
+    # Save it even when the scan fails on findings, so a slow download isn't repeated.
+    when: always
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends jq >/dev/null
   script:
     - scripts/ci/opengrep-scan.sh
   artifacts:
