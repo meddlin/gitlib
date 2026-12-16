@@ -254,7 +254,7 @@ function useAct(onChanged: () => void): { act: Act; error: string | null; busy: 
 export function StatementDialog({ issue, copy, onChanged, children }: { issue: DependencyIssue; copy: string | null; onChanged: () => void; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<VexStatus>("not_affected");
-  const [justification, setJustification] = useState<VexJustification | "">("vulnerable_code_not_in_execute_path");
+  const [justification, setJustification] = useState<VexJustification | "">("");
   const [reason, setReason] = useState("");
   const [from, setFrom] = useState("");
   const [until, setUntil] = useState("");
@@ -264,7 +264,7 @@ export function StatementDialog({ issue, copy, onChanged, children }: { issue: D
   function reset(next: boolean) {
     if (next) {
       setStatus("not_affected");
-      setJustification("vulnerable_code_not_in_execute_path");
+      setJustification("");
       setReason("");
       setFrom("");
       setUntil("");
