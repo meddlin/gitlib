@@ -214,9 +214,10 @@ export function renderScanResults(results: CopyScanResults): string {
     const state = commit.state === "vulnerable" ? `${plural(commit.packages.length, "vulnerable package")}` : STATE_WORDS[commit.state];
     lines.push("", `${names} @ ${short(commit.commit)}  ${state}`);
     if (commit.sbom) {
-      const packages = commit.sbom.componentCount - commit.sbom.unmatchableCount;
+      const packages = commit.sbom.componentCount - commit.sbom.unmatchableCount - commit.sbom.projectCount;
+      const own = commit.sbom.projectCount > 0 ? `, ${commit.sbom.projectCount} of the repository's own (not matched)` : "";
       lines.push(
-        `  SBOM ${digest(commit.sbom.sha256)}: ${plural(packages, "package")}${commit.sbom.unmatchableCount > 0 ? `, ${commit.sbom.unmatchableCount} that can't be matched` : ""}; ${commit.observation?.generator.name ?? commit.sbom.generator.name} ${commit.observation?.generator.version ?? commit.sbom.generator.version}, ${commit.observation?.recordedAt ?? commit.sbom.recordedAt}`,
+        `  SBOM ${digest(commit.sbom.sha256)}: ${plural(packages, "package")}${commit.sbom.unmatchableCount > 0 ? `, ${commit.sbom.unmatchableCount} that can't be matched` : ""}${own}; ${commit.observation?.generator.name ?? commit.sbom.generator.name} ${commit.observation?.generator.version ?? commit.sbom.generator.version}, ${commit.observation?.recordedAt ?? commit.sbom.recordedAt}`,
       );
     } else if (commit.lastAttempt?.outcome === "failed") {
       lines.push(`  last scan failed ${commit.lastAttempt.endedAt ?? commit.lastAttempt.startedAt}: ${commit.lastAttempt.reason}`);
@@ -257,6 +258,7 @@ function scanResultsToDict(results: CopyScanResults): Record<string, unknown> {
             sha256: commit.sbom.sha256,
             components: commit.sbom.componentCount,
             unmatchable: commit.sbom.unmatchableCount,
+            projects: commit.sbom.projectCount,
             generator: commit.observation?.generator ?? commit.sbom.generator,
             recorded_at: commit.observation?.recordedAt ?? commit.sbom.recordedAt,
           }

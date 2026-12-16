@@ -4,7 +4,8 @@
 // is, by `purlOsvKey`, which is how the match run itself chose its purl. A finding can be several components: the same
 // package and version in two lockfiles (Syft lists one component per lockfile), or two builds of one version. Each is its
 // own occurrence, and those in different manifests sort into different issues (identities decision 3). A finding with no
-// matching component is kept as one occurrence with no manifest, keyed by the matcher's own name for the package.
+// matching component is kept as one occurrence with no manifest, keyed by the matcher's own name for the package. The
+// repository's own packages (`SbomComponent.project`) are never matched, so a finding is never tied to one of them.
 //
 // Occurrences are content-keyed, like the SBOM: every commit of the lineage whose SBOM it is has it, and a re-match that
 // reports it again is the same occurrence.
@@ -49,11 +50,11 @@ export const dependencyOccurrenceParts = (occurrence: DependencyOccurrence): Rec
   package: occurrence.issue.parts.package,
 });
 
-/** Components by the `osvPackageKey` of their purl. */
+/** Components by the `osvPackageKey` of their purl, the repository's own left out. */
 function componentIndex(components: readonly SbomComponent[]): Map<string, SbomComponent[]> {
   const index = new Map<string, SbomComponent[]>();
   for (const component of components) {
-    const key = component.purl === null ? null : purlOsvKey(component.purl);
+    const key = component.purl === null || component.project ? null : purlOsvKey(component.purl);
     if (key === null) continue;
     index.set(key, [...(index.get(key) ?? []), component]);
   }
@@ -69,7 +70,9 @@ export function dependencyOccurrences(
 ): DependencyOccurrence[] {
   const index = componentIndex(components);
   const byPurl = new Map<string, SbomComponent[]>();
-  for (const component of components) if (component.purl !== null) byPurl.set(component.purl, [...(byPurl.get(component.purl) ?? []), component]);
+  for (const component of components) {
+    if (component.purl !== null && !component.project) byPurl.set(component.purl, [...(byPurl.get(component.purl) ?? []), component]);
+  }
 
   const out = new Map<string, DependencyOccurrence>();
   for (const finding of findings) {

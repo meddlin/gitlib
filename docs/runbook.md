@@ -297,7 +297,10 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
 `gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does two jobs:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
-  clean copy of that commit (never the working folder: uncommitted files and build output are not in it).
+  clean copy of that commit (never the working folder: uncommitted files and build output are not in it). The
+  repository's own packages (a lockfile's root project, workspace members, packages built from a directory of the
+  repository) are marked: they stay in the SBOM but are not matched, because an advisory for a public package of the
+  same name is not about them.
 - **Match**: [OSV-Scanner](https://github.com/google/osv-scanner) over an SBOM, offline, against OSV database snapshots
   the runner keeps. Every result names the snapshot of each ecosystem it was matched against (SHA-256 of OSV's
   `all.zip` and when it was downloaded), and lists any ecosystem it had no database for as *unchecked*, so "no

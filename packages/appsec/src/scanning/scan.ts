@@ -478,7 +478,13 @@ async function scanCommit(
     const sbom = normaliseSbom(result.sbom);
     const written = db.finish(start, "ok", {
       source: `${result.tool.name} ${result.tool.version}`,
-      detail: { ...base, sbom: sbom.sha256, components: sbom.components.length, unmatchable: sbom.unmatchableCount },
+      detail: {
+        ...base,
+        sbom: sbom.sha256,
+        components: sbom.components.length,
+        unmatchable: sbom.unmatchableCount,
+        ...(sbom.projectCount > 0 ? { projects: sbom.projectCount } : {}),
+      },
       write: (facts) => {
         const stored = writeSbom(facts, sbom, result.tool);
         facts.insert(SBOM_OBSERVATIONS.table, {

@@ -1,4 +1,4 @@
-import type { CycloneDxDocument, MatchResult, OsvDatabase, SbomResult, UncheckedEcosystem } from "../src/index.js";
+import { PROJECT_PROPERTY, type CycloneDxDocument, type MatchResult, type OsvDatabase, type SbomResult, type UncheckedEcosystem } from "../src/index.js";
 import { COMMIT, DB_SHA, SBOM_RESULT } from "./scan-runner-fixtures.js";
 
 export interface FixtureComponent {
@@ -10,7 +10,15 @@ export interface FixtureComponent {
   licenses?: string[];
   hashes?: { alg: string; content: string }[];
   components?: FixtureComponent[];
+  /** The scan runner's evidence that this is the repository's own package (`PROJECT_PROPERTY`). */
+  project?: string;
+  /** The components this one depends on, for the document's `dependencies`. */
+  dependsOn?: Pick<FixtureComponent, "name" | "purl">[];
 }
+
+/** The bom-ref `syftDocument` gives a component in run `run`. */
+export const bomRefOf = (component: Pick<FixtureComponent, "purl" | "name">, run = 1) =>
+  `${component.purl ?? component.name}?package-id=${run}${component.name.length}`;
 
 /**
  * A document shaped like Syft's CycloneDX output. `run` changes what Syft changes from run to run (serial number,
@@ -18,7 +26,7 @@ export interface FixtureComponent {
  */
 export function syftDocument(components: FixtureComponent[], run = 1): CycloneDxDocument {
   const encode = (component: FixtureComponent): Record<string, unknown> => ({
-    "bom-ref": `${component.purl ?? component.name}?package-id=${run}${component.name.length}`,
+    "bom-ref": bomRefOf(component, run),
     type: component.type ?? "library",
     name: component.name,
     ...(component.version ? { version: component.version } : {}),
@@ -28,10 +36,15 @@ export function syftDocument(components: FixtureComponent[], run = 1): CycloneDx
     properties: [
       { name: "syft:package:foundBy", value: `cataloger-run-${run}` },
       ...(component.locations ?? []).map((value, index) => ({ name: `syft:location:${index}:path`, value })),
+      ...(component.project ? [{ name: PROJECT_PROPERTY, value: component.project }] : []),
     ],
     ...(component.components ? { components: component.components.map(encode) } : {}),
   });
   const list = components.map(encode);
+  const all = (items: FixtureComponent[]): FixtureComponent[] => items.flatMap((item) => [item, ...all(item.components ?? [])]);
+  const dependencies = all(components)
+    .filter((component) => component.dependsOn)
+    .map((component) => ({ ref: bomRefOf(component, run), dependsOn: component.dependsOn!.map((dependency) => bomRefOf(dependency, run)) }));
   return {
     $schema: "http://cyclonedx.org/schema/bom-1.6.schema.json",
     bomFormat: "CycloneDX",
@@ -44,7 +57,7 @@ export function syftDocument(components: FixtureComponent[], run = 1): CycloneDx
       component: { "bom-ref": `source-${run}`, type: "file", name: "octo/demo", version: COMMIT },
     },
     components: run % 2 === 0 ? list.reverse() : list,
-    dependencies: [],
+    dependencies,
   };
 }
 
@@ -61,6 +74,33 @@ export const PROJECT: FixtureComponent[] = [
   },
   { name: "debian", version: "12", type: "operating-system" },
   { name: "/package.json", type: "file", hashes: [{ alg: "SHA-1", content: "1".repeat(40) }] },
+];
+
+/**
+ * An npm project whose package-lock.json lists the project itself, as Syft 1.57.2 does (`"name": "api"` gives
+ * pkg:npm/api@1.0.0 from the javascript-lock-cataloger, at the lockfile's location), marked by the scan runner; and a
+ * Cargo path crate, which Syft lists without a purl.
+ */
+export const API_ROOT: FixtureComponent = {
+  name: "api",
+  version: "1.0.0",
+  purl: "pkg:npm/api@1.0.0",
+  locations: ["/services/api/package-lock.json"],
+  licenses: ["MIT"],
+  project: "package-lock.json: the root project, a workspace or a local directory",
+  dependsOn: [{ name: "lodash", purl: "pkg:npm/lodash@4.17.20" }],
+};
+export const SERVER_CRATE: FixtureComponent = {
+  name: "server",
+  version: "0.1.0",
+  locations: ["/rust/server/Cargo.lock"],
+  project: "Cargo.lock: a path crate, with no source",
+};
+export const PROJECT_WITH_ROOTS: FixtureComponent[] = [
+  API_ROOT,
+  { name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", locations: ["/services/api/package-lock.json"], licenses: ["MIT"] },
+  SERVER_CRATE,
+  { name: "smallvec", version: "1.6.0", purl: "pkg:cargo/smallvec@1.6.0", locations: ["/rust/server/Cargo.lock"] },
 ];
 
 export function sbomResult(sbom: CycloneDxDocument, jobId = "sbom-1"): SbomResult {

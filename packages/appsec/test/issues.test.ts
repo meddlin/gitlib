@@ -199,6 +199,30 @@ describe("dependency issues", () => {
     expect(manifestOf([])).toBe("");
   });
 
+  it("are never one of the repository's own packages, even one that shares a purl with a dependency", () => {
+    const component = (position: number, locations: string[], project: boolean): SbomComponent => ({
+      position,
+      type: "library",
+      purl: "pkg:npm/api@1.0.0",
+      package: "pkg:npm/api",
+      packageVersion: "pkg:npm/api@1.0.0",
+      ecosystem: "npm",
+      rawPurl: null,
+      name: "api",
+      version: "1.0.0",
+      hashes: [],
+      locations,
+      licenses: [],
+      project,
+    });
+    // services/api is the project named "api"; services/web depends on the public package of the same name.
+    const components = [component(0, ["/services/api/package-lock.json"], true), component(1, ["/services/web/package-lock.json"], false)];
+    const occurrences = dependencyOccurrences("a".repeat(40), "b".repeat(64), components, [
+      { advisoryId: "MAL-2025-1", advisoryModified: null, ecosystem: "npm", packageName: "api", packageVersion: "1.0.0", purl: "pkg:npm/api@1.0.0" },
+    ]);
+    expect(occurrences.map((occurrence) => [occurrence.position, occurrence.issue.parts.manifest])).toEqual([[1, "services/web/package-lock.json"]]);
+  });
+
   it("are sorted when the scan schedule starts, for findings recorded before issues existed", async () => {
     const { copy } = await scanned();
     // Simulate findings never sorted: a fresh home where the scan happened but no sort ran is not reachable from here,

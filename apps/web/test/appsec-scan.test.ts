@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HealthResponse, JobEvent, JobRequest, JobResult, JobStatus, OsvStatus, ScanRunner } from "@gitlib/appsec";
+import { PROJECT_PROPERTY, type HealthResponse, type JobEvent, type JobRequest, type JobResult, type JobStatus, type OsvStatus, type ScanRunner } from "@gitlib/appsec";
 import { createApplication, type GitLibApp } from "@gitlib/core";
 import { applyAppsecEnabled } from "../src/server/appsec.server";
 import {
@@ -43,7 +43,10 @@ const DB = {
   feedNewest: null,
 };
 
-/** A scan runner in memory: Syft lists lodash 4.17.20 and a vendored file; OSV-Scanner knows one lodash advisory. */
+/**
+ * A scan runner in memory: Syft lists the project itself (marked by the runner, as package-lock.json's root is), lodash
+ * 4.17.20 and a vendored file; OSV-Scanner knows one lodash advisory.
+ */
 class FakeRunner implements ScanRunner {
   readonly submitted: JobRequest[] = [];
   private readonly results = new Map<string, JobResult>();
@@ -65,6 +68,16 @@ class FakeRunner implements ScanRunner {
               bomFormat: "CycloneDX",
               specVersion: "1.6",
               components: [
+                {
+                  type: "library",
+                  name: "widget",
+                  version: "1.0.0",
+                  purl: "pkg:npm/widget@1.0.0",
+                  properties: [
+                    { name: "syft:location:0:path", value: "/package-lock.json" },
+                    { name: PROJECT_PROPERTY, value: "package-lock.json: the root project, a workspace or a local directory" },
+                  ],
+                },
                 { type: "library", name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", properties: [{ name: "syft:location:0:path", value: "/package-lock.json" }] },
                 { type: "library", name: "vendored", version: "1.0", properties: [{ name: "syft:location:0:path", value: "/vendor/lib.so" }] },
               ],
@@ -180,13 +193,17 @@ describe("scanning from the web app", () => {
       [["v1.0"], "vulnerable"],
     ]);
     const tip = tab.commits[0]!;
-    expect(tip.sbom).toMatchObject({ generator: "syft 1.57.2", components: 2, unmatchable: 1 });
+    expect(tip.sbom).toMatchObject({ generator: "syft 1.57.2", components: 3, unmatchable: 1, projects: 1 });
     expect(tip.match).toMatchObject({ matcher: "osv-scanner 2.7.1", complete: true, databases: [{ ecosystem: "npm", sha256: DB.sha256, downloadedAt: DB.downloadedAt }] });
     expect(tip.packages[0]!.vulnerabilities[0]!.advisories.map((advisory) => advisory.id)).toEqual(["GHSA-35jh-r3h4-6jhm"]);
 
     const sbom = buildSbomPackages(tip.sbom!.sha256, app);
     expect(sbom.packages.map((pkg) => pkg.purl)).toEqual(["pkg:npm/lodash@4.17.20"]);
     expect(sbom.unmatchable).toEqual([expect.objectContaining({ name: "vendored", locations: ["/vendor/lib.so"] })]);
+    expect(sbom.projects).toEqual([{ name: "widget", version: "1.0.0", purl: "pkg:npm/widget@1.0.0", locations: ["/package-lock.json"] }]);
+    // The project itself was not sent to the matcher.
+    const match = runner.submitted.find((request) => request.type === "match");
+    expect(JSON.stringify(match)).not.toContain("pkg:npm/widget@1.0.0");
   });
 
   it("shows dependency issues on both pages, and records triage from the web as the person who did it", async () => {

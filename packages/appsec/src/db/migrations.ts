@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { GitLibError } from "@gitlib/core";
-import { DEPENDENCIES_SCHEMA_SQL } from "../dependencies/schema.js";
+import { DEPENDENCIES_SCHEMA_SQL, PROJECT_COMPONENTS_SQL } from "../dependencies/schema.js";
 import { ISSUES_SCHEMA_SQL } from "../issues/schema.js";
 import { SCANNING_SCHEMA_SQL } from "../scanning/schema.js";
 import {
@@ -255,6 +255,13 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
     version: 5,
     name: "issues, occurrence links and triage (E5 step 5, E6)",
     sql: ISSUES_SCHEMA_SQL,
+  },
+  // ---- The repository's own packages in SBOMs (lockfile roots, workspace members, local directories): marked by the
+  // scan runner, kept in the SBOM, left out of matching. Whichever parallel branch merges second renumbers.
+  {
+    version: 6,
+    name: "the repository's own packages in SBOMs",
+    sql: PROJECT_COMPONENTS_SQL,
   },
 ];
 

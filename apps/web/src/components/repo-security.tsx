@@ -277,8 +277,9 @@ function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
     <div className="grid gap-1" data-testid="sbom">
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         <span>
-          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable} packages
-          {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
+          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects} packages
+          {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}
+          {sbom.projects > 0 ? `, ${sbom.projects} of the repository's own` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
         </span>
         <Button type="button" variant="ghost" size="xs" onClick={toggle} aria-expanded={open}>
           {open ? "Hide packages" : "Show packages"}
@@ -306,6 +307,22 @@ function SbomPackages({ packages }: { packages: SbomPackagesView }) {
           <p className="text-muted-foreground">No package URL, so no advisory database can be asked about these: they are never counted as clean.</p>
           <ul className="grid gap-0.5 pl-4">
             {packages.unmatchable.map((component, index) => (
+              <li key={index} className="font-mono">
+                {component.name}
+                {component.version ? ` ${component.version}` : ""} <span className="text-muted-foreground">{component.locations.join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {packages.projects.length > 0 ? (
+        <div className="grid gap-1">
+          <p className="font-medium">The repository's own ({packages.projects.length})</p>
+          <p className="text-muted-foreground">
+            Lockfile roots, workspace members and packages built from a directory of the repository. Advisories name public packages, so these are not matched.
+          </p>
+          <ul className="grid gap-0.5 pl-4">
+            {packages.projects.map((component, index) => (
               <li key={index} className="font-mono">
                 {component.name}
                 {component.version ? ` ${component.version}` : ""} <span className="text-muted-foreground">{component.locations.join(", ")}</span>

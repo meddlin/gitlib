@@ -159,7 +159,8 @@ export interface CommitScanView {
   commit: string;
   refs: { name: string; kind: "branch" | "tag" }[];
   state: CommitState;
-  sbom: { sha256: string; generator: string; components: number; unmatchable: number; recordedAt: string } | null;
+  /** `projects`: the repository's own packages (lockfile roots, workspace members), which are not matched. */
+  sbom: { sha256: string; generator: string; components: number; unmatchable: number; projects: number; recordedAt: string } | null;
   match: {
     matcher: string;
     outcome: string;
@@ -239,6 +240,7 @@ function commitView(commit: CommitScan): CommitScanView {
           generator: `${commit.observation?.generator.name ?? commit.sbom.generator.name} ${commit.observation?.generator.version ?? commit.sbom.generator.version}`,
           components: commit.sbom.componentCount,
           unmatchable: commit.sbom.unmatchableCount,
+          projects: commit.sbom.projectCount,
           recordedAt: commit.observation?.recordedAt ?? commit.sbom.recordedAt,
         }
       : null,
@@ -358,6 +360,8 @@ export interface SbomPackagesView {
   packages: { name: string; version: string | null; purl: string; ecosystem: string | null; licenses: string[]; locations: string[] }[];
   /** Components with no purl: the matcher cannot look them up, so they are never "clean". */
   unmatchable: { name: string; version: string | null; type: string; locations: string[]; rawPurl: string | null }[];
+  /** The repository's own packages (lockfile roots, workspace members, local directories): kept, not matched. */
+  projects: { name: string; version: string | null; purl: string | null; locations: string[] }[];
 }
 
 /** An SBOM's components, loaded when a page opens them (an SBOM can list thousands). */
@@ -366,12 +370,17 @@ export function buildSbomPackages(sha256: string, app: GitLibApp = getApp()): Sb
   return {
     sha256,
     packages: components.flatMap((component) =>
-      component.purl === null
+      component.purl === null || component.project
         ? []
         : [{ name: component.name, version: component.version, purl: component.purl, ecosystem: component.ecosystem, licenses: component.licenses, locations: component.locations }],
     ),
     unmatchable: components.flatMap((component) =>
-      component.purl === null ? [{ name: component.name, version: component.version, type: component.type, locations: component.locations, rawPurl: component.rawPurl }] : [],
+      component.purl === null && !component.project
+        ? [{ name: component.name, version: component.version, type: component.type, locations: component.locations, rawPurl: component.rawPurl }]
+        : [],
+    ),
+    projects: components.flatMap((component) =>
+      component.project ? [{ name: component.name, version: component.version, purl: component.purl, locations: component.locations }] : [],
     ),
   };
 }
