@@ -5,7 +5,8 @@ import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { RelativeTime } from "#/components/relative-time";
 import { CodeText } from "#/components/watched-repos";
-import { SEVERITY_ORDER, SeverityBadge, severityLabel, shortCommit, StateBadge, VulnerabilityLabel } from "#/components/appsec-findings";
+import { shortCommit, StateBadge } from "#/components/appsec-findings";
+import { OpenIssues } from "#/components/appsec-issues";
 import { getSecurityOverview, scanNow, type CoverageRowView, type ScheduleView, type SecurityOverviewView } from "#/server/appsec-scan";
 
 /** While anything is scanning, the page looks again this often. */
@@ -15,7 +16,7 @@ const isBusy = (schedule: ScheduleView, coverage: readonly CoverageRowView[]) =>
   schedule.scanNow !== null || schedule.running !== null || coverage.some((row) => row.scanning !== null);
 
 /**
- * The Security page's findings: the vulnerable packages at every watched repository's default-branch tip, by
+ * The Security page's findings: the open issues at every watched repository's default-branch tip, by kind and
  * severity, the ecosystems that could not be checked, and coverage (when each repository was last scanned, what
  * failed, what can't be scanned). Loaded after the page renders; while a scan runs it refreshes itself.
  */
@@ -35,11 +36,12 @@ export function SecurityOverview() {
   useEffect(load, [load]);
 
   const busy = view ? isBusy(view.schedule, view.coverage) : false;
+  const sorting = (view?.issues.unsorted ?? 0) > 0;
   useEffect(() => {
-    if (!busy) return;
+    if (!busy && !sorting) return;
     const timer = setInterval(load, POLL_MS);
     return () => clearInterval(timer);
-  }, [busy, load]);
+  }, [busy, sorting, load]);
 
   async function startScan() {
     setStarting(true);
@@ -75,7 +77,8 @@ export function SecurityOverview() {
           {error}
         </p>
       ) : null}
-      <VulnerablePackages view={view} />
+      <UncheckedEcosystems view={view} />
+      <OpenIssues overview={view.issues} />
       <Coverage rows={view.coverage} />
     </div>
   );
@@ -132,94 +135,23 @@ function ScheduleLine({ schedule, watched, busy, starting, onScan }: { schedule:
   );
 }
 
-function VulnerablePackages({ view }: { view: SecurityOverviewView }) {
-  const scannedTips = view.coverage.filter((row) => row.tip && row.tip.state !== "not-scanned" && row.tip.state !== "scan-failed").length;
-  const notCovered = view.coverage.filter((row) => row.tip?.state !== "clean" && row.tip?.state !== "vulnerable");
+/** Ecosystems a tip's newest match run could not check: their packages were not looked up, so not finding issues there means nothing. */
+function UncheckedEcosystems({ view }: { view: SecurityOverviewView }) {
+  if (view.unchecked.length === 0) return null;
   return (
-    <section className="grid gap-3" aria-labelledby="vulnerable-heading">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h2 id="vulnerable-heading" className="text-lg font-semibold tracking-tight">
-            Vulnerable packages
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            At each watched repository's default-branch tip. Tags are on each repository's Security tab. One vulnerability can have several advisory ids
-            (CVE, GHSA, …); it is shown once, by its CVE when it has one.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5" aria-label="By severity">
-          {SEVERITY_ORDER.filter((level) => view.bySeverity[level] > 0).map((level) => (
-            <span key={level} className="inline-flex items-center gap-1 text-xs">
-              <SeverityBadge level={level} /> {view.bySeverity[level]}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      {view.unchecked.length > 0 ? (
-        <div role="status" className="grid gap-1 border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-sm" data-testid="unchecked-ecosystems">
-          <p className="inline-flex items-start gap-2 font-medium">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-            Not checked: the scan runner had no advisory database for these, so their packages were not looked up.
-          </p>
-          <ul className="ml-6 list-disc text-xs">
-            {view.unchecked.map((item) => (
-              <li key={item.ecosystem}>
-                <span className="font-medium">{item.ecosystem}</span> ({item.reasons.join("; ")}) in {item.repos.map((repo) => repo.path).join(", ")}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {view.packages.length === 0 ? (
-        <p className="border-y py-6 text-center text-sm text-muted-foreground">
-          {scannedTips === 0
-            ? "Nothing has been scanned and matched yet."
-            : notCovered.length === 0
-              ? "No known vulnerabilities at any watched default-branch tip."
-              : `No vulnerable packages found so far. ${notCovered.length} of ${view.coverage.length} ${view.coverage.length === 1 ? "repository is" : "repositories are"} not fully checked: see Coverage.`}
-        </p>
-      ) : (
-        <div className="grid gap-4">
-          {SEVERITY_ORDER.filter((level) => view.bySeverity[level] > 0).map((level) => (
-            <div key={level} className="grid gap-1">
-              <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                {severityLabel(level)} ({view.bySeverity[level]})
-              </h3>
-              <ul className="divide-y border-y" aria-label={`${severityLabel(level)} severity`}>
-                {view.packages
-                  .filter((item) => item.vulnerability.severity.level === level)
-                  .map((item) => (
-                    <li
-                      key={`${item.ecosystem}/${item.name}@${item.version}/${item.vulnerability.ids[0]}`}
-                      className="grid gap-1 py-2 sm:grid-cols-[14rem_minmax(0,1fr)_12rem] sm:gap-4"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-mono text-sm font-medium" title={item.purl ?? undefined}>
-                          {item.name} <span className="text-muted-foreground">{item.version}</span>
-                        </p>
-                        <p className="text-xs text-muted-foreground">{item.ecosystem}</p>
-                      </div>
-                      <div className="flex min-w-0 items-start gap-2">
-                        <SeverityBadge level={item.vulnerability.severity.level} score={item.vulnerability.severity.score} />
-                        <VulnerabilityLabel vulnerability={item.vulnerability} />
-                      </div>
-                      <p className="flex flex-wrap gap-x-2 text-xs">
-                        {item.repos.map((repo) => (
-                          <Link key={repo.copy} to="/repos/$" params={{ _splat: repo.path }} search={{ tab: "security" }} className="font-mono hover:underline">
-                            {repo.path}
-                          </Link>
-                        ))}
-                      </p>
-                    </li>
-                  ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
+    <div role="status" className="grid gap-1 border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-sm" data-testid="unchecked-ecosystems">
+      <p className="inline-flex items-start gap-2 font-medium">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+        Not checked: the scan runner had no advisory database for these, so their packages were not looked up.
+      </p>
+      <ul className="ml-6 list-disc text-xs">
+        {view.unchecked.map((item) => (
+          <li key={item.ecosystem}>
+            <span className="font-medium">{item.ecosystem}</span> ({item.reasons.join("; ")}) in {item.repos.map((repo) => repo.path).join(", ")}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

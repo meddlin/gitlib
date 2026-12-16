@@ -294,6 +294,75 @@ function buildProgram(
     .command("rematch")
     .description("Match every SBOM at a watched tip or tag again, against the scan runner's newest advisory databases")
     .action(() => onInvoke({ name: "appsec-rematch" }));
+  const issues = appsec.command("issues").description("Dependency issues and their triage (who suppressed what, when and why)");
+  issues
+    .command("list")
+    .description("List a watched repository's open and suppressed issues, with their age")
+    .argument("<repo>", "a watched repository's path or name")
+    .option("--all", "also issues only in tags and those no longer found")
+    .option("--json", "machine-readable output")
+    .action((repo: string, options: { all?: boolean; json?: boolean }) => onInvoke({ name: "appsec-issues-list", repo, all: options.all, json: options.json }));
+  issues
+    .command("show")
+    .description("Show one issue: where it is, the statements in force and its history")
+    .argument("<issue>", "the issue's id, or its first 6 or more characters")
+    .option("--json", "machine-readable output")
+    .action((issue: string, options: { json?: boolean }) => onInvoke({ name: "appsec-issues-show", issue, json: options.json }));
+  issues
+    .command("suppress")
+    .description("Record an OpenVEX statement about an issue; not_affected and fixed suppress it")
+    .argument("<issue>", "the issue's id, or its first 6 or more characters")
+    .option("--status <status>", "not_affected, affected, fixed or under_investigation", "not_affected")
+    .option(
+      "--justification <justification>",
+      "for not_affected: component_not_present, vulnerable_code_not_present, vulnerable_code_not_in_execute_path, vulnerable_code_cannot_be_controlled_by_adversary or inline_mitigations_already_exist",
+    )
+    .option("--reason <text>", "why, in your words (required for affected, or for not_affected without a justification)")
+    .option("--from <time>", "when it starts to hold (default now; earlier is shown as backdated)")
+    .option("--until <time>", "when it expires (default never)")
+    .option("--only <repo>", "cover this watched copy only, instead of every copy of the repository")
+    .action((issue: string, options: { status: string; justification?: string; reason?: string; from?: string; until?: string; only?: string }) =>
+      onInvoke({ name: "appsec-issues-suppress", issue, ...options }),
+    );
+  issues
+    .command("unsuppress")
+    .description("Withdraw the statement on an issue, so it is open again")
+    .argument("<issue>", "the issue's id, or its first 6 or more characters")
+    .option("--only <repo>", "withdraw the statement made for this watched copy only")
+    .option("--reason <text>", "why")
+    .action((issue: string, options: { only?: string; reason?: string }) => onInvoke({ name: "appsec-issues-unsuppress", issue, ...options }));
+  issues
+    .command("merge")
+    .description("Merge an issue into another of the same repository, to triage them as one")
+    .argument("<issue>", "the issue to merge")
+    .argument("<into>", "the issue to merge it into")
+    .option("--reason <text>", "why")
+    .action((issue: string, into: string, options: { reason?: string }) => onInvoke({ name: "appsec-issues-merge", issue, into, ...options }));
+  issues
+    .command("unmerge")
+    .description("Undo a merge, so the issue is its own again")
+    .argument("<issue>", "the merged issue")
+    .option("--reason <text>", "why")
+    .action((issue: string, options: { reason?: string }) => onInvoke({ name: "appsec-issues-unmerge", issue, ...options }));
+  issues
+    .command("split")
+    .description("Move one advisory's occurrences out of a dependency issue into their own issue")
+    .argument("<issue>", "the issue")
+    .argument("<advisory>", "the advisory id to split off, e.g. GHSA-xxxx-xxxx-xxxx")
+    .option("--reason <text>", "why")
+    .action((issue: string, advisory: string, options: { reason?: string }) => onInvoke({ name: "appsec-issues-split", issue, advisory, ...options }));
+  issues
+    .command("sync")
+    .description("Sort findings at watched tips and tags into issues now (scans and re-matches do this at their end)")
+    .action(() => onInvoke({ name: "appsec-issues-sync" }));
+  appsec
+    .command("aliases")
+    .description("Correct the advisory feed's aliases: say two advisories are the same vulnerability, are different, or withdraw that")
+    .argument("<same|different|withdraw>", "the correction")
+    .argument("<advisory>", "one advisory id")
+    .argument("<other>", "the other advisory id")
+    .option("--reason <text>", "why")
+    .action((kind: string, a: string, b: string, options: { reason?: string }) => onInvoke({ name: "appsec-aliases", kind, a, b, ...options }));
   appsec
     .command("ship-time")
     .description("Set when a release shipped by hand; it takes precedence over the forge's time")

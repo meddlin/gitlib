@@ -18,6 +18,7 @@ import {
   syncAppsecBackground,
 } from "../src/server/appsec-scan.server";
 import { setForgeClientFactory, syncBeforeScan, syncFromWeb, watchFromWeb } from "../src/server/appsec-watch.server";
+import { mergeFromWeb, settleIssueSort, suppressFromWeb, unmergeFromWeb, withdrawFromWeb } from "../src/server/appsec-issues.server";
 
 const IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
 
@@ -186,6 +187,44 @@ describe("scanning from the web app", () => {
     const sbom = buildSbomPackages(tip.sbom!.sha256, app);
     expect(sbom.packages.map((pkg) => pkg.purl)).toEqual(["pkg:npm/lodash@4.17.20"]);
     expect(sbom.unmatchable).toEqual([expect.objectContaining({ name: "vendored", locations: ["/vendor/lib.so"] })]);
+  });
+
+  it("shows dependency issues on both pages, and records triage from the web as the person who did it", async () => {
+    repo("widget");
+    const app = makeApp(true);
+    app.refresh();
+    await watchFromWeb(["widget"], app);
+    expect(startScanNow(null, app)).toBeNull();
+    await settleScanNow();
+
+    const overview = buildSecurityOverview(app);
+    expect(overview.issues).toMatchObject({ unsorted: 0, suppressed: 0, kinds: [{ kind: "dependency", total: 1, open: { high: 1 } }] });
+    expect(overview.issues.open).toEqual([
+      expect.objectContaining({ name: "lodash", displayId: "CVE-2021-23337", manifest: "package-lock.json", state: "open", repos: [expect.objectContaining({ path: "widget" })] }),
+    ]);
+    const tab = buildRepoSecurity("widget", app);
+    const issue = tab.issues!.issues[0]!;
+    expect(issue).toMatchObject({ state: "open", tip: true, tags: ["v1.0"], history: [expect.objectContaining({ type: "first-seen" })] });
+
+    const written = suppressFromWeb(
+      { issue: issue.issue, status: "not_affected", justification: "vulnerable_code_not_present", reason: "Vendored copy is patched.", validFrom: null, validTo: null, copy: null },
+      app,
+    );
+    expect(written).toMatchObject({ issue: issue.issue, scope: "lineage", backdated: false });
+    const suppressed = buildRepoSecurity("widget", app).issues!.issues[0]!;
+    expect(suppressed).toMatchObject({ state: "suppressed", statement: { status: "not_affected", actor: "user:web", reason: "Vendored copy is patched." } });
+    expect(buildSecurityOverview(app).issues).toMatchObject({ open: [], suppressed: 1 });
+    expect(buildRepoSecurity("widget", app).issues!.log.map((event) => [event.type, event.actor])).toEqual([["statement", "user:web"]]);
+
+    // OpenVEX's rules are checked where the statement is recorded.
+    expect(() => suppressFromWeb({ issue: issue.issue, status: "affected", justification: null, reason: null, validFrom: null, validTo: null, copy: null }, app)).toThrow(
+      /needs a reason/,
+    );
+    withdrawFromWeb({ issue: issue.issue, copy: null, reason: null }, app);
+    expect(buildRepoSecurity("widget", app).issues!.issues[0]!.state).toBe("open");
+    expect(() => mergeFromWeb({ issue: issue.issue, into: issue.issue, reason: null }, app)).toThrow(/already triaged/);
+    expect(() => unmergeFromWeb({ issue: issue.issue, reason: null }, app)).toThrow(/not merged/);
+    await settleIssueSort();
   });
 
   it("says a repository that is not watched is not scanned", () => {
