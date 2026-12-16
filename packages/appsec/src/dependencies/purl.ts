@@ -155,3 +155,13 @@ export function osvPackageKey(ecosystem: string, name: string, version: string):
   const normalisedVersion = base === "Go" ? version.replace(/^v/, "") : version;
   return `${base.toLowerCase()}\u0000${normalisedName}\u0000${normalisedVersion}`;
 }
+
+/**
+ * The `osvPackageKey` of the package a purl names, or null when the purl cannot be read or has no ecosystem or version:
+ * how a package the matcher reported is told to be a given SBOM component.
+ */
+export function purlOsvKey(purl: string): string | null {
+  const parsed = parsePurl(purl);
+  if (parsed === null || parsed.ecosystem === null || parsed.version === null) return null;
+  return osvPackageKey(parsed.ecosystem, osvPackageName(parsed), parsed.version);
+}

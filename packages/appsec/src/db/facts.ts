@@ -119,9 +119,10 @@ export interface AsOfQuery {
   /**
    * Equality conditions on key columns (`{ copy: "local:…" }`), applied before the newest row per key is chosen.
    * Because they name key columns, every row of a key is either in or out, so the answer is the same as with `where`,
-   * but only those keys' rows are ranked: use it to read one thing's facts from a large table.
+   * but only those keys' rows are ranked: use it to read one thing's facts from a large table. A list of strings or
+   * numbers (`{ occurrence: [...] }`) means any of them.
    */
-  keys?: Readonly<Record<string, SQLInputValue>>;
+  keys?: Readonly<Record<string, SQLInputValue | readonly (string | number)[]>>;
 }
 
 function checkedSpec(spec: FactTable) {
@@ -135,13 +136,19 @@ function checkedSpec(spec: FactTable) {
 }
 
 /** Builds the query for both the parameterised reads and the `*_current` views. */
-function asOfQuery(spec: FactTable, asOf: string | null, validAt: string | null, where: string | undefined, keyColumns: readonly string[] = []): string {
+function asOfQuery(
+  spec: FactTable,
+  asOf: string | null,
+  validAt: string | null,
+  where: string | undefined,
+  keyColumns: readonly { column: string; list: boolean }[] = [],
+): string {
   const { table, key, retracted, valid } = checkedSpec(spec);
   const scope = [
     ...(asOf === null ? [] : [`recording.recorded_at <= ${asOf}`]),
-    ...keyColumns.map((column) => {
+    ...keyColumns.map(({ column, list }) => {
       if (!spec.key.includes(column)) throw new AppsecFactError(`${column} is not a key column of ${table}, so it cannot narrow which keys are read.`);
-      return `fact.${sqlIdentifier(column, "column name")} = ?`;
+      return list ? `fact.${sqlIdentifier(column, "column name")} IN (SELECT value FROM json_each(?))` : `fact.${sqlIdentifier(column, "column name")} = ?`;
     }),
   ];
   const conditions = ["ranked.newest = 1"];
@@ -177,8 +184,8 @@ export function asOfSql(spec: FactTable, query: AsOfQuery = {}): { sql: string; 
     asOf = "?";
     params.push(isoTime(query.asOf));
   }
-  const keyColumns = Object.keys(query.keys ?? {});
-  params.push(...Object.values(query.keys ?? {}));
+  const keyColumns = Object.entries(query.keys ?? {}).map(([column, value]) => ({ column, list: Array.isArray(value) }));
+  params.push(...Object.values(query.keys ?? {}).map((value) => (Array.isArray(value) ? JSON.stringify(value) : (value as SQLInputValue))));
   if (query.validAt !== undefined) {
     validAt = "?";
     const time = isoTime(query.validAt);

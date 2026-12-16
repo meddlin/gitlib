@@ -8,9 +8,13 @@
 //    is scanned within a minute instead of at the next pass;
 // 3. otherwise a re-match of the SBOMs at current tips and tags whose last match was tried more than a day ago.
 //
+// The first tick after it starts also sorts into issues any occurrence that is not sorted yet (after an upgrade, say);
+// every scan and re-match pass does the same at its end.
+//
 // With the appsec switch off a tick does nothing at all: it does not open appsec.db or reach the runner.
 
 import { isGitLibError } from "@gitlib/core";
+import { syncIssues } from "../issues/sorting.js";
 import type { AppsecDatabase, RecordedRun } from "../db/database.js";
 import { isLocalCopyKey, type LocalCopyKey } from "../identities/keys.js";
 import { readerOf, watchedCopies } from "../identities/read.js";
@@ -100,6 +104,8 @@ export class ScanScheduler {
   private readonly status: ScanSchedulerState = { lastAttemptAt: null, lastError: null, running: null };
   /** New copies a pass was already started for, so one that stays unscanned (busy, say) waits for the next pass. */
   private readonly triedNew = new Set<string>();
+  /** Whether this scheduler has sorted unsorted occurrences into issues since it started. */
+  private sortedIssues = false;
 
   constructor(private readonly host: ScanSchedulerHost) {}
 
@@ -132,6 +138,14 @@ export class ScanScheduler {
     if (!this.host.hasDatabase()) return "idle";
     const ctx = this.host.context();
     const now = at ?? ctx.db.now();
+    if (!this.sortedIssues) {
+      this.sortedIssues = true;
+      try {
+        syncIssues(ctx.db, { trigger: "schedule" });
+      } catch (error) {
+        if (!isGitLibError(error)) console.warn("Sorting findings into issues failed:", message(error));
+      }
+    }
 
     const scan = scanDue(ctx.db, now, this.triedNew);
     const rematch = scan ? [] : staleSboms(ctx.db, REMATCH_INTERVAL_MS);

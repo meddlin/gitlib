@@ -27,6 +27,7 @@ import type { LocalCopyKey } from "../identities/keys.js";
 import { ScanJobFailedError, type ScanRunner } from "../scan-runner/client.js";
 import type { SbomResult } from "../scan-runner/contract.js";
 import { runnerRepoPath, runScanJob, WEB_REPOS_DIR } from "../scan-runner/run.js";
+import { syncIssues, type IssueSyncSummary } from "../issues/sorting.js";
 import { latestMatchAttempts, sbomsOfCommits, scanAttemptsOf, type ScanFailure, type ScanTrigger } from "./attempts.js";
 import { SBOM_OBSERVATIONS } from "./schema.js";
 
@@ -112,6 +113,8 @@ export interface ScanPassSummary {
   copies: CopyScanSummary[];
   /** Why the pass stopped before the end (the runner could not be reached), or null. */
   stopped: string | null;
+  /** What sorting the occurrences into issues at the end of the pass did (its own recording), or why it failed. */
+  issues: IssueSyncSummary | { error: string };
 }
 
 /** The pass could not go on: the runner did not answer, refused work, or the pass was aborted. */
@@ -240,11 +243,26 @@ export async function runScanPass(ctx: ScanContext, options: ScanPassOptions): P
     throw error;
   }
 
+  // Sorts what the pass found (and anything left unsorted) into issues: its own recording, so a failure here leaves the
+  // scans as recorded.
+  const issues = sortIssuesAfterPass(ctx, "scan");
+
   const scannedAny = copies.some((copy) => copy.scanned.length > 0 || copy.matched.length > 0);
   const failedAny = copies.some((copy) => copy.failed.length > 0 || copy.matchFailed.length > 0);
   const outcome: RecordingOutcome = stopped !== null ? (scannedAny ? "partial" : "failed") : failedAny ? "partial" : "ok";
   ctx.db.finish(start, outcome, { detail: { trigger, copies: compact(copies), ...(stopped === null ? {} : { stopped }) } });
-  return { passId: start.id, trigger, outcome, copies, stopped };
+  return { passId: start.id, trigger, outcome, copies, stopped, issues };
+}
+
+/** Runs `syncIssues` at the end of a scan or re-match pass, keeping a failure out of the pass's own outcome. */
+export function sortIssuesAfterPass(ctx: { db: ScanContext["db"] }, trigger: "scan" | "rematch"): IssueSyncSummary | { error: string } {
+  try {
+    return syncIssues(ctx.db, { trigger });
+  } catch (error) {
+    if (error instanceof AppsecDisabledError) return { error: message(error) };
+    console.warn("Sorting findings into issues failed:", message(error));
+    return { error: message(error) };
+  }
 }
 
 const emptySummary = (repo: Pick<WatchedRepo, "copy" | "path">, status: CopyScanStatus, reason: string | null): CopyScanSummary => ({

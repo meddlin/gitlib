@@ -6,7 +6,8 @@
  * page or `[appsec] enabled` in config.toml.
  *
  * Slice 2 ("first scan, end to end") is built: the watched list, scans of each watched repo's default-branch tip and
- * tags through the scan runner, SBOMs, match runs and the reads the Security pages show.
+ * tags through the scan runner, SBOMs, match runs and the reads the Security pages show. Slice 3's first half is too:
+ * dependency issues and triage.
  */
 export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
 
@@ -26,3 +27,7 @@ export * from "./dependencies/index.js";
 // ---- dependencies and SBOM, commit half (E5b): the scan pipeline, its schedule, SBOM observations, and what the
 // Security pages read ----
 export * from "./scanning/index.js";
+
+// ---- dependency issues and triage (E5 step 5, E6): the occurrence-to-issue pipeline, OpenVEX statements, merges,
+// splits, alias corrections, the Dependabot link, and what the Security pages read about issues ----
+export * from "./issues/index.js";

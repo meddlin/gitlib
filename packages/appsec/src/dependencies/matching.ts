@@ -18,7 +18,7 @@ import { ScanJobFailedError, type ScanRunner } from "../scan-runner/client.js";
 import { isRecord, type MatchOutcome, type MatchResult, type OsvDatabase, type ToolInfo, type UncheckedEcosystem } from "../scan-runner/contract.js";
 import { runScanJob } from "../scan-runner/run.js";
 import { writeAdvisoryVersions, type AdvisoryWriteSummary } from "./advisories.js";
-import { osvPackageKey, osvPackageName, parsePurl } from "./purl.js";
+import { osvPackageKey, purlOsvKey } from "./purl.js";
 import { SBOM_MATCHES } from "./schema.js";
 import { getSbomComponents, getSbomDocument, listSboms } from "./sbom.js";
 
@@ -166,11 +166,10 @@ export async function matchSbom(db: AppsecDatabase, runner: ScanRunner, sbomSha2
   // Which SBOM component each reported package is, by OSV's ecosystem, name and version.
   const purlsByKey = new Map<string, Set<string>>();
   for (const component of getSbomComponents(db, sbomSha256)) {
-    const parsed = component.purl === null ? null : parsePurl(component.purl);
-    if (parsed === null || parsed.ecosystem === null || parsed.version === null) continue;
-    const key = osvPackageKey(parsed.ecosystem, osvPackageName(parsed), parsed.version);
+    const key = component.purl === null ? null : purlOsvKey(component.purl);
+    if (key === null) continue;
     const purls = purlsByKey.get(key) ?? new Set<string>();
-    purls.add(parsed.purl);
+    purls.add(component.purl!);
     purlsByKey.set(key, purls);
   }
   const purlOf = (finding: ReportFinding): string | null => {

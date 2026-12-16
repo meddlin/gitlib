@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { GitLibError } from "@gitlib/core";
 import { DEPENDENCIES_SCHEMA_SQL } from "../dependencies/schema.js";
+import { ISSUES_SCHEMA_SQL } from "../issues/schema.js";
 import { SCANNING_SCHEMA_SQL } from "../scanning/schema.js";
 import {
   COPY_LINEAGES,
@@ -247,6 +248,13 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
     version: 4,
     name: "SBOM observations and scan leases (E5b)",
     sql: SCANNING_SCHEMA_SQL,
+  },
+  // ---- E5 step 5 and E6 (dependency issues and triage): issues, occurrence links, merges, OpenVEX statements and alias
+  // corrections. A parallel branch may add a migration too: whichever merges second renumbers to the next free number.
+  {
+    version: 5,
+    name: "issues, occurrence links and triage (E5 step 5, E6)",
+    sql: ISSUES_SCHEMA_SQL,
   },
 ];
 
