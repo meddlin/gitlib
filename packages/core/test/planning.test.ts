@@ -632,6 +632,42 @@ describe("milestones", () => {
     expect(app.listLocalIssues({ milestoneId: milestone.id })).toEqual([]);
   });
 
+  it("files a new issue under a project and one of its milestones in one step", () => {
+    fx.makeRepo("beta");
+    const app = appWithRepos();
+    const launch = app.createProject("Launch");
+    const other = app.createProject("Other");
+    const milestone = app.createMilestone(launch.id, { title: "Alpha" });
+    const foreign = app.createMilestone(other.id, { title: "Elsewhere" });
+
+    const issue = app.createLocalIssue("beta", { title: "Ship it", projectId: launch.id, milestoneId: milestone.id });
+    expect(issue).toMatchObject({ projectId: launch.id, milestoneId: milestone.id, number: 1, state: "open" });
+    // The project holds the repos of the issues filed under it, so beta joined it.
+    expect(app.planning.getProject(launch.id)?.repoPaths).toEqual(["beta"]);
+    expect(app.createLocalIssue("alpha", { title: "No milestone", projectId: launch.id })).toMatchObject({
+      projectId: launch.id,
+      milestoneId: null,
+    });
+
+    // Nothing is filed when the placement is wrong: not even the issue itself.
+    const before = app.listLocalIssues({ includeArchived: true }).length;
+    expect(() => app.createLocalIssue("alpha", { title: "x", projectId: launch.id, milestoneId: foreign.id })).toThrow(
+      MilestoneProjectMismatchError,
+    );
+    expect(() => app.createLocalIssue("alpha", { title: "x", milestoneId: milestone.id })).toThrow(
+      MilestoneProjectMismatchError,
+    );
+    expect(() => app.createLocalIssue("alpha", { title: "x", projectId: 999 })).toThrow(ProjectNotFoundError);
+    app.archiveMilestone(milestone.id);
+    expect(() => app.createLocalIssue("alpha", { title: "x", projectId: launch.id, milestoneId: milestone.id })).toThrow(
+      PlanningArchivedError,
+    );
+    app.archiveProject(other.id);
+    expect(() => app.createLocalIssue("alpha", { title: "x", projectId: other.id })).toThrow(PlanningArchivedError);
+    expect(app.listLocalIssues({ includeArchived: true })).toHaveLength(before);
+    expect(app.planning.getProject(other.id)?.repoPaths).toEqual([]);
+  });
+
   it("leaves an issue untouched when its milestone is set to what it already is", () => {
     const app = appWithRepos();
     const project = app.createProject("Launch");

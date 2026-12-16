@@ -116,7 +116,8 @@ function Board() {
         </p>
       ) : null}
 
-      <div className="flex flex-1 items-stretch gap-4 overflow-x-auto pb-2" data-testid="issue-board">
+      {/* On a phone one column fills most of the width and a swipe snaps to the next; the edge of it shows there is more. */}
+      <div className="flex flex-1 snap-x snap-mandatory items-stretch gap-4 overflow-x-auto pb-2 sm:snap-none" data-testid="issue-board">
         {columns.map((column) => (
           <section
             key={column.status}
@@ -131,7 +132,7 @@ function Board() {
             }}
             onDrop={(event) => drop(event, column.status)}
             className={cn(
-              "flex min-h-40 w-72 min-w-72 flex-1 shrink-0 flex-col gap-2 border bg-muted/30 p-2 transition-colors",
+              "flex min-h-40 w-72 min-w-72 flex-1 shrink-0 snap-start flex-col gap-2 border bg-muted/30 p-2 transition-colors max-sm:w-[85%] max-sm:min-w-[85%]",
               dragOver === column.status && "border-ring bg-muted/70",
             )}
           >

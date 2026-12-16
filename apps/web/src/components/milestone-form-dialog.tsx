@@ -121,7 +121,7 @@ export function MilestoneFormDialog(props: Props) {
               onChange={(event) => setDescription(event.target.value)}
               maxLength={limits.description}
               rows={5}
-              className="max-h-64 font-mono text-sm"
+              className="max-h-64 font-mono md:text-sm"
               placeholder="Optional. Markdown is supported."
             />
           </div>

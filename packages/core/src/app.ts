@@ -593,13 +593,20 @@ export class GitLibApp {
 
   /**
    * Files an issue against a repository gitlib has scanned. It is stored in gitlib's planning
-   * database only; nothing is sent to GitHub or GitLab.
+   * database only; nothing is sent to GitHub or GitLab. `projectId` and `milestoneId` file it under a
+   * project, and a milestone of that project, in the same step.
    */
-  createLocalIssue(selector: string, input: { title: string; body?: string }): LocalIssue {
+  createLocalIssue(
+    selector: string,
+    input: { title: string; body?: string; projectId?: number | null; milestoneId?: number | null },
+  ): LocalIssue {
     const title = normalizeIssueTitle(input.title);
     const body = normalizeIssueBody(input.body ?? "");
     const repo = this.store.resolveRepository(selector);
-    const issue = this.planning.createIssue({ repoPath: repo.relativePath, title, body }, utcNow());
+    const issue = this.planning.createIssue(
+      { repoPath: repo.relativePath, title, body, projectId: input.projectId, milestoneId: input.milestoneId },
+      utcNow(),
+    );
     this.fingerprint(this.planning.getRepo(issue.repoId)!, repo);
     return issue;
   }
