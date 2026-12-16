@@ -26,3 +26,7 @@ export * from "./dependencies/index.js";
 // ---- dependencies and SBOM, commit half (E5b): the scan pipeline, its schedule, SBOM observations, and what the
 // Security pages read ----
 export * from "./scanning/index.js";
+
+// ---- the three questions, slice 3 (E5 step 6, E7 steps 3–4): "since when" from git history, the CVE exposure search
+// and the release report ----
+export * from "./reports/index.js";
