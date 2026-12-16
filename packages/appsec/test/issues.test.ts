@@ -341,6 +341,8 @@ describe("merging and splitting", () => {
     expect(apart).toHaveLength(3);
     expect(byName(apart, "lodash", "CVE-2020-28500")).toMatchObject({ state: "open", mergedFrom: [] });
     expect(byName(apart, "lodash", "CVE-2020-28500").history.map((event) => event.type)).toEqual(["first-seen", "merge", "unmerge"]);
+    // The issue it was merged into keeps both events in its history too.
+    expect(byName(apart, "lodash", "CVE-2021-23337").history.map((event) => event.type)).toEqual(["first-seen", "merge", "statement", "unmerge"]);
     expect(() => unmergeIssue(fx.db, redos.issue, { actor: cli })).toThrow(/is not merged/);
   });
 

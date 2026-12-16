@@ -326,3 +326,42 @@ from the sections above or adds to them:
   reads one copy's attempts without scanning every recording.
 - **Clean** is `outcome === "clean"` with every ecosystem checked (`isClean`); the pages and the CLI say "none found in
   the ecosystems checked" otherwise, and list the unchecked ecosystems.
+
+## As built (issues and triage: E5 step 5, E6)
+
+Dependency issues, occurrence links and triage are built in `packages/appsec/src/issues`, as appsec migration 5. Where
+they differ from the sections above or add to them:
+
+- **Five fact tables:** `issues` (one row per issue, when it is first sorted into or a split makes it), `issue_links`
+  (which issue each occurrence belongs to; key: the occurrence), `issue_merges` (key: the merged issue; `retracted`
+  undoes a merge), `issue_statements` (OpenVEX statements; key: issue and scope; valid from/to; `retracted` withdraws
+  one) and `advisory_alias_corrections` (key: the advisory pair; `retracted` withdraws one). Each has a `*_current`
+  view, which for statements is in force now.
+- **A dependency occurrence is content-keyed, not one per commit.** It is one package of an SBOM (by position) affected
+  by one advisory, within one lineage, so every commit of that lineage whose SBOM it is has it, and a daily re-match
+  that reports it again adds nothing. Which commits have it is read through `sbom_observations` and the refs. This
+  keeps links from growing with every commit and every re-match, as SBOMs are stored once per content. Secrets and
+  code findings (later slices) will be occurrences at a commit: `issue_links` has a `commit_sha` column for them.
+- **The sorting pipeline is shared by every kind.** `sortOccurrences` takes a kind's occurrences (each with its key and
+  the issue it starts) and its rules (which recorded issue takes an occurrence instead), and writes, in the caller's
+  recording, a link for each occurrence with none (or one from older rules: `issue_links.rules` holds the version) and
+  an issue row for each new issue. Links a person made by splitting (`method = 'split'`) are never re-sorted.
+  `syncIssues` is the dependency half: one `job` recording by `job:issues`, source `gitlib issues (sorting rules v1)`,
+  and nothing at all when every current occurrence is sorted. Scan and re-match passes run it at their end, the scan
+  schedule when it starts, and pages start it in the background when they see unsorted occurrences.
+- **Merges are issue-level facts,** not re-links: an issue merged into another is triaged as it (its statements cover
+  both), and occurrences sorted into it later show there too. Unmerging restores it with its own statements.
+- **Splits are re-links:** the occurrences of one advisory in a dependency issue get links (method `split`) to the
+  issue keyed by that advisory, which the rules then send that advisory's later occurrences to.
+- **Statements follow the sketch,** with `scope` (`lineage`, or a copy key that takes precedence for that copy) and
+  OpenVEX's rules as `CHECK`s: `not_affected` needs a justification or a reason, `affected` a reason, and only
+  `not_affected` takes a justification. `valid_from` defaults to the recording's time; a backdated row is worked out on
+  read (`valid_from < recorded_at`). A withdrawal is a row with `retracted = 1` (its status repeated, its reason the
+  reason for withdrawing). "In force now" uses the later of gitlib's clock and the newest recorded time, so a statement
+  entered this millisecond is in force at once even when recorded times run ahead of the clock.
+- **Alias corrections apply wherever groups are worked out,** as of the same time: `groupsWithCorrections` (the
+  Security pages' vulnerable packages, issue severities and display ids, and the sorting rules).
+- **`AsOfQuery.keys` takes lists:** `{ occurrence: [...] }` narrows ranking to any of those keys (`IN (SELECT value FROM
+  json_each(?))`), for reading the links of a set of occurrences.
+- **Dependabot is read, not recorded:** the "fix in progress" link reads Dependabot watch's newest check in `gitlib.db`
+  when a page is built; nothing about it is written to `appsec.db`.

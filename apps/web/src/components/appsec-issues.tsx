@@ -388,7 +388,7 @@ function MergeDialog({ issue, others, onChanged, children }: { issue: Dependency
       open={open}
       onOpenChange={(next) => {
         if (next) {
-          setInto(others[0]?.issue ?? "");
+          setInto("");
           setReason("");
         }
         setOpen(next);
@@ -413,7 +413,10 @@ function MergeDialog({ issue, others, onChanged, children }: { issue: Dependency
           <div className="grid gap-2">
             <Label htmlFor={`${id}-into`}>Merge into</Label>
             <NativeSelect id={`${id}-into`} value={into} onChange={(event) => setInto(event.target.value)} required>
-              {others.map((other) => (
+              <option value="" disabled>
+                Choose an issue…
+              </option>
+              {[...others.filter((other) => other.package === issue.package), ...others.filter((other) => other.package !== issue.package)].map((other) => (
                 <option key={other.issue} value={other.issue}>
                   {other.name} {other.displayId} · {other.manifest || "(no manifest)"} · {other.handle}
                 </option>
@@ -446,7 +449,6 @@ function MergeDialog({ issue, others, onChanged, children }: { issue: Dependency
 /** One issue: its summary, and when opened its vulnerabilities, statement, actions and history. */
 function IssueRow({ issue, copy, siblings, onChanged }: { issue: DependencyIssue; copy: string | null; siblings: readonly DependencyIssue[]; onChanged: () => void }) {
   const { act, error, busy } = useAct(onChanged);
-  const advisories = issue.vulnerabilities.flatMap((vulnerability) => vulnerability.advisories.map((advisory) => advisory.id)).filter((id) => id !== issue.firstAdvisory);
   const others = siblings.filter((other) => other.issue !== issue.issue);
   return (
     <li className="py-2" data-testid="issue" data-state={issue.state} data-issue={issue.handle}>
@@ -473,7 +475,10 @@ function IssueRow({ issue, copy, siblings, onChanged }: { issue: DependencyIssue
               {issue.package} {issue.ecosystem ? <span className="text-muted-foreground">({issue.ecosystem})</span> : null}
             </dd>
             <dt className="text-muted-foreground">Manifest</dt>
-            <dd className="font-mono">{issue.manifest || "(no location in the SBOM)"}</dd>
+            <dd className="font-mono">
+              {issue.manifest || "(no location in the SBOM)"}
+              {issue.manifests.length > 1 ? <span className="text-muted-foreground"> (with merged issues: {issue.manifests.slice(1).map((manifest) => manifest || "no manifest").join(", ")})</span> : null}
+            </dd>
             <dt className="text-muted-foreground">Licence</dt>
             <dd>{issue.licenses.length > 0 ? issue.licenses.join(", ") : "none given in the SBOM"}</dd>
             <dt className="text-muted-foreground">Where</dt>
@@ -485,6 +490,26 @@ function IssueRow({ issue, copy, siblings, onChanged }: { issue: DependencyIssue
               <RelativeTime iso={issue.firstSeen} /> (keyed by {issue.firstAdvisory})
             </dd>
           </dl>
+          {issue.merged.length > 0 ? (
+            <div className="grid gap-1 text-xs" data-testid="merged">
+              <p className="font-medium">Merged into this issue</p>
+              <ul className="grid gap-1">
+                {issue.merged.map((merged) => (
+                  <li key={merged.issue} className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono">{merged.handle}</span>
+                    <span>
+                      {merged.name} in <span className="font-mono">{merged.manifest || "(no manifest)"}</span>, keyed by <span className="font-mono">{merged.firstAdvisory}</span>
+                    </span>
+                    {issue.state !== "gone" ? (
+                      <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void act(() => unmergeIssue({ data: { issue: merged.issue, reason: null } }))}>
+                        Unmerge
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {issue.statement ? (
             <p className="border bg-muted/40 px-3 py-2 text-xs" data-testid="statement">
               <span className="font-medium">{VEX_STATUS_TEXT[issue.statement.status]}</span>
@@ -519,12 +544,7 @@ function IssueRow({ issue, copy, siblings, onChanged }: { issue: DependencyIssue
                   </Button>
                 </MergeDialog>
               ) : null}
-              {issue.mergedFrom.map((merged) => (
-                <Button key={merged} type="button" size="xs" variant="outline" disabled={busy} onClick={() => void act(() => unmergeIssue({ data: { issue: merged, reason: null } }))}>
-                  Unmerge {handle(merged)}
-                </Button>
-              ))}
-              {advisories.map((advisory) => (
+              {issue.splittable.map((advisory) => (
                 <Button
                   key={advisory}
                   type="button"

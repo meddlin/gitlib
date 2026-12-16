@@ -229,14 +229,14 @@ even from another clone of the same repository; many commits share one SBOM when
 - **One at a time:** the CLI and the web app share a lease per repository, so two scans of one repository never
   overlap; the second says who is scanning it.
 
-The **Security** page shows the vulnerable packages at each watched repository's default-branch tip, most severe
-first, with each vulnerability once (by its CVE when it has one, else its GitHub advisory id) and the repositories it
-is in; ecosystems the runner had no database for, listed rather than counted as clean; and **coverage**: for each
-repository whether it is scanned, not scanned yet, failed or can't be scanned, its tags scanned, and its last
-failure. A repository's **Security** tab shows its default-branch tip and each tag: the SBOM (its packages, and the
-components that can't be matched because they have no package URL), the vulnerable packages with their advisories,
-and the match run with the OSV database snapshot it used and when. "No known vulnerabilities" appears only when the
-matcher checked every ecosystem and found nothing.
+The **Security** page shows the **open issues** at the watched repositories' default-branch tips, counted by kind and
+severity (see [Issues and triage](#issues-and-triage)); ecosystems the runner had no database for, listed rather than
+counted as clean; and **coverage**: for each repository whether it is scanned, not scanned yet, failed or can't be
+scanned, its tags scanned, and its last failure. A repository's **Security** tab shows its issues and their history,
+then its default-branch tip and each tag: the SBOM (its packages, and the components that can't be matched because
+they have no package URL), the vulnerable packages with their advisories, and the match run with the OSV database
+snapshot it used and when. "No known vulnerabilities" appears only when the matcher checked every ecosystem and found
+nothing.
 
 ```bash
 gitlib appsec scan [repo]            # scan every watched repository now (or one), then match new SBOMs
@@ -245,6 +245,50 @@ gitlib appsec rematch                # match every SBOM at a current tip or tag 
 ```
 
 In Docker these run in the `web` container (`docker compose exec web gitlib appsec scan`), which reaches the runner.
+
+### Issues and triage
+
+What scans find is sorted into **issues**, the things you triage. A dependency issue is one vulnerable package in one
+manifest of one repository, keyed by the first advisory found for it: the same vulnerable package in two lockfiles is
+two issues, each triaged on its own, and upgrading to a version that is still vulnerable stays the same issue. An
+advisory reported later under another id of the same vulnerability (its GHSA, then its CVE) joins the issue it is an
+alias of. Every scan and daily re-match sorts what it found at its end; which issue each finding belongs to is
+recorded, so nothing is re-sorted behind your back.
+
+- **Open** means at a watched repository's default-branch tip and not suppressed. An issue only at tags shows as
+  **only in tags**; one at none of them any more, as **no longer found**, with its history kept.
+- **Age:** every issue shows how long it has been open, from when gitlib first found it. There are no SLAs in v1.0.
+- **Suppress** with an [OpenVEX](https://openvex.dev) statement on the repository's Security tab: **not affected**
+  (with a justification, such as "vulnerable code not in execute path", or your reason) or **fixed** close the issue;
+  **affected** (with what is being done) and **under investigation** leave it open with your note. A statement covers
+  every copy of the repository (every clone and fork of its history) unless you make it for one clone only, which then
+  takes precedence there. It can start earlier than when you enter it (shown as **backdated**) and can expire.
+  **Unsuppress** withdraws it.
+- **Merge** an issue into another of the same repository to triage them as one (the other's statement covers both),
+  and **unmerge** it later. **Split** an advisory off an issue when it was put there but is a different flaw.
+- **Correct aliases** when the advisory feed joins two advisories that are different vulnerabilities, or misses that
+  two are the same. Corrections apply everywhere, ahead of the feed.
+- **Dependabot:** an open Dependabot pull request for an issue's package shows as **fix in progress**, from Dependabot
+  watch's last check (so the repository must be on Dependabot watch, and its GitHub copy known to appsec).
+- **History:** each issue shows who did what, when and why, and each repository's tab has its triage history. With no
+  login yet, "who" is the client: someone in the web app (`user:web`) or using the CLI (`user:cli`). Nothing is
+  changed or deleted: a new statement replaces the old one in force, and the old one stays in the history.
+
+```bash
+gitlib appsec issues list <repo> [--all] [--json]     # open and suppressed issues, with age (--all: tags only, gone)
+gitlib appsec issues show <issue> [--json]            # one issue: where it is, statements in force, history
+gitlib appsec issues suppress <issue> [--status not_affected|affected|fixed|under_investigation]
+                              [--justification J] [--reason TEXT] [--from TIME] [--until TIME] [--only <repo>]
+gitlib appsec issues unsuppress <issue> [--only <repo>] [--reason TEXT]
+gitlib appsec issues merge <issue> <into> [--reason TEXT]
+gitlib appsec issues unmerge <issue> [--reason TEXT]
+gitlib appsec issues split <issue> <advisory> [--reason TEXT]
+gitlib appsec issues sync                             # sort findings into issues now (scans do this anyway)
+gitlib appsec aliases same|different|withdraw <advisory> <advisory> [--reason TEXT]
+```
+
+An issue is named by the first 12 characters of its id, as the pages and `issues list` show it; any unique prefix of
+6 or more works.
 
 ## Chat
 
@@ -699,6 +743,8 @@ Command summary:
 - `gitlib notes edit <repo>` opens your configured editor to update repo notes.
 - `gitlib dependabot check|show|dismiss|restore` reports which Dependabot PRs on starred repositories can be merged,
   shows the last saved report, and puts PRs aside (see [Dependabot watch](#dependabot-watch)).
+- `gitlib appsec …` (only with appsec on, except `status`): the watched list, scans, results, issues and triage (see
+  [Application security](#application-security-appsec)).
 - `gitlib planning backup [path]` snapshots the planning database (see [Planning](#planning)).
 - `gitlib migrate` brings the databases up to this version's schema and says what changed. Opening gitlib does this
   anyway; `scripts/deploy.sh` runs it on its own so a failing migration stops the deploy with a clear message.

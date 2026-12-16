@@ -80,14 +80,20 @@ export interface DependencyIssue {
   firstSeen: string;
   /** Issues merged into this one. */
   mergedFrom: string[];
+  /** What each issue merged into this one is: its package, manifest and the advisory it is keyed by. */
+  merged: { issue: string; handle: string; name: string; manifest: string; firstAdvisory: string }[];
   /** The vulnerabilities of its current occurrences, most severe first (each alias group once). */
   vulnerabilities: PackageVulnerability[];
   severity: SeverityRating;
   /** The first advisory's vulnerability, by its CVE when it has one. For showing only. */
   displayId: string;
   summary: string | null;
-  /** Package versions where it is now. */
+  /** Versions of its package where it is now (issues merged into it may have other packages). */
   versions: string[];
+  /** Every manifest its occurrences are in now, its own first. */
+  manifests: string[];
+  /** Advisories that can be split off it: those of occurrences sorted into it directly, other than its own. */
+  splittable: string[];
   /** Licences the SBOM gives for the package where it is now. */
   licenses: string[];
   state: IssueState;
@@ -323,6 +329,8 @@ function githubSlugsOf(read: FactReader, copy: string): string[] {
 interface IssueBuild {
   record: IssueRecord;
   occurrences: CurrentOccurrence[];
+  /** Keys of the occurrences linked to it directly (not through an issue merged into it). */
+  direct?: ReadonlySet<string>;
 }
 
 function issueView(
@@ -331,7 +339,7 @@ function issueView(
   reading: IssueReading,
   statements: readonly IssueStatement[],
   slugs: readonly string[],
-  mergedFrom: string[],
+  mergedFrom: IssueRecord[],
 ): DependencyIssue {
   const parts = build.record.parts as unknown as DependencyIssueParts;
   const display = packageDisplay(parts.package);
@@ -351,15 +359,18 @@ function issueView(
     .flatMap((pkg) => pkg.vulnerabilities)
     .filter((vulnerability) => (seen.has(vulnerability.ids[0]!) ? false : (seen.add(vulnerability.ids[0]!), true)))
     .sort((a, b) => compareSeverity(b.severity, a.severity) || compareText(a.displayId, b.displayId));
-  const own = vulnerabilities.find((vulnerability) => vulnerability.ids.includes(parts.advisory)) ?? vulnerabilities[0];
+  const keyed = vulnerabilities.find((vulnerability) => vulnerability.ids.includes(parts.advisory)) ?? vulnerabilities[0];
   const places = build.occurrences.flatMap((occurrence) => occurrence.places.filter((place) => place.copy === copy));
   const tip = places.some((place) => place.tip);
   const tags = sortedUnique(places.flatMap((place) => place.refs.flatMap((ref) => tagName(ref) ?? [])));
   const statement = statementFor(statements, build.record.issue, copy);
   const suppressed = statement !== null && CLOSING_STATUSES.includes(statement.status);
   const state: IssueState = tip ? (suppressed ? "suppressed" : "open") : tags.length > 0 ? "tags-only" : "gone";
-  const ecosystem = build.occurrences[0]?.ecosystem ?? display.ecosystem;
-  const name = build.occurrences[0]?.name ?? display.name;
+  // Its own package names it; an issue merged into it may be another package.
+  const own = build.occurrences.filter((occurrence) => occurrence.issue.parts.package === parts.package);
+  const named = own[0] ?? build.occurrences[0];
+  const ecosystem = named?.ecosystem ?? display.ecosystem;
+  const name = named?.name ?? display.name;
   return {
     issue: build.record.issue,
     handle: issueHandle(build.record.issue),
@@ -371,12 +382,26 @@ function issueView(
     ecosystem,
     firstAdvisory: parts.advisory,
     firstSeen: build.record.recordedAt,
-    mergedFrom,
+    mergedFrom: mergedFrom.map((record) => record.issue),
+    merged: mergedFrom.map((record) => {
+      const mergedParts = record.parts as unknown as DependencyIssueParts;
+      return {
+        issue: record.issue,
+        handle: issueHandle(record.issue),
+        name: packageDisplay(mergedParts.package).name,
+        manifest: mergedParts.manifest,
+        firstAdvisory: mergedParts.advisory,
+      };
+    }),
     vulnerabilities,
     severity: vulnerabilities.length > 0 ? highestSeverity(vulnerabilities.map((vulnerability) => vulnerability.severity)) : UNKNOWN_SEVERITY,
-    displayId: own?.displayId ?? parts.advisory,
-    summary: own?.summary ?? null,
-    versions: sortedUnique(build.occurrences.map((occurrence) => occurrence.version).filter((version) => version !== "")),
+    displayId: keyed?.displayId ?? parts.advisory,
+    summary: keyed?.summary ?? null,
+    versions: sortedUnique((own.length > 0 ? own : build.occurrences).map((occurrence) => occurrence.version).filter((version) => version !== "")),
+    splittable: sortedUnique(
+      build.occurrences.filter((occurrence) => build.direct?.has(occurrence.key) && occurrence.advisory !== parts.advisory).map((occurrence) => occurrence.advisory),
+    ),
+    manifests: [parts.manifest, ...sortedUnique(build.occurrences.map((occurrence) => occurrence.issue.parts.manifest)).filter((manifest) => manifest !== parts.manifest)],
     licenses: sortedUnique(build.occurrences.flatMap((occurrence) => occurrence.licenses)),
     state,
     suppressed,
@@ -415,6 +440,7 @@ export function copyIssues(ctx: IdentityContext, copy: string, options: CopyIssu
   const current = [...currentDependencyOccurrences(db, { copies: [copy] }).values()];
   const links = linksOf(db, current.map((occurrence) => occurrence.key));
   const byIssue = new Map<string, CurrentOccurrence[]>();
+  const direct = new Set<string>();
   let unsorted = 0;
   for (const occurrence of current) {
     const link = links.get(occurrence.key);
@@ -423,6 +449,7 @@ export function copyIssues(ctx: IdentityContext, copy: string, options: CopyIssu
       continue;
     }
     const issue = canonicalIssue(reading.merges, link.issue);
+    if (issue === link.issue) direct.add(occurrence.key);
     byIssue.set(issue, [...(byIssue.get(issue) ?? []), occurrence]);
   }
 
@@ -450,11 +477,18 @@ export function copyIssues(ctx: IdentityContext, copy: string, options: CopyIssu
     mergedFrom.set(target, [...(mergedFrom.get(target) ?? []), issue]);
   }
   const keys = [...byIssue.keys(), ...goneKeys];
-  const records = issuesByKey(db, keys);
+  const records = issuesByKey(db, [...keys, ...keys.flatMap((issue) => mergedFrom.get(issue) ?? [])]);
   const statements = statementsInForce(db, keys, { validAt: reading.now });
   const slugs = githubSlugsOf(read, copy);
   const view = (issue: string, occurrences: CurrentOccurrence[]) =>
-    issueView({ record: records.get(issue)!, occurrences }, copy, reading, statements, slugs, (mergedFrom.get(issue) ?? []).sort(compareText));
+    issueView(
+      { record: records.get(issue)!, occurrences, direct },
+      copy,
+      reading,
+      statements,
+      slugs,
+      (mergedFrom.get(issue) ?? []).sort(compareText).flatMap((merged) => records.get(merged) ?? []),
+    );
 
   const issues = [...byIssue].filter(([issue]) => records.has(issue)).map(([issue, occurrences]) => view(issue, occurrences)).sort(compareIssues);
   const gone = goneKeys.filter((issue) => records.has(issue)).map((issue) => view(issue, []));
@@ -465,7 +499,13 @@ export function copyIssues(ctx: IdentityContext, copy: string, options: CopyIssu
     const history = triageHistory(db, shown.flatMap((issue) => [issue.issue, ...issue.mergedFrom]));
     for (const issue of shown) {
       const own = new Set([issue.issue, ...issue.mergedFrom]);
-      issue.history = history.filter((event) => ("issue" in event && own.has(event.issue)) || (event.type === "split" && event.from !== null && own.has(event.from)));
+      issue.history = history.filter(
+        (event) =>
+          ("issue" in event && own.has(event.issue)) ||
+          (event.type === "merge" && own.has(event.into)) ||
+          (event.type === "unmerge" && own.has(event.from)) ||
+          (event.type === "split" && event.from !== null && own.has(event.from)),
+      );
     }
     const advisories = sortedUnique(shown.flatMap((issue) => issue.vulnerabilities.flatMap((vulnerability) => vulnerability.ids)));
     log = [...history.filter((event) => event.type !== "first-seen"), ...aliasHistory(db, advisories)]
