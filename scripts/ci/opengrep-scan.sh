@@ -7,7 +7,7 @@
 # current directory, and fails only when a finding has ERROR severity: the WARNING and INFO rules are mostly
 # style and stay in the reports.
 #
-# Needs curl, git and jq, and a UTF-8 locale (opengrep can't read some rule files without one).
+# Needs curl, git and node, and a UTF-8 locale (opengrep can't read some rule files without one).
 set -euo pipefail
 
 # To upgrade: change the version and take each asset's digest from the GitHub release
@@ -85,18 +85,24 @@ for c in "${configs[@]}"; do args+=(--config "$rules/$c"); done
   --text-output=opengrep.txt \
   . >/dev/null
 
-echo
-echo "Findings by severity:"
-jq -r '.results | group_by(.extra.severity) | map("  \(.[0].extra.severity): \(length)") | .[]' opengrep.json
+# Summary and gate in Node, which this repo already needs, so the CI image needs no extra packages.
+node - opengrep.json <<'JS'
+const results = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8")).results;
+const counts = {};
+for (const r of results) counts[r.extra.severity] = (counts[r.extra.severity] ?? 0) + 1;
+console.log("\nFindings by severity:");
+for (const [severity, n] of Object.entries(counts).sort()) console.log(`  ${severity}: ${n}`);
 
-errors="$(jq '[.results[] | select(.extra.severity == "ERROR")] | length' opengrep.json)"
-if [ "$errors" -gt 0 ]; then
-  echo
-  echo "ERROR findings:"
-  jq -r '.results[] | select(.extra.severity == "ERROR")
-    | "  \(.path):\(.start.line)  \(.check_id | split(".") | last)\n    \(.extra.message | split("\n") | first)"' opengrep.json
-  echo
-  echo "opengrep-scan: $errors ERROR finding(s). The full report is in the job artifacts." >&2
-  exit 1
-fi
-echo "No ERROR findings. The full report is in the job artifacts."
+const errors = results.filter((r) => r.extra.severity === "ERROR");
+if (errors.length === 0) {
+  console.log("No ERROR findings. The full report is in the job artifacts.");
+  process.exit(0);
+}
+console.log("\nERROR findings:");
+for (const r of errors) {
+  console.log(`  ${r.path}:${r.start.line}  ${r.check_id.split(".").pop()}`);
+  console.log(`    ${r.extra.message.split("\n")[0]}`);
+}
+console.error(`\nopengrep-scan: ${errors.length} ERROR finding(s). The full report is in the job artifacts.`);
+process.exit(1);
+JS

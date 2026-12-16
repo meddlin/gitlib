@@ -27,7 +27,7 @@ covers the GitLab pipeline and how to set up a push mirror so GitLab sends every
 - **Slow release downloads.** Downloads from GitHub releases are sometimes very slow from this network. The first
   `opengrep` run (or the first after an upgrade or a cleared cache) may then take most of the hour the job allows.
   Later runs take the binary from the cache.
-- **Scanning locally.** Run `scripts/ci/opengrep-scan.sh` from the repo root (it needs curl, git and jq). It keeps the
+- **Scanning locally.** Run `scripts/ci/opengrep-scan.sh` from the repo root (it needs curl, git and node). It keeps the
   binary and rules in `~/.cache/gitlib-ci`. If you already have the same opengrep release installed, copy it to
   `~/.cache/gitlib-ci/opengrep-<version>/<asset>` (for example `opengrep-v1.14.1/opengrep_osx_arm64`). The script
   checks the copy's SHA-256 and uses it instead of downloading.
