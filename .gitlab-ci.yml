@@ -1,0 +1,93 @@
+# GitLab CI for gitlib. Pipelines run for merge requests and for the default branch:
+#   build     typecheck and build every workspace: the build step each MR has to pass
+#   test      unit tests, with a JUnit report that the MR page shows
+#   opengrep  static analysis (scripts/ci/opengrep-scan.sh); fails on ERROR-severity findings
+#
+# The jobs run on the Linux Docker runner (tags linux, docker) in a Node 24 image pinned by digest.
+# .github/workflows/ci.yml runs the same build and tests on GitHub.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # A branch with an open MR already gets the MR pipeline; skip a second, duplicate branch pipeline.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+  auto_cancel:
+    on_new_commit: interruptible
+
+stages: [build, test]
+
+default:
+  # node:24-trixie (Node 24.24.0). The full image, not -slim: the tests run git, and opengrep-scan.sh needs curl.
+  image: node:24-trixie@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d
+  tags: [linux, docker]
+  interruptible: true
+  timeout: 15 minutes
+
+variables:
+  # Debian images set no locale, and opengrep fails to read its rules without UTF-8.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  npm_config_audit: "false"
+  npm_config_fund: "false"
+
+.node:
+  cache:
+    key:
+      files: [package-lock.json]
+    paths: [.npm/]
+  before_script:
+    - npm ci --cache .npm --prefer-offline
+
+build:
+  stage: build
+  extends: .node
+  needs: []
+  script:
+    - npm run typecheck
+    - npm run build
+
+test:
+  stage: test
+  extends: .node
+  needs: []
+  script:
+    - npm test -- --reporter=default --reporter=junit --outputFile.junit=junit.xml
+  artifacts:
+    when: always
+    reports:
+      junit: junit.xml
+    expire_in: 30 days
+
+opengrep:
+  stage: test
+  needs: []
+  # opengrep comes from this project's package registry (see docs/gitlab.md), because GitHub's release downloads
+  # have been very slow from this network. The script falls back to GitHub, which can take most of an hour, and
+  # checks the same pinned SHA-256 either way. The cache keeps the binary for later runs; its key changes when
+  # the script (and so the pinned version) does.
+  timeout: 1 hour
+  variables:
+    OPENGREP_CACHE_DIR: $CI_PROJECT_DIR/.cache/opengrep
+    OPENGREP_MIRROR_URL: $CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/opengrep
+  cache:
+    key:
+      files: [scripts/ci/opengrep-scan.sh]
+      prefix: opengrep
+    paths: [.cache/opengrep/]
+    # Save it even when the scan fails on findings, so a slow download isn't repeated.
+    when: always
+  script:
+    - scripts/ci/opengrep-scan.sh
+  artifacts:
+    when: always
+    paths:
+      - gl-sast-report.json
+      - opengrep.sarif
+      - opengrep.json
+      - opengrep.txt
+    reports:
+      sast: gl-sast-report.json
+    expire_in: 30 days
