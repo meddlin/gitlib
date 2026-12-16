@@ -64,12 +64,14 @@ test:
 opengrep:
   stage: test
   needs: []
-  # The first run downloads opengrep (about 40 MB) from GitHub releases, which has been very slow from this
-  # network. The cache keeps it for later runs, and its key changes when the script (and so the pinned
-  # version) does.
+  # opengrep comes from this project's package registry (see docs/gitlab.md), because GitHub's release downloads
+  # have been very slow from this network. The script falls back to GitHub, which can take most of an hour, and
+  # checks the same pinned SHA-256 either way. The cache keeps the binary for later runs; its key changes when
+  # the script (and so the pinned version) does.
   timeout: 1 hour
   variables:
     OPENGREP_CACHE_DIR: $CI_PROJECT_DIR/.cache/opengrep
+    OPENGREP_MIRROR_URL: $CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/opengrep
   cache:
     key:
       files: [scripts/ci/opengrep-scan.sh]

@@ -21,12 +21,20 @@ covers the GitLab pipeline and how to set up a push mirror so GitLab sends every
   the release asset. It also pins the [opengrep-rules](https://github.com/opengrep/opengrep-rules) commit. In CI,
   both are kept in GitLab's cache (`.cache/opengrep`). The cache key comes from the script, so changing a pinned
   version starts a fresh download. WARNING and INFO findings (mostly style) don't fail the job. They go into the job
-  artifacts: `gl-sast-report.json` (GitLab SAST format), `opengrep.sarif`, `opengrep.json` and `opengrep.txt`. To
-  upgrade, change `OPENGREP_VERSION` and the three digests at the top of the script. The comment there gives the
-  `gh` command that prints the digests.
-- **Slow release downloads.** Downloads from GitHub releases are sometimes very slow from this network. The first
-  `opengrep` run (or the first after an upgrade or a cleared cache) may then take most of the hour the job allows.
-  Later runs take the binary from the cache.
+  artifacts: `gl-sast-report.json` (GitLab SAST format), `opengrep.sarif`, `opengrep.json` and `opengrep.txt`.
+- **Where the binary comes from.** Downloads from GitHub releases have been very slow from this network (about
+  17 KB/s), so CI first fetches the binary from this project's generic package registry, as package `opengrep`.
+  The version is the release tag, such as `v1.14.1`, and the file is the asset name, such as
+  `opengrep_manylinux_x86`. The copy there must match the pinned SHA-256 too. If it's missing or doesn't match, the
+  script downloads from GitHub instead, which can take most of the hour the job allows.
+- **Upgrading opengrep.** Change `OPENGREP_VERSION` and the three digests at the top of the script. The comment there
+  gives the `gh` command that prints the digests. Then download the Linux asset from the GitHub release, check its
+  SHA-256, and upload it to the registry. Without that upload, CI falls back to the slow GitHub download:
+
+  ```bash
+  glab api -X PUT "projects/<namespace>%2F<project>/packages/generic/opengrep/<version>/opengrep_manylinux_x86" \
+    --input opengrep_manylinux_x86 -H 'Content-Type: application/octet-stream'
+  ```
 - **Scanning locally.** Run `scripts/ci/opengrep-scan.sh` from the repo root (it needs curl, git and node). It keeps the
   binary and rules in `~/.cache/gitlib-ci`. If you already have the same opengrep release installed, copy it to
   `~/.cache/gitlib-ci/opengrep-<version>/<asset>` (for example `opengrep-v1.14.1/opengrep_osx_arm64`). The script

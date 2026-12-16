@@ -31,15 +31,34 @@ sha256() {
 }
 
 # The binary, checked on every run so a cached file that changed is fetched again.
+#
+# OPENGREP_MIRROR_URL, if set, is tried before GitHub: a base URL under which the release is stored as
+# <version>/<asset>. CI sets it to this project's generic package registry, because GitHub's release downloads
+# have been very slow from the runners' network. The mirror copy has to match the same pinned SHA-256, so the
+# mirror can't change what runs; when it is missing or doesn't match, the script falls back to GitHub.
 bin="$CACHE_DIR/opengrep-$OPENGREP_VERSION/$asset"
 if [ ! -x "$bin" ] || [ "$(sha256 "$bin")" != "$sha" ]; then
-  echo "Downloading opengrep $OPENGREP_VERSION ($asset)"
   mkdir -p "$(dirname "$bin")"
   tmp="$(mktemp "$bin.XXXXXX")"
   # A failed or cut-off download must not stay behind in the cache directory.
   trap 'rm -f "$tmp"' EXIT
-  curl -fsSL --retry 3 -o "$tmp" "https://github.com/opengrep/opengrep/releases/download/$OPENGREP_VERSION/$asset"
-  got="$(sha256 "$tmp")"
+  got=""
+  if [ -n "${OPENGREP_MIRROR_URL:-}" ]; then
+    echo "Downloading opengrep $OPENGREP_VERSION ($asset) from the mirror"
+    mirror="$OPENGREP_MIRROR_URL/$OPENGREP_VERSION/$asset"
+    # The job token goes only to the GitLab mirror, never to GitHub.
+    if [ -n "${CI_JOB_TOKEN:-}" ]; then
+      curl -fsSL --retry 3 -o "$tmp" --header "JOB-TOKEN: $CI_JOB_TOKEN" "$mirror" && got="$(sha256 "$tmp")"
+    else
+      curl -fsSL --retry 3 -o "$tmp" "$mirror" && got="$(sha256 "$tmp")"
+    fi
+    [ "$got" = "$sha" ] || echo "opengrep-scan: the mirror's copy is missing or doesn't match; trying GitHub" >&2
+  fi
+  if [ "$got" != "$sha" ]; then
+    echo "Downloading opengrep $OPENGREP_VERSION ($asset) from GitHub"
+    curl -fsSL --retry 3 -o "$tmp" "https://github.com/opengrep/opengrep/releases/download/$OPENGREP_VERSION/$asset"
+    got="$(sha256 "$tmp")"
+  fi
   if [ "$got" != "$sha" ]; then
     echo "opengrep-scan: $asset has SHA-256 $got, expected $sha" >&2
     exit 2
