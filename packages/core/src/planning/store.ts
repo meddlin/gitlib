@@ -281,19 +281,42 @@ export class PlanningStore {
     return this.withConnection(schemaVersion);
   }
 
-  /** Files an issue against the repo at `input.repoPath`, creating its planning repo if this is the first time. */
+  /**
+   * Files an issue against the repo at `input.repoPath`, creating its planning repo if this is the first time.
+   * With `projectId` (and `milestoneId`) it is filed under that project (and milestone) in the same step, so a
+   * failure there leaves no issue behind.
+   */
   createIssue(input: NewLocalIssue, now: string): LocalIssue {
     return this.transaction((db) => {
       const repo = this.ensureRepo(db, input.repoPath, now);
       if (repo.archivedAt) {
         throw new PlanningArchivedError(`The repo "${repo.slug}" is archived. Restore it before filing new issues against it.`);
       }
+      const projectId = input.projectId ?? null;
+      const milestoneId = input.milestoneId ?? null;
+      if (milestoneId !== null) {
+        const milestone = this.requireMilestone(db, milestoneId);
+        if (milestone.projectId !== projectId) {
+          throw new MilestoneProjectMismatchError(
+            `Milestone "${milestone.title}" belongs to a different project. Put the issue in that project first.`,
+          );
+        }
+        this.requireLive(db, "milestone", milestoneId, "put issues in it");
+      }
+      if (projectId !== null) {
+        this.requireLive(db, "project", projectId, "file issues under it");
+        // As in setIssueProject: a project holds the repos of the issues filed under it.
+        if (!this.isActiveMember(db, projectId, repo.id)) {
+          this.addMemberRepo(db, projectId, repo, now);
+          db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(now, projectId);
+        }
+      }
       const { lastInsertRowid } = db
         .prepare(
-          `INSERT INTO local_issues (repo_id, number, title, body, state, created_at, updated_at)
-           VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM local_issues WHERE repo_id = ?), ?, ?, 'open', ?, ?)`,
+          `INSERT INTO local_issues (repo_id, number, title, body, state, project_id, milestone_id, created_at, updated_at)
+           VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM local_issues WHERE repo_id = ?), ?, ?, 'open', ?, ?, ?, ?)`,
         )
-        .run(repo.id, repo.id, input.title, input.body, now, now);
+        .run(repo.id, repo.id, input.title, input.body, projectId, milestoneId, now, now);
       return this.requireIssue(db, Number(lastInsertRowid));
     });
   }

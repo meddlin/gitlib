@@ -498,7 +498,12 @@ normal way to put finished work away.
 ### Projects
 
 The **Projects** page (`/projects`) groups repositories and gitlib issues under a name, so one project can span
-several repos. A project page has two parts that are kept apart on purpose:
+several repos. Each project in the list shows a bar of its issues by board status and the milestone to look at next.
+A project page opens with a **Status** card: how many of its issues are closed, how many sit in each board column
+(to do, in progress, in review, done), and the next milestone, the first unfinished one by due date, flagged when
+overdue. **New issue** at the top files an issue straight into the project, optionally into one of its milestones,
+against one of the project's repos or any other (which then joins the project); **New milestone** adds a milestone.
+A project page has two parts that are kept apart on purpose:
 
 - **Repositories** and **Gitlib issues** are gitlib's own data, stored in `planning.db`. You can add, remove and
   edit them, and nothing in them is ever sent to GitHub. **Add repositories** opens a searchable list with a
@@ -650,6 +655,31 @@ npm run build -w @gitlib/web && npm run preview -w @gitlib/web   # production bu
   OS), Light, Dark, or one of the generated Ocean, Forest, Sunset and Orchid schemes. The
   choice is saved in the browser's `localStorage`. Palettes are defined in
   `apps/web/src/styles.css`; add a scheme there and in `apps/web/src/lib/themes.ts`.
+
+### Phones and tablets
+
+The web app fits phones and tablets as well as desktops; it is checked at the sizes of an iPhone 15 Pro, an iPad mini
+and an iPad Pro, held either way. On a phone held upright the sections move to a tab bar along the bottom
+(Repositories, Projects, Planning, and **More** for the rest), forms open as sheets from the bottom edge that stay
+above the on-screen keyboard, and tables drop their less important columns rather than scroll sideways. On touch
+screens buttons and fields are a little larger, and fields use 16px text so iOS does not zoom in on them.
+
+Gitlib is also a progressive web app, so it can be installed and opened like an app, full screen with its own icon,
+starting on the Projects page. To reach it from a phone the server has to listen beyond the machine it runs on
+(`GITLIB_BIND`, see [Run with Docker](#run-with-docker)), and since it has no login, keep it on a network you trust.
+
+- **iPhone and iPad:** open gitlib in Safari, tap **Share**, then **Add to Home Screen**.
+- **Android and desktop Chrome or Edge:** use **Install app** in the browser's menu (or the install icon in the
+  address bar).
+
+Browsers run the service worker (`apps/web/public/sw.js`) only on `https://` addresses and on `localhost`. Served
+over plain `http://` from another machine, gitlib still works in the browser and Safari still adds it to the Home
+Screen, but Chrome offers only a shortcut and there is no offline page; put it behind HTTPS (an authenticating reverse
+proxy, or a private network that provides certificates) for the full app. The service worker keeps the build's
+fingerprinted files so the app opens faster, and shows an offline page when the server cannot be reached. It never
+caches pages or data, so a project's status is always the server's current one. The manifest is
+`apps/web/public/manifest.webmanifest`; the icons and how to regenerate them are described in
+`apps/web/icon-src/README.md`.
 
 ## Run with Docker
 

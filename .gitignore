@@ -13,3 +13,16 @@ repos/
 backups/
 .vscode/
 logs/
+
+# opengrep reports from scripts/ci/opengrep-scan.sh and scripts/ci/opengrep-explain.ts
+gl-sast-report.json
+opengrep.json
+opengrep.sarif
+opengrep.txt
+opengrep-explained.md
+opengrep-explained.json
+gl-code-quality-report.json
+
+# CI caches inside the checkout (opengrep binary and rules, npm downloads)
+.cache/
+.npm/

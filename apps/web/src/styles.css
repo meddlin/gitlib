@@ -141,8 +141,38 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    /* Keeps iOS from enlarging text on its own when a phone turns sideways. */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    /*
+     * The viewport covers the whole screen (viewport-fit=cover), so on a phone held sideways the page reaches under
+     * the rounded corners and the camera housing. Keep it clear of them; fixed bars and sheets pad themselves.
+     */
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+}
+
+:root {
+  /* How much of the screen's bottom the on-screen keyboard covers; useKeyboardInset keeps it current. */
+  --keyboard-inset: 0px;
+  /* The phone tab bar's height above the home indicator (see NavBar). */
+  --tab-bar-height: 3.5rem;
+}
+
+/*
+ * iOS zooms the page in on any focused field whose text is smaller than 16px, and leaves it zoomed. On touch
+ * screens fields get 16px text. Unlayered on purpose, so it wins over the text-size utilities.
+ */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 

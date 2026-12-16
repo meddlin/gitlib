@@ -94,6 +94,41 @@ function formatScanned(iso: string | null): string {
   return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
+/**
+ * A repo's description with any search highlight in it, then the README and notes passages the search matched.
+ * `dash` marks a missing description in its own column; under the name on a phone nothing is shown instead.
+ */
+function Description({
+  repo,
+  matches,
+  dash = true,
+}: {
+  repo: RepoView;
+  matches: SearchHitView["highlights"] | undefined;
+  dash?: boolean;
+}) {
+  return (
+    <>
+      {repo.description ? (
+        <span className="leading-snug">
+          <Highlighted segments={matches?.description} fallback={repo.description} />
+        </span>
+      ) : dash ? (
+        <span className="text-muted-foreground">—</span>
+      ) : null}
+      {SNIPPETS.map(([field, label]) => {
+        const segments = matches?.[field];
+        return segments ? (
+          <span key={field} className="mt-1.5 block text-xs leading-snug text-muted-foreground">
+            <span className="mr-1.5 font-medium text-foreground">{label}</span>
+            <Highlighted segments={segments} fallback="" />
+          </span>
+        ) : null;
+      })}
+    </>
+  );
+}
+
 function SortHeader({
   label,
   column,
@@ -258,23 +293,26 @@ export function RepoTable({
   onSelect: (repo: RepoView) => void;
 }) {
   return (
+    // Narrower screens drop columns rather than scroll sideways: below `lg` (tablets held upright) the GitHub counts
+    // and the scan time; below `sm` (phones) also the description, which moves under the name with any search match.
     <div className="overflow-x-auto border-y">
-      <table className="w-full min-w-192 table-fixed border-collapse text-sm">
+      <table className="w-full table-fixed border-collapse text-sm lg:min-w-192">
         <thead className="border-b">
           <tr>
             <th scope="col" className="w-10 px-3">
               <span className="sr-only">Favorite</span>
             </th>
-            <SortHeader label="Repository" column="name" sort={sort} onSort={onSort} className="w-[22%]" />
-            <SortHeader label="Description" column="description" sort={sort} onSort={onSort} className="w-[27%]" />
-            <SortHeader label="Stack" column="stack" sort={sort} onSort={onSort} className="w-[22%]" />
+            {/* With columns dropped, an auto-width column takes the room they leave: the name on a phone, else the description. */}
+            <SortHeader label="Repository" column="name" sort={sort} onSort={onSort} className="w-[22%] max-sm:w-auto" />
+            <SortHeader label="Description" column="description" sort={sort} onSort={onSort} className="w-[27%] max-lg:w-auto max-sm:hidden" />
+            <SortHeader label="Stack" column="stack" sort={sort} onSort={onSort} className="w-[22%] max-sm:w-32" />
             <SortHeader
               label="Issues"
               title="Open GitHub issues"
               column="issues"
               sort={sort}
               onSort={onSort}
-              className="w-[8%]"
+              className="w-[8%] max-lg:hidden"
             />
             <SortHeader
               label="Community"
@@ -282,9 +320,9 @@ export function RepoTable({
               column="community"
               sort={sort}
               onSort={onSort}
-              className="w-[10%]"
+              className="w-[10%] max-lg:hidden"
             />
-            <SortHeader label="Scanned" column="scanned" sort={sort} onSort={onSort} className="w-[10%]" />
+            <SortHeader label="Scanned" column="scanned" sort={sort} onSort={onSort} className="w-[10%] max-lg:hidden" />
             <th scope="col" className="w-10 px-3">
               <span className="sr-only">Actions</span>
             </th>
@@ -335,24 +373,12 @@ export function RepoTable({
                       <Highlighted segments={matches?.relativePath} fallback={repo.relativePath} />
                     </span>
                   </button>
+                  <div className="mt-1 text-xs break-words empty:hidden sm:hidden">
+                    <Description repo={repo} matches={matches} dash={false} />
+                  </div>
                 </td>
-                <td className="px-3 py-3">
-                  {repo.description ? (
-                    <span className="leading-snug">
-                      <Highlighted segments={matches?.description} fallback={repo.description} />
-                    </span>
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                  {SNIPPETS.map(([field, label]) => {
-                    const segments = matches?.[field];
-                    return segments ? (
-                      <span key={field} className="mt-1.5 block text-xs leading-snug text-muted-foreground">
-                        <span className="mr-1.5 font-medium text-foreground">{label}</span>
-                        <Highlighted segments={segments} fallback="" />
-                      </span>
-                    ) : null;
-                  })}
+                <td className="px-3 py-3 max-sm:hidden">
+                  <Description repo={repo} matches={matches} />
                 </td>
                 <td className="px-3 py-3">
                   {repo.technologies.length === 0 ? (
@@ -378,13 +404,13 @@ export function RepoTable({
                     </div>
                   )}
                 </td>
-                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums max-lg:hidden">
                   <IssueCount repo={repo} counts={issueCounts} />
                 </td>
-                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums max-lg:hidden">
                   <CommunityScore repo={repo} scores={communityScores} scope={communityScope} />
                 </td>
-                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                <td className="px-3 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums max-lg:hidden">
                   {formatScanned(repo.lastScannedAt)}
                 </td>
                 <td className="px-3 py-2 text-right">

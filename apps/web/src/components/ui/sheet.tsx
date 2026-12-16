@@ -5,8 +5,9 @@ import { Dialog as SheetPrimitive } from "radix-ui"
 
 /**
  * A panel that slides in from the side of the screen: Radix Dialog, positioned. With `modal={false}` on `Sheet`
- * there is no overlay, focus is not trapped and the page behind stays usable. It starts below the 3rem top bar so
- * the bar's buttons stay reachable.
+ * there is no overlay, focus is not trapped and the page behind stays usable. It starts below the 3rem top bar (and
+ * the notch, when there is one) so the bar's buttons stay reachable, and ends above the on-screen keyboard (see
+ * useKeyboardInset).
  */
 function Sheet({
   ...props
@@ -34,7 +35,7 @@ function SheetContent({
       <SheetPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          "fixed top-12 bottom-0 z-50 flex w-full flex-col gap-0 border-border bg-background shadow-lg outline-none duration-200 data-[state=closed]:animate-out data-[state=open]:animate-in sm:max-w-md",
+          "fixed top-[calc(3rem+env(safe-area-inset-top))] bottom-(--keyboard-inset) z-50 flex w-full flex-col gap-0 border-border bg-background pb-[max(0px,calc(env(safe-area-inset-bottom)-var(--keyboard-inset)))] shadow-lg outline-none duration-200 data-[state=closed]:animate-out data-[state=open]:animate-in sm:max-w-md",
           side === "right" &&
             "right-0 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
           side === "left" &&
@@ -47,7 +48,7 @@ function SheetContent({
         {showCloseButton && (
           <SheetPrimitive.Close
             data-slot="sheet-close"
-            className="absolute top-3 right-3 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+            className="absolute top-2 right-2 inline-flex size-8 items-center justify-center rounded-md opacity-70 pointer-coarse:size-10 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
           >
             <XIcon />
             <span className="sr-only">Close</span>

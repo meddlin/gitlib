@@ -1,12 +1,15 @@
 import { Link, createFileRoute, notFound, useRouter } from "@tanstack/react-router";
-import { Archive, ArchiveRestore, ArrowLeft, CircleCheck, CircleDot, ExternalLink, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { Archive, ArchiveRestore, ArrowLeft, CircleCheck, CircleDot, ExternalLink, Flag, Pencil, Plus, Trash2, X } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { AddReposDialog } from "#/components/add-repos-dialog";
 import { DeleteProjectDialog } from "#/components/delete-project-dialog";
 import { EpicList } from "#/components/epic-list";
+import { IssueFormDialog } from "#/components/issue-form-dialog";
 import { MilestoneCards } from "#/components/milestone-cards";
+import { MilestoneFormDialog } from "#/components/milestone-form-dialog";
 import { ProjectGitHubPreview } from "#/components/project-github-preview";
 import { ProjectNameDialog } from "#/components/project-name-dialog";
+import { ProjectStatusCard } from "#/components/project-status";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { NativeSelect } from "#/components/ui/native-select";
@@ -22,6 +25,7 @@ import {
   removeProjectRepo,
   setIssueProject,
   setProjectArchived,
+  type ProjectDetail,
 } from "#/server/projects";
 
 const TABS = ["repositories", "issues", "epics", "github"] as const;
@@ -64,6 +68,34 @@ function ProjectNotFound() {
   );
 }
 
+/**
+ * Opens the new-issue form filed under this project. The project's own repos come first; any other repo can be
+ * chosen too, and filing against it adds it to the project. After saving, the page shows the issues tab.
+ */
+function NewProjectIssue({ project, children }: { project: ProjectDetail; children: ReactNode }) {
+  const navigate = Route.useNavigate();
+  const inProject = project.repos
+    .filter((repo) => repo.known && !repo.archived)
+    .map(({ relativePath, name }) => ({ relativePath, name }));
+  const milestones = project.milestones
+    .filter((milestone) => !milestone.archived)
+    .map(({ id, title }) => ({ id, title }));
+  return (
+    <IssueFormDialog
+      mode="create"
+      repos={inProject}
+      otherRepos={project.availableRepos}
+      otherReposLabel="Other repositories (added to the project)"
+      defaultRepo={inProject.length === 1 ? inProject[0]!.relativePath : undefined}
+      project={{ id: project.id, name: project.name, milestones }}
+      limits={project.issueLimits}
+      onSaved={() => void navigate({ search: { tab: "issues" }, replace: true })}
+    >
+      {children}
+    </IssueFormDialog>
+  );
+}
+
 function ProjectDetailPage() {
   const project = Route.useLoaderData();
   const navigate = Route.useNavigate();
@@ -91,6 +123,8 @@ function ProjectDetailPage() {
   const activeEpics = project.epics.filter((epic) => !epic.archived);
   const repoTotal = project.repos.length + project.remotes.length;
   const canAddRepos = project.availableRepos.length + project.availableRemotes.length > 0;
+  // Issues are filed against a repository gitlib has scanned.
+  const canFileIssues = editable && (project.repos.some((repo) => repo.known && !repo.archived) || project.availableRepos.length > 0);
 
   // Without milestones the issues are one plain list. With them, each milestone gets a heading so it is clear
   // which issues count toward which, and issues in none come last. Archived milestones keep their issues, so
@@ -115,44 +149,67 @@ function ProjectDetailPage() {
     <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 px-4 py-8 sm:px-6">
       <BackLink />
 
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <h1 className="flex min-w-0 flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight break-words">
-          {project.name}
-          {project.archived ? <Badge variant="secondary">Archived</Badge> : null}
-        </h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <ProjectNameDialog mode="rename" project={self} nameLimit={project.nameLimit}>
-            <Button variant="outline">
-              <Pencil aria-hidden /> Rename
+      <header className="grid gap-3">
+        <div className="flex items-start justify-between gap-3">
+          <h1 className="flex min-w-0 flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight break-words">
+            {project.name}
+            {project.archived ? <Badge variant="secondary">Archived</Badge> : null}
+          </h1>
+          {/* On a phone the three buttons keep their icons only, so the name keeps the width. */}
+          <div className="flex shrink-0 items-center gap-2">
+            <ProjectNameDialog mode="rename" project={self} nameLimit={project.nameLimit}>
+              <Button variant="outline" className="max-sm:size-9 max-sm:px-0 max-sm:has-[>svg]:px-0 max-sm:pointer-coarse:size-10" aria-label="Rename">
+                <Pencil aria-hidden /> <span className="max-sm:hidden">Rename</span>
+              </Button>
+            </ProjectNameDialog>
+            <Button
+              variant="outline"
+              className="max-sm:size-9 max-sm:px-0 max-sm:has-[>svg]:px-0 max-sm:pointer-coarse:size-10"
+              aria-label={project.archived ? "Restore" : "Archive"}
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  () => setProjectArchived({ data: { id: project.id, archived: !project.archived } }),
+                  project.archived ? "Could not restore the project." : "Could not archive the project.",
+                )
+              }
+            >
+              {project.archived ? (
+                <>
+                  <ArchiveRestore aria-hidden /> <span className="max-sm:hidden">Restore</span>
+                </>
+              ) : (
+                <>
+                  <Archive aria-hidden /> <span className="max-sm:hidden">Archive</span>
+                </>
+              )}
             </Button>
-          </ProjectNameDialog>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              void run(
-                () => setProjectArchived({ data: { id: project.id, archived: !project.archived } }),
-                project.archived ? "Could not restore the project." : "Could not archive the project.",
-              )
-            }
-          >
-            {project.archived ? (
-              <>
-                <ArchiveRestore aria-hidden /> Restore
-              </>
-            ) : (
-              <>
-                <Archive aria-hidden /> Archive
-              </>
-            )}
-          </Button>
-          <DeleteProjectDialog project={self} onDeleted={() => navigate({ to: "/projects" })}>
-            <Button variant="outline">
-              <Trash2 aria-hidden /> Delete
-            </Button>
-          </DeleteProjectDialog>
+            <DeleteProjectDialog project={self} onDeleted={() => navigate({ to: "/projects" })}>
+              <Button variant="outline" className="max-sm:size-9 max-sm:px-0 max-sm:has-[>svg]:px-0 max-sm:pointer-coarse:size-10" aria-label="Delete">
+                <Trash2 aria-hidden /> <span className="max-sm:hidden">Delete</span>
+              </Button>
+            </DeleteProjectDialog>
+          </div>
         </div>
+        {editable ? (
+          <div className="flex flex-wrap items-center gap-2 max-sm:*:flex-1">
+            {canFileIssues ? (
+              <NewProjectIssue project={project}>
+                <Button>
+                  <Plus aria-hidden /> New issue
+                </Button>
+              </NewProjectIssue>
+            ) : null}
+            <MilestoneFormDialog mode="create" projectId={project.id} limits={project.milestoneLimits}>
+              <Button variant="outline">
+                <Flag aria-hidden /> New milestone
+              </Button>
+            </MilestoneFormDialog>
+          </div>
+        ) : null}
       </header>
+
+      <ProjectStatusCard issues={project.issues} milestones={project.milestones} />
 
       {project.archived ? (
         <p className="rounded-md border bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
@@ -185,7 +242,9 @@ function ProjectDetailPage() {
             Repositories <span className="font-normal text-muted-foreground">{repoTotal}</span>
           </TabsTrigger>
           <TabsTrigger value="issues">
-            Gitlib issues <span className="font-normal text-muted-foreground">{project.issues.length}</span>
+            <span className="sm:hidden">Issues</span>
+            <span className="max-sm:hidden">Gitlib issues</span>
+            <span className="font-normal text-muted-foreground">{project.issues.length}</span>
           </TabsTrigger>
           <TabsTrigger value="epics">
             Epics <span className="font-normal text-muted-foreground">{activeEpics.length}</span>
@@ -358,26 +417,35 @@ function ProjectDetailPage() {
                   Your own planning issues. They live in gitlib only and are never sent to GitHub.
                 </p>
               </div>
-              {editable && project.unassignedIssues.length > 0 ? (
-                <SearchSelect
-                  aria-label="Add a gitlib issue"
-                  placeholder="Add a gitlib issue…"
-                  searchPlaceholder="Search issues…"
-                  emptyText="No matching issues."
-                  disabled={busy}
-                  options={project.unassignedIssues.map((issue) => ({
-                    value: String(issue.id),
-                    label: `${issue.repoName}#${issue.number} ${issue.title}`,
-                  }))}
-                  onSelect={(value) =>
-                    void run(
-                      () => setIssueProject({ data: { issueId: Number(value), projectId: project.id } }),
-                      "Could not add the issue.",
-                    )
-                  }
-                  className="sm:w-72"
-                />
-              ) : null}
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                {canFileIssues ? (
+                  <NewProjectIssue project={project}>
+                    <Button variant="outline" disabled={busy} className="max-sm:flex-1">
+                      <Plus aria-hidden /> New issue
+                    </Button>
+                  </NewProjectIssue>
+                ) : null}
+                {editable && project.unassignedIssues.length > 0 ? (
+                  <SearchSelect
+                    aria-label="Add a gitlib issue"
+                    placeholder="Add a gitlib issue…"
+                    searchPlaceholder="Search issues…"
+                    emptyText="No matching issues."
+                    disabled={busy}
+                    options={project.unassignedIssues.map((issue) => ({
+                      value: String(issue.id),
+                      label: `${issue.repoName}#${issue.number} ${issue.title}`,
+                    }))}
+                    onSelect={(value) =>
+                      void run(
+                        () => setIssueProject({ data: { issueId: Number(value), projectId: project.id } }),
+                        "Could not add the issue.",
+                      )
+                    }
+                    className="max-sm:flex-1 sm:w-72"
+                  />
+                ) : null}
+              </div>
             </div>
             {project.issues.length === 0 ? (
               <p className="border-y py-6 text-center text-sm text-muted-foreground">
@@ -407,79 +475,84 @@ function ProjectDetailPage() {
                               }
                               aria-label={open ? "Open" : "Closed"}
                             />
-                            <div className="min-w-0 flex-1">
-                              <Link
-                                to="/planning/issues/$id"
-                                params={{ id: String(issue.id) }}
-                                className="font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                {issue.title}
-                              </Link>
-                              <p className="mt-0.5 text-xs text-muted-foreground">
-                                <span className="font-mono" title={issue.repoPath}>
-                                  {issue.repoName}#{issue.number}
-                                </span>
-                                {open ? ` · ${statusLabel(issue.status)}` : " · Closed"}
-                                {issue.archived && !project.archived ? " · repo archived" : ""}
-                              </p>
+                            {/* On a phone the pickers go under the title instead of squeezing it into a narrow column. */}
+                            <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-start sm:gap-3">
+                              <div className="min-w-0 flex-1">
+                                <Link
+                                  to="/planning/issues/$id"
+                                  params={{ id: String(issue.id) }}
+                                  className="font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {issue.title}
+                                </Link>
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                  <span className="font-mono" title={issue.repoPath}>
+                                    {issue.repoName}#{issue.number}
+                                  </span>
+                                  {open ? ` · ${statusLabel(issue.status)}` : " · Closed"}
+                                  {issue.archived && !project.archived ? " · repo archived" : ""}
+                                </p>
+                              </div>
+                              <div className="flex gap-2 empty:hidden sm:contents">
+                                {activeEpics.length > 0 || issue.epicId !== null ? (
+                                  <NativeSelect
+                                    aria-label={`Epic for ${issue.title}`}
+                                    value={issue.epicId ?? ""}
+                                    disabled={busy}
+                                    onChange={(event) =>
+                                      void run(
+                                        () =>
+                                          setIssueEpic({
+                                            data: { issueId: issue.id, epicId: event.target.value ? Number(event.target.value) : null },
+                                          }),
+                                        "Could not change the issue's epic.",
+                                      )
+                                    }
+                                    className="min-w-0 flex-1 sm:w-auto sm:max-w-40 sm:flex-none"
+                                  >
+                                    <option value="">No epic</option>
+                                    {/* Archived epics take no new issues, but the one an issue is already in stays listed. */}
+                                    {project.epics
+                                      .filter((epic) => !epic.archived || epic.id === issue.epicId)
+                                      .map((epic) => (
+                                        <option key={epic.id} value={epic.id}>
+                                          {epic.archived ? `${epic.title} (archived)` : epic.title}
+                                        </option>
+                                      ))}
+                                  </NativeSelect>
+                                ) : null}
+                                {activeMilestones.length > 0 || issue.milestoneId !== null ? (
+                                  <NativeSelect
+                                    aria-label={`Milestone for ${issue.title}`}
+                                    value={issue.milestoneId ?? ""}
+                                    disabled={busy}
+                                    onChange={(event) =>
+                                      void run(
+                                        () =>
+                                          setIssueMilestone({
+                                            data: {
+                                              issueId: issue.id,
+                                              milestoneId: event.target.value ? Number(event.target.value) : null,
+                                            },
+                                          }),
+                                        "Could not change the issue's milestone.",
+                                      )
+                                    }
+                                    className="min-w-0 flex-1 sm:w-auto sm:max-w-40 sm:flex-none"
+                                  >
+                                    <option value="">No milestone</option>
+                                    {/* Archived milestones take no new issues, but the one an issue is already in stays listed. */}
+                                    {project.milestones
+                                      .filter((milestone) => !milestone.archived || milestone.id === issue.milestoneId)
+                                      .map((milestone) => (
+                                        <option key={milestone.id} value={milestone.id}>
+                                          {milestone.archived ? `${milestone.title} (archived)` : milestone.title}
+                                        </option>
+                                      ))}
+                                  </NativeSelect>
+                                ) : null}
+                              </div>
                             </div>
-                            {activeEpics.length > 0 || issue.epicId !== null ? (
-                              <NativeSelect
-                                aria-label={`Epic for ${issue.title}`}
-                                value={issue.epicId ?? ""}
-                                disabled={busy}
-                                onChange={(event) =>
-                                  void run(
-                                    () =>
-                                      setIssueEpic({
-                                        data: { issueId: issue.id, epicId: event.target.value ? Number(event.target.value) : null },
-                                      }),
-                                    "Could not change the issue's epic.",
-                                  )
-                                }
-                                className="w-auto max-w-40"
-                              >
-                                <option value="">No epic</option>
-                                {/* Archived epics take no new issues, but the one an issue is already in stays listed. */}
-                                {project.epics
-                                  .filter((epic) => !epic.archived || epic.id === issue.epicId)
-                                  .map((epic) => (
-                                    <option key={epic.id} value={epic.id}>
-                                      {epic.archived ? `${epic.title} (archived)` : epic.title}
-                                    </option>
-                                  ))}
-                              </NativeSelect>
-                            ) : null}
-                            {activeMilestones.length > 0 || issue.milestoneId !== null ? (
-                              <NativeSelect
-                                aria-label={`Milestone for ${issue.title}`}
-                                value={issue.milestoneId ?? ""}
-                                disabled={busy}
-                                onChange={(event) =>
-                                  void run(
-                                    () =>
-                                      setIssueMilestone({
-                                        data: {
-                                          issueId: issue.id,
-                                          milestoneId: event.target.value ? Number(event.target.value) : null,
-                                        },
-                                      }),
-                                    "Could not change the issue's milestone.",
-                                  )
-                                }
-                                className="w-auto max-w-40"
-                              >
-                                <option value="">No milestone</option>
-                                {/* Archived milestones take no new issues, but the one an issue is already in stays listed. */}
-                                {project.milestones
-                                  .filter((milestone) => !milestone.archived || milestone.id === issue.milestoneId)
-                                  .map((milestone) => (
-                                    <option key={milestone.id} value={milestone.id}>
-                                      {milestone.archived ? `${milestone.title} (archived)` : milestone.title}
-                                    </option>
-                                  ))}
-                              </NativeSelect>
-                            ) : null}
                             <Button
                               variant="ghost"
                               size="icon"

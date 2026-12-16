@@ -18,6 +18,12 @@ export const THEMES = [
 export type ThemeId = (typeof THEMES)[number]["id"];
 
 export const DEFAULT_THEME: ThemeId = "system";
+
+/**
+ * The default light and dark page backgrounds (--background in styles.css) as hex, for the `theme-color` the
+ * server renders before any script runs. Browsers tint their chrome with it, and an installed app its title bar.
+ */
+export const THEME_COLORS = { light: "#f9fafb", dark: "#0a0d14" } as const;
 export const THEME_STORAGE_KEY = "gitlib-theme";
 
 const THEME_CHANGE_EVENT = "gitlib-theme-change";
@@ -79,6 +85,34 @@ export function useTheme(): [ThemeId, (id: ThemeId) => void] {
   return [theme, setTheme];
 }
 
+/** `color` (any CSS colour, oklch included) as #rrggbb, which every browser takes for `theme-color`. */
+function toHex(color: string): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return color;
+  context.fillStyle = color;
+  context.fillRect(0, 0, 1, 1);
+  const [r = 0, g = 0, b = 0] = context.getImageData(0, 0, 1, 1).data;
+  return `#${[r, g, b].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * Points `theme-color` at the page's actual background, so the browser's chrome (and an installed app's title
+ * bar) matches the chosen scheme rather than only the light/dark defaults. It adds one `theme-color` without a
+ * media query ahead of the two the server renders, and browsers use the first that applies.
+ */
+export function syncThemeColor(): void {
+  const color = toHex(getComputedStyle(document.body).backgroundColor);
+  let meta = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])');
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.insertBefore(meta, document.head.querySelector('meta[name="theme-color"]'));
+  }
+  meta.content = color;
+}
+
 /**
  * Keeps the document in step with the stored scheme after load: follows the OS
  * setting while on "system", and picks up changes made in another tab.
@@ -86,12 +120,18 @@ export function useTheme(): [ThemeId, (id: ThemeId) => void] {
 export function useThemeSync(): void {
   useEffect(() => {
     const query = matchMedia("(prefers-color-scheme: dark)");
-    const sync = () => applyTheme(readStoredTheme());
+    const sync = () => {
+      applyTheme(readStoredTheme());
+      syncThemeColor();
+    };
+    syncThemeColor();
     query.addEventListener("change", sync);
     window.addEventListener("storage", sync);
+    window.addEventListener(THEME_CHANGE_EVENT, syncThemeColor); // chosen on the Settings page
     return () => {
       query.removeEventListener("change", sync);
       window.removeEventListener("storage", sync);
+      window.removeEventListener(THEME_CHANGE_EVENT, syncThemeColor);
     };
   }, []);
 }

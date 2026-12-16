@@ -14,6 +14,7 @@ import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
 import { NativeSelect } from "#/components/ui/native-select";
 import { Textarea } from "#/components/ui/textarea";
+import type { MilestoneOption } from "#/server/milestones";
 import {
   createLocalIssue,
   updateLocalIssue,
@@ -32,8 +33,17 @@ type Props = {
       mode: "create";
       /** Every repo an issue can be filed against. */
       repos: PlanningRepoOption[];
+      /**
+       * More repos, listed apart under `otherReposLabel`: on a project's page, the repos not in the project yet
+       * (filing an issue against one adds it to the project).
+       */
+      otherRepos?: PlanningRepoOption[];
+      otherReposLabel?: string;
       /** Pre-selected repo (its relativePath), e.g. the one the list is filtered to. */
       defaultRepo?: string;
+      /** Files the issue under this project as it is created, and offers its milestones to put it in. */
+      project?: { id: number; name: string; milestones: MilestoneOption[] };
+      defaultMilestoneId?: number;
     }
   | { mode: "edit"; issue: LocalIssueView }
 );
@@ -43,14 +53,18 @@ export function IssueFormDialog(props: Props) {
   const { limits, onSaved, children } = props;
   const router = useRouter();
   const editing = props.mode === "edit" ? props.issue : null;
+  const creating = props.mode === "create" ? props : null;
+  const project = creating?.project ?? null;
   const initial = {
-    repo: props.mode === "create" ? (props.defaultRepo ?? "") : "",
+    repo: creating?.defaultRepo ?? "",
+    milestone: creating?.defaultMilestoneId ? String(creating.defaultMilestoneId) : "",
     title: editing?.title ?? "",
     body: editing?.body ?? "",
   };
 
   const [open, setOpen] = useState(false);
   const [repo, setRepo] = useState(initial.repo);
+  const [milestone, setMilestone] = useState(initial.milestone);
   const [title, setTitle] = useState(initial.title);
   const [body, setBody] = useState(initial.body);
   const [saving, setSaving] = useState(false);
@@ -59,6 +73,7 @@ export function IssueFormDialog(props: Props) {
   function handleOpenChange(next: boolean) {
     if (next) {
       setRepo(initial.repo);
+      setMilestone(initial.milestone);
       setTitle(initial.title);
       setBody(initial.body);
       setError(null);
@@ -73,7 +88,15 @@ export function IssueFormDialog(props: Props) {
     try {
       const saved = editing
         ? await updateLocalIssue({ data: { id: editing.id, title, body } })
-        : await createLocalIssue({ data: { repo, title, body } });
+        : await createLocalIssue({
+            data: {
+              repo,
+              title,
+              body,
+              projectId: project?.id ?? null,
+              milestoneId: project && milestone ? Number(milestone) : null,
+            },
+          });
       await router.invalidate();
       setOpen(false);
       onSaved?.(saved);
@@ -96,11 +119,11 @@ export function IssueFormDialog(props: Props) {
             <DialogDescription>
               {editing
                 ? "Changes are saved in gitlib only."
-                : "Stored in gitlib only. Nothing is created on GitHub or GitLab."}
+                : `${project ? `Filed under ${project.name}. ` : ""}Stored in gitlib only. Nothing is created on GitHub or GitLab.`}
             </DialogDescription>
           </DialogHeader>
 
-          {props.mode === "create" ? (
+          {creating ? (
             <div className="grid gap-2">
               <Label htmlFor={`${idPrefix}-repo`}>Repository</Label>
               <NativeSelect
@@ -112,9 +135,36 @@ export function IssueFormDialog(props: Props) {
                 <option value="" disabled>
                   Choose a repository…
                 </option>
-                {props.repos.map((option) => (
-                  <option key={option.relativePath} value={option.relativePath}>
-                    {option.relativePath}
+                {creating.otherRepos?.length ? (
+                  <>
+                    {creating.repos.length > 0 ? (
+                      <optgroup label={project ? `In ${project.name}` : "Repositories"}>
+                        <RepoOptions repos={creating.repos} />
+                      </optgroup>
+                    ) : null}
+                    <optgroup label={creating.otherReposLabel ?? "Other repositories"}>
+                      <RepoOptions repos={creating.otherRepos} />
+                    </optgroup>
+                  </>
+                ) : (
+                  <RepoOptions repos={creating.repos} />
+                )}
+              </NativeSelect>
+            </div>
+          ) : null}
+
+          {project && project.milestones.length > 0 ? (
+            <div className="grid gap-2">
+              <Label htmlFor={`${idPrefix}-milestone`}>Milestone</Label>
+              <NativeSelect
+                id={`${idPrefix}-milestone`}
+                value={milestone}
+                onChange={(event) => setMilestone(event.target.value)}
+              >
+                <option value="">No milestone</option>
+                {project.milestones.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.title}
                   </option>
                 ))}
               </NativeSelect>
@@ -142,7 +192,7 @@ export function IssueFormDialog(props: Props) {
               onChange={(event) => setBody(event.target.value)}
               maxLength={limits.body}
               rows={8}
-              className="max-h-80 font-mono text-sm"
+              className="max-h-80 font-mono md:text-sm"
               placeholder="Optional. Markdown is supported."
             />
           </div>
@@ -165,4 +215,12 @@ export function IssueFormDialog(props: Props) {
       </DialogContent>
     </Dialog>
   );
+}
+
+function RepoOptions({ repos }: { repos: PlanningRepoOption[] }) {
+  return repos.map((option) => (
+    <option key={option.relativePath} value={option.relativePath}>
+      {option.relativePath}
+    </option>
+  ));
 }
