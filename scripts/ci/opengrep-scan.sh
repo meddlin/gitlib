@@ -11,16 +11,17 @@ set -euo pipefail
 
 # To upgrade: change the version and take each asset's digest from the GitHub release
 # (gh api repos/opengrep/opengrep/releases/tags/<version> --jq '.assets[] | .name + " " + .digest').
-OPENGREP_VERSION=v2.1.0
+# Asset names changed in v2 (opengrep_manylinux_x86 became opengrep_linux_x86, for example).
+OPENGREP_VERSION=v1.14.1
 OPENGREP_RULES_REPO=https://github.com/opengrep/opengrep-rules.git
 OPENGREP_RULES_REF=f1d2b562b414783763fd02a6ed2736eaed622efa
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/gitlib-ci"
 
 case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) asset=opengrep_osx_arm64 sha=0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd ;;
-  Linux-x86_64) asset=opengrep_linux_x86 sha=d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974 ;;
+  Darwin-arm64) asset=opengrep_osx_arm64 sha=1272dd1322d686d09fb97f1a3b743e17d7d1babcfc0d421f20c76d7dbdef4695 ;;
+  Linux-x86_64) asset=opengrep_manylinux_x86 sha=85e8a4af4a37d58565c35010221574887329a043271d4efff81e35e455c87f9e ;;
   Linux-aarch64 | Linux-arm64)
-    asset=opengrep_linux_aarch64 sha=3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092 ;;
+    asset=opengrep_manylinux_aarch64 sha=30efbe59a173c53f020c995c33d8db6ae34eccc958a14bbe5fe4047d36595abf ;;
   *) echo "opengrep-scan: no pinned opengrep build for $(uname -s)-$(uname -m)" >&2; exit 2 ;;
 esac
 

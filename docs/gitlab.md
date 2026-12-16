@@ -22,6 +22,10 @@ covers the GitLab pipeline and how to set up a push mirror so GitLab sends every
   go into the job artifacts: `gl-sast-report.json` (GitLab SAST format), `opengrep.sarif`, `opengrep.json` and
   `opengrep.txt`. To upgrade, change `OPENGREP_VERSION` and the three digests at the top of the script. The comment
   there gives the `gh` command that prints the digests. Run the script from the repo root to scan locally.
+- **Slow release downloads.** Downloads from GitHub releases are sometimes very slow. If you already have the same
+  opengrep release installed, copy it to `~/.cache/gitlib-ci/opengrep-<version>/<asset>` (for example
+  `opengrep-v1.14.1/opengrep_osx_arm64`) on the runner. The script checks the copy's SHA-256 and uses it instead of
+  downloading.
 - **Making the build required.** In the project, go to **Settings > Merge requests > Merge checks** and tick
   **Pipelines must succeed**. An MR then can't merge until `build`, `test` and `opengrep` pass.
 

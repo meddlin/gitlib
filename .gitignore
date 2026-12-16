@@ -13,3 +13,9 @@ repos/
 backups/
 .vscode/
 logs/
+
+# opengrep reports from scripts/ci/opengrep-scan.sh
+gl-sast-report.json
+opengrep.json
+opengrep.sarif
+opengrep.txt
