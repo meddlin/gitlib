@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HealthResponse, JobEvent, JobRequest, JobResult, JobStatus, OsvStatus, ScanRunner } from "@gitlib/appsec";
+import { PROJECT_PROPERTY, type HealthResponse, type JobEvent, type JobRequest, type JobResult, type JobStatus, type OsvStatus, type ScanRunner } from "@gitlib/appsec";
 import { createApplication, type GitLibApp } from "@gitlib/core";
 import { applyAppsecEnabled } from "../src/server/appsec.server";
 import {
@@ -18,6 +18,7 @@ import {
   syncAppsecBackground,
 } from "../src/server/appsec-scan.server";
 import { setForgeClientFactory, syncBeforeScan, syncFromWeb, watchFromWeb } from "../src/server/appsec-watch.server";
+import { mergeFromWeb, settleIssueSort, suppressFromWeb, unmergeFromWeb, withdrawFromWeb } from "../src/server/appsec-issues.server";
 
 const IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
 
@@ -42,7 +43,10 @@ const DB = {
   feedNewest: null,
 };
 
-/** A scan runner in memory: Syft lists lodash 4.17.20 and a vendored file; OSV-Scanner knows one lodash advisory. */
+/**
+ * A scan runner in memory: Syft lists the project itself (marked by the runner, as package-lock.json's root is), lodash
+ * 4.17.20 and a vendored file; OSV-Scanner knows one lodash advisory.
+ */
 class FakeRunner implements ScanRunner {
   readonly submitted: JobRequest[] = [];
   private readonly results = new Map<string, JobResult>();
@@ -64,6 +68,16 @@ class FakeRunner implements ScanRunner {
               bomFormat: "CycloneDX",
               specVersion: "1.6",
               components: [
+                {
+                  type: "library",
+                  name: "widget",
+                  version: "1.0.0",
+                  purl: "pkg:npm/widget@1.0.0",
+                  properties: [
+                    { name: "syft:location:0:path", value: "/package-lock.json" },
+                    { name: PROJECT_PROPERTY, value: "package-lock.json: the root project, a workspace or a local directory" },
+                  ],
+                },
                 { type: "library", name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", properties: [{ name: "syft:location:0:path", value: "/package-lock.json" }] },
                 { type: "library", name: "vendored", version: "1.0", properties: [{ name: "syft:location:0:path", value: "/vendor/lib.so" }] },
               ],
@@ -179,13 +193,55 @@ describe("scanning from the web app", () => {
       [["v1.0"], "vulnerable"],
     ]);
     const tip = tab.commits[0]!;
-    expect(tip.sbom).toMatchObject({ generator: "syft 1.57.2", components: 2, unmatchable: 1 });
+    expect(tip.sbom).toMatchObject({ generator: "syft 1.57.2", components: 3, unmatchable: 1, projects: 1 });
     expect(tip.match).toMatchObject({ matcher: "osv-scanner 2.7.1", complete: true, databases: [{ ecosystem: "npm", sha256: DB.sha256, downloadedAt: DB.downloadedAt }] });
     expect(tip.packages[0]!.vulnerabilities[0]!.advisories.map((advisory) => advisory.id)).toEqual(["GHSA-35jh-r3h4-6jhm"]);
 
     const sbom = buildSbomPackages(tip.sbom!.sha256, app);
     expect(sbom.packages.map((pkg) => pkg.purl)).toEqual(["pkg:npm/lodash@4.17.20"]);
     expect(sbom.unmatchable).toEqual([expect.objectContaining({ name: "vendored", locations: ["/vendor/lib.so"] })]);
+    expect(sbom.projects).toEqual([{ name: "widget", version: "1.0.0", purl: "pkg:npm/widget@1.0.0", locations: ["/package-lock.json"] }]);
+    // The project itself was not sent to the matcher.
+    const match = runner.submitted.find((request) => request.type === "match");
+    expect(JSON.stringify(match)).not.toContain("pkg:npm/widget@1.0.0");
+  });
+
+  it("shows dependency issues on both pages, and records triage from the web as the person who did it", async () => {
+    repo("widget");
+    const app = makeApp(true);
+    app.refresh();
+    await watchFromWeb(["widget"], app);
+    expect(startScanNow(null, app)).toBeNull();
+    await settleScanNow();
+
+    const overview = buildSecurityOverview(app);
+    expect(overview.issues).toMatchObject({ unsorted: 0, suppressed: 0, kinds: [{ kind: "dependency", total: 1, open: { high: 1 } }] });
+    expect(overview.issues.open).toEqual([
+      expect.objectContaining({ name: "lodash", displayId: "CVE-2021-23337", manifest: "package-lock.json", state: "open", repos: [expect.objectContaining({ path: "widget" })] }),
+    ]);
+    const tab = buildRepoSecurity("widget", app);
+    const issue = tab.issues!.issues[0]!;
+    expect(issue).toMatchObject({ state: "open", tip: true, tags: ["v1.0"], history: [expect.objectContaining({ type: "first-seen" })] });
+
+    const written = suppressFromWeb(
+      { issue: issue.issue, status: "not_affected", justification: "vulnerable_code_not_present", reason: "Vendored copy is patched.", validFrom: null, validTo: null, copy: null },
+      app,
+    );
+    expect(written).toMatchObject({ issue: issue.issue, scope: "lineage", backdated: false });
+    const suppressed = buildRepoSecurity("widget", app).issues!.issues[0]!;
+    expect(suppressed).toMatchObject({ state: "suppressed", statement: { status: "not_affected", actor: "user:web", reason: "Vendored copy is patched." } });
+    expect(buildSecurityOverview(app).issues).toMatchObject({ open: [], suppressed: 1 });
+    expect(buildRepoSecurity("widget", app).issues!.log.map((event) => [event.type, event.actor])).toEqual([["statement", "user:web"]]);
+
+    // OpenVEX's rules are checked where the statement is recorded.
+    expect(() => suppressFromWeb({ issue: issue.issue, status: "affected", justification: null, reason: null, validFrom: null, validTo: null, copy: null }, app)).toThrow(
+      /needs a reason/,
+    );
+    withdrawFromWeb({ issue: issue.issue, copy: null, reason: null }, app);
+    expect(buildRepoSecurity("widget", app).issues!.issues[0]!.state).toBe("open");
+    expect(() => mergeFromWeb({ issue: issue.issue, into: issue.issue, reason: null }, app)).toThrow(/already triaged/);
+    expect(() => unmergeFromWeb({ issue: issue.issue, reason: null }, app)).toThrow(/not merged/);
+    await settleIssueSort();
   });
 
   it("says a repository that is not watched is not scanned", () => {

@@ -1,7 +1,8 @@
 # Appsec data: identities
 
 Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Repositories,
-copies, refs and releases are built (E3, see "As built"); packages, vulnerabilities and findings are not yet.
+copies, refs and releases are built (E3, see "As built"), and so are dependency issues (E5 step 5, see "As built
+(dependency issues)"); secret and code findings are not yet.
 Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec decision
 in `docs/appsec-platform.md`.
 
@@ -195,3 +196,33 @@ fills in what this note left open:
   the host and path from the landing page are used.
 - **Actors:** a person acting through a client is `user:cli` or `user:web` (no login yet). Syncs are
   `job:identity-sync`, with what started them (`watch`, `rescan`, `web`, `cli`, `relink`) in the recording's detail.
+
+## As built (dependency issues: E5 step 5)
+
+Dependency issues and their occurrences are built in `packages/appsec/src/issues` (appsec migration 5). Where it fills
+in what this note left open:
+
+- **Issue keys are hashes.** Every kind shares one `issues` table, so a key is the SHA-256 of `gitlib-issue-v1`, the
+  kind, the lineage root and the key's parts, with the parts kept beside it as JSON. A dependency issue's parts are
+  the manifest path, the package and the first advisory. Pages and the CLI show its first 12 characters; any unique
+  prefix of 6 or more names it.
+- **The manifest path** is the component's Syft location, as a repository path. Checked against syft 1.57.2 (the scan
+  runner's pinned image) on a tree with two `package-lock.json` files, a `requirements.txt` and a `go.mod`: each package
+  component has one `syft:location:0:path`, written from the root of the scanned copy with a leading slash
+  (`/services/api/package-lock.json`); the lockfile is the location when there is one (a `package.json` beside it is not
+  listed); and the same package and version in two lockfiles is two components, one location each. gitlib's own tree
+  gave 679 package components, every one with exactly one location. So the manifest is the first location in sorted
+  order with the leading slash removed, and "" when Syft gave none.
+- **The package** is the component's purl without version or qualifiers (`package` in `sbom_components`). A match run
+  names packages as OSV does, so a finding is tied to the SBOM components it is by `purlOsvKey`, the same comparison the
+  match run uses for its `purl` column. That column is NULL when one finding is several components (two lockfiles, or
+  two builds of one version); every one of them is its own occurrence, so the NULL needs no fallback there. Only a
+  finding that no component matches falls back, to `osv:<ecosystem>/<name>` with no manifest.
+- **"The first advisory that matched"** is the advisory of the first occurrence sorted into the issue. A later
+  occurrence of the same lineage, manifest and package goes to the issue keyed by its own advisory if there is one,
+  else to the oldest issue whose advisory is in the same vulnerability (alias group, with your corrections, as of
+  then), else starts its own. Occurrences found together are taken in advisory id order.
+- **An occurrence key** is the SHA-256 of `gitlib-occurrence-v1`, the kind, the lineage and the occurrence's parts (for a
+  dependency: SBOM, component position, advisory, and the matcher's ecosystem, name and version).
+- **Statements attach to the lineage by default** (scope `lineage`), and to one copy when you choose (scope = its copy
+  key), which takes precedence there (decision 2).

@@ -160,3 +160,17 @@ export const DEPENDENCIES_SCHEMA_SQL = `
   SELECT result.*, matches.recorded_at AS recorded_at
   FROM match_results result JOIN sbom_matches_current matches ON matches.id = result.match_id;
 `;
+
+/**
+ * Migration 6: the repository's own packages. The scan runner marks a lockfile's root project, workspace members and
+ * packages built from a directory of the tree (`PROJECT_PROPERTY`); SBOMs of normalisation 2 hash and store the mark,
+ * and match runs leave those components out.
+ */
+export const PROJECT_COMPONENTS_SQL = `
+  -- 1 for one of the scanned repository's own packages, which match runs leave out. 0 for every component stored
+  -- before this column: those SBOMs (normalisation 1) were made without the mark.
+  ALTER TABLE sbom_components ADD COLUMN project INTEGER NOT NULL DEFAULT 0 CHECK (project IN (0, 1));
+  -- how many components are the repository's own; unmatchable_count does not count them
+  ALTER TABLE sboms ADD COLUMN project_count INTEGER NOT NULL DEFAULT 0
+    CHECK (project_count >= 0 AND project_count + unmatchable_count <= component_count);
+`;

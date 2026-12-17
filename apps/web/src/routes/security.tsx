@@ -23,7 +23,7 @@ function Security() {
       <header className="grid gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">Security</h1>
         <p className="text-sm text-muted-foreground">
-          Known vulnerabilities in the dependencies of the repositories you watch, from an SBOM of each default-branch tip and tag.
+          Dependency issues in the repositories you watch, from an SBOM of each default-branch tip and tag, and what you decided about them.
         </p>
       </header>
       <SecurityOverview />

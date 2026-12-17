@@ -41,6 +41,15 @@ describe("appsec commands while appsec is off", () => {
     [["scan", "alpha"], "appsec scan"],
     [["results", "alpha"], "appsec results"],
     [["rematch"], "appsec rematch"],
+    [["issues", "list", "alpha"], "appsec issues list"],
+    [["issues", "show", "abcdef"], "appsec issues show"],
+    [["issues", "suppress", "abcdef", "--justification", "component_not_present"], "appsec issues suppress"],
+    [["issues", "unsuppress", "abcdef"], "appsec issues unsuppress"],
+    [["issues", "merge", "abcdef", "fedcba"], "appsec issues merge"],
+    [["issues", "unmerge", "abcdef"], "appsec issues unmerge"],
+    [["issues", "split", "abcdef", "GHSA-1"], "appsec issues split"],
+    [["issues", "sync"], "appsec issues sync"],
+    [["aliases", "same", "GHSA-1", "CVE-1"], "appsec aliases"],
   ])("gitlib appsec %j says appsec is off and how to turn it on, and touches nothing", async (args, words) => {
     committedRepo("alpha");
     const result = await fx.runCli(["appsec", ...args], { env: OFF });
@@ -219,5 +228,62 @@ describe("gitlib appsec scan, results and rematch", () => {
     expect(scan.stdout.trim()).toBe(
       "alpha: skipped: can't be scanned: it is not inside /home/node/git, the repository folder the scan runner reads (GITLIB_REPOS on the host).",
     );
+  });
+});
+
+describe("gitlib appsec issues and aliases", () => {
+  const SCAN = () => ({ ...ON, GITLIB_SCAN_REPOS_DIR: fx.gitRoot });
+
+  it("lists a repository's issues with their age, suppresses and unsuppresses one, and shows who did what, when and why", async () => {
+    committedRepo("alpha");
+    expect((await fx.runCli(["appsec", "watch", "add", "alpha"], { env: ON })).code).toBe(0);
+    expect((await fx.runCli(["appsec", "scan"], { env: SCAN(), scanRunner: lodashRunner() })).code).toBe(0);
+
+    const listed = await fx.runCli(["appsec", "issues", "list", "alpha"], { env: ON });
+    expect(listed.code, listed.stderr).toBe(0);
+    expect(listed.stdout).toMatch(/^Open \(1\)$/m);
+    const line = listed.stdout.split("\n").find((text) => text.includes("CVE-2021-23337"))!;
+    expect(line).toMatch(/^ {2}[0-9a-f]{12} {2}high {6}lodash 4\.17\.20 {2}CVE-2021-23337 {2}package-lock\.json {2}open less than a day$/);
+    const handle = line.trim().slice(0, 12);
+
+    const suppressed = await fx.runCli(
+      ["appsec", "issues", "suppress", handle.slice(0, 8), "--justification", "vulnerable_code_not_in_execute_path", "--reason", "template() is never called"],
+      { env: ON },
+    );
+    expect(suppressed.code, suppressed.stderr).toBe(0);
+    expect(suppressed.stdout).toMatch(new RegExp(`^Recorded: ${handle} is not affected for every copy of its repository, from 20`, "m"));
+
+    const after = await fx.runCli(["appsec", "issues", "list", "alpha"], { env: ON });
+    expect(after.stdout).toMatch(/^Open \(0\)$/m);
+    expect(after.stdout).toMatch(/^Suppressed \(1\)$/m);
+    expect(after.stdout).toMatch(/^ {4}not affected \(vulnerable code not in execute path\), for every copy, by user:cli at .*: template\(\) is never called$/m);
+
+    const refused = await fx.runCli(["appsec", "issues", "suppress", handle, "--status", "affected"], { env: ON });
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("an affected statement needs a reason");
+
+    expect((await fx.runCli(["appsec", "issues", "unsuppress", handle, "--reason", "it is called"], { env: ON })).code).toBe(0);
+    const shown = await fx.runCli(["appsec", "issues", "show", handle], { env: ON });
+    expect(shown.code, shown.stderr).toBe(0);
+    expect(shown.stdout).toContain("pkg:npm/lodash in package-lock.json, keyed by GHSA-35jh-r3h4-6jhm");
+    expect(shown.stdout).toMatch(/^ {2}alpha: open, at the default-branch tip; 4\.17\.20$/m);
+    expect(shown.stdout).toMatch(/^ {2}\S+ {2}gitlib first found /m);
+    expect(shown.stdout).toMatch(/^ {2}\S+ {2}user:cli marked it not affected \(vulnerable code not in execute path\)/m);
+    expect(shown.stdout).toMatch(/^ {2}\S+ {2}user:cli withdrew the statement: it is called$/m);
+
+    const json = JSON.parse((await fx.runCli(["appsec", "issues", "list", "alpha", "--json"], { env: ON })).stdout) as { issues: Record<string, unknown>[] };
+    expect(json.issues).toEqual([expect.objectContaining({ name: "lodash", state: "open", first_advisory: "GHSA-35jh-r3h4-6jhm", manifest: "package-lock.json" })]);
+
+    const sync = await fx.runCli(["appsec", "issues", "sync"], { env: ON });
+    expect(sync.stdout.trim()).toBe("Every finding at watched tips and tags is sorted into an issue (1 occurrence).");
+
+    const alias = await fx.runCli(["appsec", "aliases", "different", "GHSA-35jh-r3h4-6jhm", "OSV-1", "--reason", "not the same flaw"], { env: ON });
+    expect(alias.code, alias.stderr).toBe(0);
+    expect(alias.stdout.trim()).toBe("Recorded: GHSA-35jh-r3h4-6jhm and OSV-1 are different vulnerabilities, whatever the feed's aliases say.");
+    expect((await fx.runCli(["appsec", "aliases", "withdraw", "OSV-1", "GHSA-35jh-r3h4-6jhm"], { env: ON })).code).toBe(0);
+
+    const unknown = await fx.runCli(["appsec", "issues", "show", "0000000"], { env: ON });
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("There is no issue 0000000.");
   });
 });

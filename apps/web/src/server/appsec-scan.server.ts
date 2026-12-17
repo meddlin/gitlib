@@ -18,6 +18,8 @@ import {
   watchedCopies,
   type CommitScan,
   type CommitState,
+  type CopyIssues,
+  type IssueOverview,
   type CoverageEntry,
   type CoverageStatus,
   type Lease,
@@ -33,6 +35,7 @@ import {
   type VulnerablePackage,
 } from "@gitlib/appsec";
 import { isGitLibError, type GitLibApp } from "@gitlib/core";
+import { buildCopyIssues, buildIssueOverview } from "./appsec-issues.server";
 import { identityContext, syncBeforeScan } from "./appsec-watch.server";
 import { getApp } from "./gitlib.server";
 import { scanRunnerFromEnv } from "./scan-runner.server";
@@ -156,7 +159,8 @@ export interface CommitScanView {
   commit: string;
   refs: { name: string; kind: "branch" | "tag" }[];
   state: CommitState;
-  sbom: { sha256: string; generator: string; components: number; unmatchable: number; recordedAt: string } | null;
+  /** `projects`: the repository's own packages (lockfile roots, workspace members), which are not matched. */
+  sbom: { sha256: string; generator: string; components: number; unmatchable: number; projects: number; recordedAt: string } | null;
   match: {
     matcher: string;
     outcome: string;
@@ -183,6 +187,8 @@ export interface RepoSecurityView {
   commits: CommitScanView[];
   attempts: ScanAttemptView[];
   schedule: ScheduleView;
+  /** Its dependency issues (open, suppressed, tags only, gone) and their history; null when it is not watched. */
+  issues: CopyIssues | null;
 }
 
 export interface CoverageRowView {
@@ -204,6 +210,8 @@ export interface SecurityOverviewView {
   bySeverity: Record<SeverityLevel, number>;
   unchecked: UncheckedEcosystemExposure[];
   schedule: ScheduleView;
+  /** Open issues across the watched repositories, by kind and severity. */
+  issues: IssueOverview;
 }
 
 const attemptView = (attempt: ScanAttempt): ScanAttemptView => ({
@@ -232,6 +240,7 @@ function commitView(commit: CommitScan): CommitScanView {
           generator: `${commit.observation?.generator.name ?? commit.sbom.generator.name} ${commit.observation?.generator.version ?? commit.sbom.generator.version}`,
           components: commit.sbom.componentCount,
           unmatchable: commit.sbom.unmatchableCount,
+          projects: commit.sbom.projectCount,
           recordedAt: commit.observation?.recordedAt ?? commit.sbom.recordedAt,
         }
       : null,
@@ -316,6 +325,7 @@ export function buildSecurityOverview(app: GitLibApp = getApp()): SecurityOvervi
     bySeverity: overview.bySeverity,
     unchecked: overview.unchecked,
     schedule: scheduleView(ctx),
+    issues: buildIssueOverview(ctx, app),
   };
 }
 
@@ -329,7 +339,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
   const copy = [...watchedCopies(read).keys()].find((key) => known.get(key)?.path === relativePath);
   const results = copy ? copyScanResults(ctx, copy) : null;
   if (!results) {
-    return { watched: false, copy: null, path: relativePath, canScan: false, problem: null, scanning: null, commits: [], attempts: [], schedule };
+    return { watched: false, copy: null, path: relativePath, canScan: false, problem: null, scanning: null, commits: [], attempts: [], schedule, issues: null };
   }
   return {
     watched: true,
@@ -341,6 +351,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
     commits: results.commits.map(commitView),
     attempts: results.attempts.map(attemptView),
     schedule,
+    issues: buildCopyIssues(ctx, results.repo.copy, app),
   };
 }
 
@@ -349,6 +360,8 @@ export interface SbomPackagesView {
   packages: { name: string; version: string | null; purl: string; ecosystem: string | null; licenses: string[]; locations: string[] }[];
   /** Components with no purl: the matcher cannot look them up, so they are never "clean". */
   unmatchable: { name: string; version: string | null; type: string; locations: string[]; rawPurl: string | null }[];
+  /** The repository's own packages (lockfile roots, workspace members, local directories): kept, not matched. */
+  projects: { name: string; version: string | null; purl: string | null; locations: string[] }[];
 }
 
 /** An SBOM's components, loaded when a page opens them (an SBOM can list thousands). */
@@ -357,12 +370,17 @@ export function buildSbomPackages(sha256: string, app: GitLibApp = getApp()): Sb
   return {
     sha256,
     packages: components.flatMap((component) =>
-      component.purl === null
+      component.purl === null || component.project
         ? []
         : [{ name: component.name, version: component.version, purl: component.purl, ecosystem: component.ecosystem, licenses: component.licenses, locations: component.locations }],
     ),
     unmatchable: components.flatMap((component) =>
-      component.purl === null ? [{ name: component.name, version: component.version, type: component.type, locations: component.locations, rawPurl: component.rawPurl }] : [],
+      component.purl === null && !component.project
+        ? [{ name: component.name, version: component.version, type: component.type, locations: component.locations, rawPurl: component.rawPurl }]
+        : [],
+    ),
+    projects: components.flatMap((component) =>
+      component.project ? [{ name: component.name, version: component.version, purl: component.purl, locations: component.locations }] : [],
     ),
   };
 }

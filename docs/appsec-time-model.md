@@ -268,9 +268,11 @@ sections above or adds to them:
   dependency graph are left out. This is more than `docs/appsec-identities.md` lists (purls plus the file hashes of
   unmatchable components): locations are in because a dependency issue is one per manifest, so the same packages in
   different manifests must be different SBOMs; licences are in because E5 reads them from the SBOM. `normalisation`
-  records the version of these rules.
+  records the version of these rules. Normalisation 2 also hashes whether a component is the repository's own (see
+  "As built (the repository's own packages)").
 - **Operating-system and file components are skipped** and counted (`skipped_count`). A package component with no
-  purl, or one that cannot be read, is stored as unmatchable and counted (`unmatchable_count`).
+  purl, or one that cannot be read, is stored as unmatchable and counted (`unmatchable_count`), unless it is the
+  repository's own.
 - **The first document seen with a content is kept**, with the user name and password taken out of every URL in it
   (plain or percent-encoded in a purl qualifier), because Syft copies registry and download URLs, which can carry
   tokens.
@@ -326,3 +328,83 @@ from the sections above or adds to them:
   reads one copy's attempts without scanning every recording.
 - **Clean** is `outcome === "clean"` with every ecosystem checked (`isClean`); the pages and the CLI say "none found in
   the ecosystems checked" otherwise, and list the unchecked ecosystems.
+
+## As built (issues and triage: E5 step 5, E6)
+
+Dependency issues, occurrence links and triage are built in `packages/appsec/src/issues`, as appsec migration 5. Where
+they differ from the sections above or add to them:
+
+- **Five fact tables:** `issues` (one row per issue, when it is first sorted into or a split makes it), `issue_links`
+  (which issue each occurrence belongs to; key: the occurrence), `issue_merges` (key: the merged issue; `retracted`
+  undoes a merge), `issue_statements` (OpenVEX statements; key: issue and scope; valid from/to; `retracted` withdraws
+  one) and `advisory_alias_corrections` (key: the advisory pair; `retracted` withdraws one). Each has a `*_current`
+  view, which for statements is in force now.
+- **A dependency occurrence is content-keyed, not one per commit.** It is one package of an SBOM (by position) affected
+  by one advisory, within one lineage, so every commit of that lineage whose SBOM it is has it, and a daily re-match
+  that reports it again adds nothing. Which commits have it is read through `sbom_observations` and the refs. This
+  keeps links from growing with every commit and every re-match, as SBOMs are stored once per content. Secrets and
+  code findings (later slices) will be occurrences at a commit: `issue_links` has a `commit_sha` column for them.
+- **The sorting pipeline is shared by every kind.** `sortOccurrences` takes a kind's occurrences (each with its key and
+  the issue it starts) and its rules (which recorded issue takes an occurrence instead), and writes, in the caller's
+  recording, a link for each occurrence with none (or one from older rules: `issue_links.rules` holds the version) and
+  an issue row for each new issue. Links a person made by splitting (`method = 'split'`) are never re-sorted.
+  `syncIssues` is the dependency half: one `job` recording by `job:issues`, source `gitlib issues (sorting rules v1)`,
+  and nothing at all when every current occurrence is sorted. Scan and re-match passes run it at their end, the scan
+  schedule when it starts, and pages start it in the background when they see unsorted occurrences.
+- **Merges are issue-level facts,** not re-links: an issue merged into another is triaged as it (its statements cover
+  both), and occurrences sorted into it later show there too. Unmerging restores it with its own statements.
+- **Splits are re-links:** the occurrences of one advisory in a dependency issue get links (method `split`) to the
+  issue keyed by that advisory, which the rules then send that advisory's later occurrences to.
+- **Statements follow the sketch,** with `scope` (`lineage`, or a copy key that takes precedence for that copy) and
+  OpenVEX's rules as `CHECK`s: `not_affected` needs a justification or a reason, `affected` a reason, and only
+  `not_affected` takes a justification. `valid_from` defaults to the recording's time; a backdated row is worked out on
+  read (`valid_from < recorded_at`). A withdrawal is a row with `retracted = 1` (its status repeated, its reason the
+  reason for withdrawing). "In force now" uses the later of gitlib's clock and the newest recorded time, so a statement
+  entered this millisecond is in force at once even when recorded times run ahead of the clock.
+- **Alias corrections apply wherever groups are worked out,** as of the same time: `groupsWithCorrections` (the
+  Security pages' vulnerable packages, issue severities and display ids, and the sorting rules).
+- **`AsOfQuery.keys` takes lists:** `{ occurrence: [...] }` narrows ranking to any of those keys (`IN (SELECT value FROM
+  json_each(?))`), for reading the links of a set of occurrences.
+- **Dependabot is read, not recorded:** the "fix in progress" link reads Dependabot watch's newest check in `gitlib.db`
+  when a page is built; nothing about it is written to `appsec.db`.
+
+## As built (the repository's own packages)
+
+Syft lists a lockfile's own project as an ordinary `library` component: a `package-lock.json` with `"name": "api"`
+gives `pkg:npm/api@1.0.0`. OSV-Scanner looks these up like any other package, so an advisory for an unrelated public
+package with the same name and version would become a finding and an issue against the repository's own code. OSV's
+npm data alone holds tens of thousands of malicious-package (`MAL-`) advisories, each covering every version of a name,
+and dependency-confusion squats copy internal names on purpose. Appsec migration 6 and SBOM normalisation 2 deal with
+them. Where this differs from the sections above or adds to them:
+
+- **What Syft 1.57.2 lists** (directory scans, checked 2026-12-16 with the pinned image): `package-lock.json` v2 and
+  v3 list the root, workspace members, `file:` directories and the links to them (`version` `UNKNOWN`, a purl
+  without a version); Yarn Berry lists the root and workspaces (`0.0.0-use.local`); `uv.lock` the root and editable
+  members; `pom.xml` the pom's own project; `.deps.json` its `project` libraries; `Cargo.lock` path crates (without a
+  purl); `Gemfile.lock` its PATH gems; a `.gemspec` its gem, but installed gems' specs too; `composer.lock` and
+  `poetry.lock` their path packages. `go.mod`, `package-lock.json` v1, Yarn classic, pnpm and Bun do not list the
+  project. OSV-Scanner v2.7.1 looked up every one that has a purl.
+- **The scan runner marks them,** because nothing in the CycloneDX output tells them apart: the npm root and its
+  dependencies carry the same properties, and the dependency graph has gaps (a workspaces-only root has no edges,
+  and many real dependencies have no incoming one). Syft writes its own JSON in the same run (`-o syft-json=<file>`),
+  and `apps/scan-runner/src/projects.ts` reads what each cataloger recorded there (`pomProject`, `type: project`, an
+  empty Cargo `source`, a uv or Poetry `index` that is a directory, a Yarn `workspace:` resolution, a Composer `path`
+  dist). Where Syft dropped it, the lockfile is read from the copy: a `package-lock.json` entry outside every
+  `node_modules/` (a bundled dependency has the same empty `resolved` and `integrity` as the root, but sits under
+  `node_modules/`), and Gemfile.lock PATH sections. A `.gemspec` counts only when a Gemfile.lock builds it from its
+  own directory. Each one gets the CycloneDX property `gitlib:package:project` (`PROJECT_PROPERTY`), whose value says
+  why. When Syft's JSON cannot be read, nothing is marked and everything is matched, as before.
+- **Kept, hashed, not matched.** `normaliseSbom` reads the mark into `SbomComponent.project`, stored in
+  `sbom_components.project` and counted in `sboms.project_count`. The mark is hashed (normalisation 2), because it
+  changes what is matched; the runner's wording of why is not. A project component is not counted as unmatchable,
+  even without a purl. `matchSbom` sends OSV-Scanner `documentForMatching(document)`: the stored document without
+  them or the dependency graph's references to them, and records how many it left out (`projectsLeftOut`). The stored
+  document keeps them for export, and occurrences are never tied to them. The pages and `gitlib appsec scan` count
+  them apart from packages.
+- **Older SBOMs are unchanged.** SBOMs of normalisation 1 have no marks (`project` and `project_count` are 0), keep
+  their hash, and are matched as before. A commit that already has an SBOM is not scanned again, so only commits
+  scanned from now on get marked SBOMs.
+- **Limits.** A third-party package vendored into a directory and installed from it (`file:`, a uv `directory`
+  source, a Bundler `path:`) is treated as the repository's own, and is not matched. A gem repository without a
+  committed Gemfile.lock keeps its gemspec matched. An advisory against the repository's own published package (the
+  repository is that package's source) is not a dependency issue and is not reported here.

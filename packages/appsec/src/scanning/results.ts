@@ -7,7 +7,8 @@
 
 import type { Lease, RecordedRun } from "../db/database.js";
 import type { AdvisoryVersion } from "../dependencies/advisories.js";
-import { vulnerabilityGroupsAsOf, type VulnerabilityGroup } from "../dependencies/groups.js";
+import type { VulnerabilityGroup } from "../dependencies/groups.js";
+import { groupsWithCorrections } from "../issues/aliases.js";
 import { latestMatch, type MatchFinding, type SbomMatch } from "../dependencies/matching.js";
 import { getSbom, type SbomRecord } from "../dependencies/sbom.js";
 import { compareSeverity, highestSeverity, SEVERITY_LEVELS, UNKNOWN_SEVERITY, type SeverityLevel, type SeverityRating } from "../dependencies/severity.js";
@@ -192,7 +193,8 @@ interface Reading {
 }
 
 function reading(ctx: IdentityContext): Reading {
-  return { groups: vulnerabilityGroupsAsOf(ctx.db), leases: ctx.db.currentLeases() };
+  // Your alias corrections (E6) take precedence over the feed's aliases here too.
+  return { groups: groupsWithCorrections(ctx.db), leases: ctx.db.currentLeases() };
 }
 
 /** Each of a copy's followed commits, tip first, with what scans found. */

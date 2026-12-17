@@ -6,15 +6,17 @@ import { Button } from "#/components/ui/button";
 import { RelativeTime } from "#/components/relative-time";
 import { CodeText } from "#/components/watched-repos";
 import { shortCommit, shortDigest, StateBadge, VulnerablePackageList } from "#/components/appsec-findings";
+import { RepoIssues } from "#/components/appsec-issues";
 import { getRepoSecurity, getSbomPackages, scanNow, type CommitScanView, type RepoSecurityView, type SbomPackagesView, type ScanAttemptView } from "#/server/appsec-scan";
 import { watchRepositories } from "#/server/appsec-watch";
 
 const POLL_MS = 3_000;
 
 /**
- * A repository's Security tab: for its default-branch tip and each tag, the SBOM (packages, and the components that
- * can't be matched), the vulnerable packages with their advisories, and the match run that found them, with the OSV
- * database snapshot it used and when. Scan now scans this repository alone.
+ * A repository's Security tab: its dependency issues (open, suppressed, only in tags, gone) with their history and
+ * triage, then for its default-branch tip and each tag the SBOM (packages, and the components that can't be matched),
+ * the vulnerable packages with their advisories, and the match run that found them, with the OSV database snapshot it
+ * used and when. Scan now scans this repository alone.
  */
 export function RepoSecurity({ relativePath }: { relativePath: string }) {
   const [view, setView] = useState<RepoSecurityView | null>(null);
@@ -32,11 +34,13 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
   useEffect(load, [load]);
 
   const busy = view ? view.scanning !== null || view.schedule.scanNow !== null : false;
+  // Findings not yet sorted into issues are sorted in the background; look again until they are.
+  const sorting = (view?.issues?.unsorted ?? 0) > 0;
   useEffect(() => {
-    if (!busy) return;
+    if (!busy && !sorting) return;
     const timer = setInterval(load, POLL_MS);
     return () => clearInterval(timer);
-  }, [busy, load]);
+  }, [busy, sorting, load]);
 
   async function act(kind: "scan" | "watch") {
     setActing(kind);
@@ -120,6 +124,13 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
         </p>
       ) : null}
 
+      {view.issues ? <RepoIssues view={view.issues} copy={view.copy} onChanged={load} /> : null}
+
+      {view.commits.length > 0 ? (
+        <h3 className="-mb-3 text-base font-semibold" id="scans-heading">
+          Scans
+        </h3>
+      ) : null}
       {view.commits.length === 0 ? (
         <p className="border-y py-6 text-center text-sm text-muted-foreground">No default branch or tags recorded yet. Sync it on the Security page.</p>
       ) : null}
@@ -266,8 +277,9 @@ function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
     <div className="grid gap-1" data-testid="sbom">
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         <span>
-          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable} packages
-          {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
+          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects} packages
+          {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}
+          {sbom.projects > 0 ? `, ${sbom.projects} of the repository's own` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
         </span>
         <Button type="button" variant="ghost" size="xs" onClick={toggle} aria-expanded={open}>
           {open ? "Hide packages" : "Show packages"}
@@ -295,6 +307,22 @@ function SbomPackages({ packages }: { packages: SbomPackagesView }) {
           <p className="text-muted-foreground">No package URL, so no advisory database can be asked about these: they are never counted as clean.</p>
           <ul className="grid gap-0.5 pl-4">
             {packages.unmatchable.map((component, index) => (
+              <li key={index} className="font-mono">
+                {component.name}
+                {component.version ? ` ${component.version}` : ""} <span className="text-muted-foreground">{component.locations.join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {packages.projects.length > 0 ? (
+        <div className="grid gap-1">
+          <p className="font-medium">The repository's own ({packages.projects.length})</p>
+          <p className="text-muted-foreground">
+            Lockfile roots, workspace members and packages built from a directory of the repository. Advisories name public packages, so these are not matched.
+          </p>
+          <ul className="grid gap-0.5 pl-4">
+            {packages.projects.map((component, index) => (
               <li key={index} className="font-mono">
                 {component.name}
                 {component.version ? ` ${component.version}` : ""} <span className="text-muted-foreground">{component.locations.join(", ")}</span>

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   APPSEC_MIGRATIONS,
   AppsecDisabledError,
+  documentForMatching,
   getSbom,
   getSbomComponents,
   getSbomDocument,
@@ -12,7 +13,7 @@ import {
   type AppsecDatabase,
 } from "../src/index.js";
 import { AppsecFixture } from "./db-fixture.js";
-import { PROJECT, sbomResult, syftDocument, type FixtureComponent } from "./dependencies-fixtures.js";
+import { API_ROOT, bomRefOf, PROJECT, PROJECT_WITH_ROOTS, SERVER_CRATE, sbomResult, syftDocument, type FixtureComponent } from "./dependencies-fixtures.js";
 
 let fx: AppsecFixture;
 let db: AppsecDatabase;
@@ -35,8 +36,9 @@ describe("normaliseSbom", () => {
 
   it("keeps the hash of a known document, so stored SBOMs keep matching new scans of the same content", () => {
     // If this changes, the normalisation changed: bump SBOM_NORMALISATION in the same change.
-    expect(SBOM_NORMALISATION).toBe(1);
-    expect(hashOf(PROJECT)).toBe("70e1a07456679097a4b909dca61a1a09e0fc28c882742466c2152b7a5f9f91aa");
+    expect(SBOM_NORMALISATION).toBe(2);
+    expect(hashOf(PROJECT)).toBe("c065024290df2e8a49b09b82b161185221e1b75696120db250249e6aeaeb6844");
+    expect(hashOf(PROJECT_WITH_ROOTS)).toBe("107e775c2b77def26c4fba704073b3bedc52e59931b5ec584e8eb77109f1d487");
   });
 
   it("skips operating-system and file components and records components without a purl as unmatchable", () => {
@@ -94,10 +96,147 @@ describe("normaliseSbom", () => {
   });
 });
 
+describe("the repository's own packages", () => {
+  it("are kept as components, marked, and not counted as unmatchable even without a purl", () => {
+    const sbom = normaliseSbom(syftDocument(PROJECT_WITH_ROOTS));
+    expect(sbom.components.map((component) => [component.name, component.project])).toEqual(
+      expect.arrayContaining([
+        ["api", true],
+        ["server", true],
+        ["lodash", false],
+        ["smallvec", false],
+      ]),
+    );
+    expect(sbom.components).toHaveLength(4);
+    expect(sbom.projectCount).toBe(2);
+    // The path crate has no purl, but it is the repository's own code, not a package gitlib failed to identify.
+    expect(sbom.unmatchableCount).toBe(0);
+  });
+
+  it("change the hash when marked, but not with the runner's wording of why", () => {
+    const unmarked = PROJECT_WITH_ROOTS.map(({ project: _project, ...component }) => component);
+    expect(hashOf(unmarked)).not.toBe(hashOf(PROJECT_WITH_ROOTS));
+    const reworded = PROJECT_WITH_ROOTS.map((component) => (component.project ? { ...component, project: "other words" } : component));
+    expect(hashOf(reworded)).toBe(hashOf(PROJECT_WITH_ROOTS));
+    expect(hashOf(PROJECT_WITH_ROOTS, 2)).toBe(hashOf(PROJECT_WITH_ROOTS, 1));
+  });
+
+  it("are stored with the SBOM and read back", () => {
+    const stored = storeSbom(db, sbomResult(syftDocument(PROJECT_WITH_ROOTS)));
+    expect(stored).toMatchObject({ componentCount: 4, unmatchableCount: 0, projectCount: 2 });
+    expect(getSbom(db, stored.sha256)).toMatchObject({ normalisation: 2, projectCount: 2, unmatchableCount: 0 });
+    const components = getSbomComponents(db, stored.sha256);
+    expect(components.filter((component) => component.project).map((component) => component.name).sort()).toEqual(["api", "server"]);
+    expect(db.listRuns({ kind: "scan" })[0]?.detail).toMatchObject({ components: 4, unmatchable: 0, projects: 2 });
+  });
+
+  it("are left out of the document a match run sends, with the dependency graph's references to them", () => {
+    const document = syftDocument(PROJECT_WITH_ROOTS);
+    const { document: sent, projectCount } = documentForMatching(document);
+    expect(projectCount).toBe(2);
+    expect((sent.components as { name: string }[]).map((component) => component.name)).toEqual(["lodash", "smallvec"]);
+    expect(document.dependencies).toEqual([{ ref: bomRefOf(API_ROOT), dependsOn: [bomRefOf({ name: "lodash", purl: "pkg:npm/lodash@4.17.20" })] }]);
+    expect(sent.dependencies).toEqual([]);
+    // The stored document is not changed, and the rest of it goes as it was.
+    expect((document.components as unknown[]).length).toBe(4);
+    expect(sent.metadata).toEqual(document.metadata);
+    expect(sent.serialNumber).toBe(document.serialNumber);
+  });
+
+  it("give up their place to their nested components, and an SBOM without any is sent as it is", () => {
+    const nested: FixtureComponent[] = [{ ...SERVER_CRATE, components: [{ name: "vendored", version: "2.0", purl: "pkg:cargo/vendored@2.0" }] }];
+    const kept = documentForMatching(syftDocument(nested)).document.components as { name: string; components?: unknown }[];
+    expect(kept.map((component) => component.name)).toEqual(["vendored"]);
+    const plain = syftDocument(PROJECT);
+    expect(documentForMatching(plain)).toEqual({ document: plain, projectCount: 0 });
+    expect(documentForMatching(plain).document).toBe(plain);
+  });
+
+  it("read as ordinary packages in SBOMs stored before the mark existed", () => {
+    const old = new AppsecFixture();
+    try {
+      const v5 = old.open(APPSEC_MIGRATIONS.filter((migration) => migration.version <= 5));
+      const sbom = normaliseSbom(syftDocument(PROJECT));
+      const lodash = sbom.components.find((component) => component.name === "lodash")!;
+      v5.record({ kind: "scan", actor: "scanner:syft", source: "syft 1.57.2" }, (facts) => {
+        facts.insert("sboms", {
+          sha256: sbom.sha256,
+          normalisation: 1,
+          format: "cyclonedx-json",
+          spec_version: "1.6",
+          generator: "syft",
+          generator_version: "1.57.2",
+          component_count: 1,
+          unmatchable_count: 0,
+          skipped_count: 0,
+          document: JSON.stringify(sbom.document),
+        });
+        facts.insert("sbom_components", {
+          sbom_sha256: sbom.sha256,
+          position: 0,
+          component_type: "library",
+          purl: lodash.purl,
+          package: lodash.package,
+          package_version: lodash.packageVersion,
+          ecosystem: "npm",
+          raw_purl: null,
+          name: "lodash",
+          version: "4.17.20",
+          hashes: "[]",
+          locations: JSON.stringify(lodash.locations),
+          licenses: "[]",
+        });
+      });
+      const upgraded = old.open(APPSEC_MIGRATIONS);
+      expect(upgraded.schemaVersion()).toBe(6);
+      expect(getSbom(upgraded, sbom.sha256)).toMatchObject({ normalisation: 1, projectCount: 0 });
+      expect(getSbomComponents(upgraded, sbom.sha256)).toEqual([expect.objectContaining({ name: "lodash", project: false })]);
+      expect(old.raw((raw) => raw.prepare("SELECT project FROM sbom_components_current").all())).toEqual([{ project: 0 }]);
+      expect(old.raw((raw) => raw.prepare("SELECT project_count FROM sboms_current").all())).toEqual([{ project_count: 0 }]);
+    } finally {
+      old.cleanup();
+    }
+  });
+
+  it("are checked by the schema", () => {
+    const { sha256 } = storeSbom(db, sbomResult(syftDocument(PROJECT_WITH_ROOTS)));
+    const insert = (values: Record<string, unknown>) =>
+      db.record({ kind: "scan", actor: "scanner:syft", source: "test" }, (facts) =>
+        facts.insert("sbom_components", {
+          sbom_sha256: sha256,
+          position: 99,
+          component_type: "library",
+          name: "x",
+          hashes: "[]",
+          locations: "[]",
+          licenses: "[]",
+          ...values,
+        }),
+      );
+    expect(() => insert({ project: 2 })).toThrow(/CHECK constraint failed/);
+    expect(() =>
+      db.record({ kind: "scan", actor: "scanner:syft", source: "test" }, (facts) =>
+        facts.insert("sboms", {
+          sha256: "f".repeat(64),
+          normalisation: 2,
+          format: "cyclonedx-json",
+          generator: "syft",
+          generator_version: "1",
+          component_count: 2,
+          unmatchable_count: 1,
+          project_count: 2,
+          skipped_count: 0,
+          document: "{}",
+        }),
+      ),
+    ).toThrow(/CHECK constraint failed/);
+  });
+});
+
 describe("storeSbom", () => {
   it("stores an SBOM once per content hash and returns the hash", () => {
     const first = storeSbom(db, sbomResult(syftDocument(PROJECT, 1), "sbom-1"));
-    expect(first).toEqual({ sha256: hashOf(PROJECT), stored: true, componentCount: 4, unmatchableCount: 1, skippedCount: 2 });
+    expect(first).toEqual({ sha256: hashOf(PROJECT), stored: true, componentCount: 4, unmatchableCount: 1, projectCount: 0, skippedCount: 2 });
     const runs = db.listRuns();
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ kind: "scan", actor: "scanner:syft", source: "syft 1.57.2", outcome: "ok" });
@@ -114,12 +253,13 @@ describe("storeSbom", () => {
     expect(getSbomDocument(db, sha256)?.serialNumber).toBe("urn:uuid:00000000-0000-4000-8000-000000000001");
     expect(getSbom(db, sha256)).toMatchObject({
       sha256,
-      normalisation: 1,
+      normalisation: 2,
       format: "cyclonedx-json",
       specVersion: "1.6",
       generator: { name: "syft", version: "1.57.2" },
       componentCount: 4,
       unmatchableCount: 1,
+      projectCount: 0,
       skippedCount: 2,
     });
     const components = getSbomComponents(db, sha256);
