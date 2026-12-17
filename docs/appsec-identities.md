@@ -2,7 +2,8 @@
 
 Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Repositories,
 copies, refs and releases are built (E3, see "As built"), and so are dependency issues (E5 step 5, see "As built
-(dependency issues)") and secret issues (E8, see "As built (secrets)"); code findings are not yet.
+(dependency issues)"), secret issues (E8, see "As built (secrets)") and code issues (E9, see "As built (code
+issues)").
 Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec decision
 in `docs/appsec-platform.md`.
 
@@ -159,8 +160,7 @@ Made by the owner on 2026-12-10.
 
 1. **The HMAC key for secrets:** where it lives (the app home, outside `appsec.db`), whether `backup.ts` includes it
    (without it, secrets found after a restore cannot be matched to earlier ones), and how it is rotated.
-2. **The fallback fingerprint for code findings:** how much surrounding code it hashes, and how whitespace and
-   formatting changes are normalised.
+2. **The fallback fingerprint for code findings:** answered by E9 (owner, 2026-12-17): see "As built (code issues)".
 3. **Container images and infrastructure-as-code findings:** their issue keys, once those scanners are chosen.
 4. **Following a local copy across moves:** answered by E3: planning's matching moved into a shared helper,
    `matchMovedRepos` in `@gitlib/core` (`GitLibApp.followMovedRepos`), which both use. See "As built".
@@ -246,3 +246,28 @@ what this note left open:
   fingerprint is kept with it as data only. A file path that contains the secret is stored as "path withheld".
 - **Rotation status** (not rotated, in progress, rotated, not a secret) belongs to the issue, as the table above says;
   merging two secret issues makes the target's status cover both.
+## As built (code issues: E9)
+
+Decided by the owner on 2026-12-17, with the rule source (Opengrep with GitLab's SAST rules, MIT, Apache-2.0 and
+LGPL-3.0 parts only). Built in `packages/appsec/src/findings` and `apps/scan-runner/src/fingerprint.ts`:
+
+- **Issue key:** lineage + rule + file (as first seen) + fingerprint: `SHA-256("gitlib-issue-v1", ["code", lineage,
+  rule, file, fingerprint])`, the parts kept as `{scanner, rule, file, anchor}`. The scanner is data, not part of the
+  key.
+- **The fingerprint** is made by the scan runner from the clean copy of the commit, since Opengrep's own includes the
+  file's path. `lines hash = SHA-256("gitlib-lines-v1\n" + the finding's whole lines, start to end, with every
+  whitespace character removed)`, then `fingerprint = SHA-256("gitlib-fingerprint-v1\n" + lines hash + "\n" + n)`,
+  where n counts the earlier findings (in line and column order) of the same rule with the same lines hash in the same
+  file. No line numbers, no path and no rule: a finding that moves, is reindented or reflowed, or whose file is renamed
+  keeps it; two identical matches in one file differ by n. Two rules matching the same lines share a fingerprint and
+  are told apart by the rule in the key. Checked with the real Opengrep 2.1.0 on a commit that moved a file and added
+  lines above the findings: every fingerprint stayed the same.
+- **Renames** are git's (`diff-tree -r -z --find-renames`, run by the runner through a scratch repository with none of
+  the repository's config) between the copy's previous code scan and this one. An occurrence whose file is a rename
+  target is taken by an issue (or a linked occurrence) at the rename's source.
+- **Rule aliases** join rule ids within one scanner: an occurrence of rule B is taken by an issue keyed by rule A when
+  an alias joins them, recorded by a scan (a stable id shared across rules versions) or by you.
+- **Occurrence key:** `SHA-256("gitlib-occurrence-v1", ["code", lineage, set, position])`, content-keyed like
+  dependency occurrences.
+- **Secrets stay out:** rules about hard-coded secrets (CWE-798, CWE-259, CWE-321) are left out of the image and
+  dropped by the runner if one slips through, so no secret's surrounding lines go into a fingerprint.

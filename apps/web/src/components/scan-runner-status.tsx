@@ -88,6 +88,7 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
     ? [
         ["Syft", tools.syft],
         ["OSV-Scanner", tools.osvScanner],
+        ["Opengrep", tools.opengrep ?? null],
         ["Gitleaks", tools.gitleaks ?? null],
         ["git", tools.git],
       ]
@@ -106,6 +107,7 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
         </span>
       </p>
       {status.osv ? <p className="text-muted-foreground">{queueAndSnapshots(status, status.osv)}</p> : null}
+      {status.codeRules ? <p className="text-muted-foreground">Code rules: {status.codeRules}.</p> : null}
       {status.secretKey ? <p className="text-muted-foreground">{secretKeyText(status.secretKey)}</p> : null}
       {status.problems.length > 0 ? (
         <ul className="list-disc pl-5 text-amber-700 dark:text-amber-400">

@@ -2,6 +2,7 @@ import { GitLibError, type GitLibApp } from "@gitlib/core";
 import {
   ADVISORY_ID,
   clientActor,
+  copyFindingIssues,
   copyIssues,
   copyScanResults,
   copySecrets,
@@ -22,6 +23,13 @@ import {
   unmergeIssue,
   withdrawAliasCorrection,
   withdrawStatement,
+  FINDING_KINDS,
+  findingIssueDetail,
+  isFindingKind,
+  recordRuleAlias,
+  ruleAliases,
+  scanRules,
+  withdrawRuleAlias,
   listReleases,
   listWatched,
   openAppsecDatabase,
@@ -59,6 +67,10 @@ import {
   type SecretScanOutcome,
   type SyncResult,
   type WatchedRepo,
+  type CopyFindingIssues,
+  type FindingIssue,
+  type FindingIssueDetail,
+  type FindingKind,
 } from "@gitlib/appsec";
 import { exposureToDict, releaseReportToDict, renderExposure, renderReleaseReport } from "./appsec-reports.js";
 import { renderJson } from "./render.js";
@@ -79,7 +91,7 @@ export type AppsecInvocation =
   | { name: "appsec-rematch" }
   | { name: "appsec-cve"; id: string; json?: boolean; asOf?: string }
   | { name: "appsec-release-report"; repo: string; tag: string; json?: boolean }
-  | { name: "appsec-issues-list"; repo: string; all?: boolean; json?: boolean }
+  | { name: "appsec-issues-list"; repo: string; all?: boolean; json?: boolean; kind?: string }
   | { name: "appsec-issues-show"; issue: string; json?: boolean }
   | {
       name: "appsec-issues-suppress";
@@ -96,6 +108,8 @@ export type AppsecInvocation =
   | { name: "appsec-issues-unmerge"; issue: string; reason?: string }
   | { name: "appsec-issues-split"; issue: string; advisory: string; reason?: string }
   | { name: "appsec-issues-sync" }
+  | { name: "appsec-rules-list"; json?: boolean }
+  | { name: "appsec-rules-alias"; scanner: string; rule: string; aliasOf: string; reason?: string; withdraw?: boolean }
   | { name: "appsec-issues-rotation"; issue: string; status: string; reason?: string; at?: string }
   | { name: "appsec-secret-key"; new?: boolean; json?: boolean }
   | { name: "appsec-aliases"; kind: string; a: string; b: string; reason?: string };
@@ -124,6 +138,8 @@ export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
   "appsec-issues-rotation": "appsec issues rotation",
   "appsec-secret-key": "appsec secret-key",
   "appsec-aliases": "appsec aliases",
+  "appsec-rules-list": "appsec rules list",
+  "appsec-rules-alias": "appsec rules alias",
 };
 
 export const isAppsecInvocation = (invocation: { name: string }): invocation is AppsecInvocation => invocation.name in APPSEC_COMMAND_WORDS;
@@ -203,6 +219,12 @@ function scanEventLine(event: ScanEvent): string {
       return event.outcome === "ok"
         ? `  ${refNames(event.refs)} @ ${short(event.commit)}: SBOM ${digest(event.sbom!)}`
         : `  ${refNames(event.refs)} @ ${short(event.commit)}: failed: ${event.error}`;
+    case "findings": {
+      const what = event.kind === "code" ? "code scan" : "infrastructure scan";
+      return event.outcome === "ok"
+        ? `  ${refNames(event.refs)} @ ${short(event.commit)}: ${what}: ${plural(event.findings ?? 0, "finding")}`
+        : `  ${refNames(event.refs)} @ ${short(event.commit)}: ${what} failed: ${event.error}`;
+    }
     case "match":
       return event.outcome === "failed"
         ? `  matching ${digest(event.sbom)} failed: ${event.error}`
@@ -212,7 +234,7 @@ function scanEventLine(event: ScanEvent): string {
     case "busy":
       return `${event.path}: not scanned: ${event.heldBy.holder.split(":").slice(0, 2).join(":")} is scanning it (since ${event.heldBy.takenAt})`;
     case "up-to-date":
-      return `${event.path}: up to date (every ref's commit has an SBOM and its history was scanned for secrets)`;
+      return `${event.path}: up to date (every ref's commit has been scanned, and its history scanned for secrets)`;
     case "secrets":
       return `  ${secretScanWords(event.outcome)}`;
   }
@@ -574,6 +596,102 @@ export function renderIssues(path: string, view: CopyIssues, options: { all?: bo
   return lines.join("\n");
 }
 
+function findingLine(issue: FindingIssue, now: number): string {
+  const where = issue.locations[0];
+  const location = where ? (where.startLine ? `${where.file}:${where.startLine}` : where.file) : issue.file;
+  const parts = [
+    issue.handle,
+    issue.severity.level.padEnd(8),
+    issue.title,
+    location + (issue.locations.length > 1 ? ` (+${issue.locations.length - 1})` : ""),
+    ...(issue.resource ? [issue.resource] : []),
+    issue.rules[0] ?? issue.rule,
+    issue.state === "gone" ? `first seen ${issue.firstSeen.slice(0, 10)}` : `open ${ageWords(issue.firstSeen, now)}`,
+  ];
+  if (issue.state === "tags-only") parts.push(`only in ${issue.tags.join(", ")}`);
+  return `  ${parts.join("  ")}`;
+}
+
+const FINDING_TITLES: Record<FindingKind, string> = { code: "Code issues", infrastructure: "Infrastructure issues" };
+
+/** A watched copy's code (or infrastructure) issues as text, the same way as its dependency issues. */
+export function renderFindingIssues(view: CopyFindingIssues, options: { all?: boolean; now?: number } = {}): string {
+  const now = options.now ?? Date.now();
+  const lines = [FINDING_TITLES[view.kind]];
+  if (view.unsorted > 0) lines.push(`${plural(view.unsorted, "finding")} not sorted into issues yet: run \`gitlib appsec issues sync\`.`);
+  const groups: [string, FindingIssue[]][] = [
+    ["Open", view.issues.filter((issue) => issue.state === "open")],
+    ["Suppressed", view.issues.filter((issue) => issue.state === "suppressed")],
+    ...(options.all
+      ? ([
+          ["Only in tags", view.issues.filter((issue) => issue.state === "tags-only")],
+          ["No longer found", view.gone],
+        ] as [string, FindingIssue[]][])
+      : []),
+  ];
+  for (const [title, issues] of groups) {
+    lines.push(`${title} (${issues.length})`);
+    for (const issue of issues) {
+      lines.push(findingLine(issue, now));
+      if (issue.statement) lines.push(`    ${statementWords(issue.statement, view.copy)}`);
+    }
+  }
+  if (!options.all) {
+    const hidden = view.issues.filter((issue) => issue.state === "tags-only").length + view.gone.length;
+    if (hidden > 0) lines.push(`${plural(hidden, "more issue")} only in tags or no longer found: add --all.`);
+  }
+  return lines.join("\n");
+}
+
+function findingToDict(issue: FindingIssue): Record<string, unknown> {
+  return {
+    issue: issue.issue,
+    kind: issue.kind,
+    lineage: issue.lineage,
+    scanner: issue.scanner,
+    rule: issue.rule,
+    rules: issue.rules,
+    title: issue.title,
+    severity: issue.severity.level,
+    cwe: issue.cwe,
+    file: issue.file,
+    first_file: issue.firstFile,
+    resource: issue.resource,
+    locations: issue.locations.map((location) => ({ file: location.file, start_line: location.startLine, end_line: location.endLine })),
+    first_seen: issue.firstSeen,
+    state: issue.state,
+    suppressed: issue.suppressed,
+    tip: issue.tip,
+    tags: issue.tags,
+    merged_from: issue.mergedFrom,
+    statement: issue.statement,
+    references: issue.references,
+    history: issue.history,
+  };
+}
+
+/** One code or infrastructure issue as text: what it is, where it is on each watched copy, its statements and history. */
+export function renderFindingDetail(detail: FindingIssueDetail, now = Date.now()): string {
+  const parts = detail.record.parts as { rule?: string; file?: string; anchor?: string; scanner?: string };
+  const lines = [`Issue ${detail.record.issue} (${detail.record.kind})`];
+  const first = detail.copies[0]?.issue;
+  lines.push(`  ${first?.title ?? parts.rule ?? ""}`);
+  lines.push(`  rule ${parts.rule ?? ""} (${parts.scanner ?? ""}), first found in ${parts.file ?? ""}${first?.resource ? `, resource ${first.resource}` : ""}`);
+  if (first && first.cwe.length > 0) lines.push(`  ${first.cwe.join(", ")}`);
+  if (detail.canonical !== detail.record.issue) lines.push(`  merged into ${detail.canonical}: it is triaged as that issue`);
+  lines.push(`  first seen ${detail.record.recordedAt} (${ageWords(detail.record.recordedAt, now)} ago)`);
+  if (detail.copies.length === 0) lines.push("  not at the default-branch tip or a tag of any watched repository now");
+  for (const { path, copy, issue } of detail.copies) {
+    const where = [issue.tip ? "the default-branch tip" : null, issue.tags.length > 0 ? `tags ${issue.tags.join(", ")}` : null].filter(Boolean).join(" and ");
+    const at = issue.locations.map((location) => (location.startLine ? `${location.file}:${location.startLine}` : location.file)).join(", ");
+    lines.push(`  ${path}: ${issue.state.replace("-", " ")} (${issue.severity.level}), at ${where}; ${at}`);
+    if (issue.statement) lines.push(`    ${statementWords(issue.statement, copy)}`);
+  }
+  lines.push("", "History");
+  for (const event of detail.history) lines.push(`  ${event.at}  ${eventWords(event, null)}`);
+  return lines.join("\n");
+}
+
 function issueToDict(issue: DependencyIssue): Record<string, unknown> {
   return {
     issue: issue.issue,
@@ -739,32 +857,69 @@ export async function runAppsecCommand(
     }
     case "appsec-issues-list": {
       const copy = resolveWatchedCopy(ctx, invocation.repo);
+      const kind = invocation.kind ?? "all";
+      if (kind !== "all" && kind !== "dependency" && kind !== "secret" && !isFindingKind(kind)) {
+        throw new GitLibError("--kind must be dependency, secret, code, infrastructure or all.");
+      }
+      const wants = (each: string) => kind === "all" || kind === each;
       const view = copyIssues(ctx, copy, { history: invocation.json === true });
       const secrets = copySecrets(ctx, copy, { history: invocation.json === true });
+      const findings = FINDING_KINDS.filter(wants).map((each) => copyFindingIssues(ctx, copy, each, { history: invocation.json === true }));
       const path = listWatched(ctx).find((repo) => repo.copy === copy)?.path ?? invocation.repo;
       const tip = tipState(ctx, copy);
+      const shown = <T extends { state: string }>(issues: readonly T[], gone: readonly T[]) =>
+        invocation.all ? [...issues, ...gone] : issues.filter((issue) => issue.state === "open" || issue.state === "suppressed");
       if (invocation.json) {
-        const issues = invocation.all ? [...view.issues, ...view.gone] : view.issues.filter((issue) => issue.state === "open" || issue.state === "suppressed");
-        const shown = invocation.all ? secrets.issues : secrets.issues.filter((secret) => secret.state === "open");
+        const shownSecrets = invocation.all ? secrets.issues : secrets.issues.filter((secret) => secret.state === "open");
         print(
           renderJson({
             copy,
             path,
-            unsorted: view.unsorted + secrets.unsorted,
+            unsorted: view.unsorted + secrets.unsorted + findings.reduce((sum, each) => sum + each.unsorted, 0),
             tip_state: tip,
-            issues: issues.map(issueToDict),
-            secrets: shown.map(secretToDict),
-            secret_scans: { scanned_heads: secrets.coverage.scannedHeads, last: secrets.coverage.last, last_ok: secrets.coverage.lastOk },
+            issues: [
+              ...(wants("dependency") ? shown(view.issues, view.gone).map(issueToDict) : []),
+              ...findings.flatMap((each) => shown(each.issues, each.gone).map(findingToDict)),
+            ],
+            ...(wants("secret")
+              ? {
+                  secrets: shownSecrets.map(secretToDict),
+                  secret_scans: { scanned_heads: secrets.coverage.scannedHeads, last: secrets.coverage.last, last_ok: secrets.coverage.lastOk },
+                }
+              : {}),
           }),
         );
       } else {
         const now = ctx.db.now().getTime();
-        print([renderIssues(path, view, { all: invocation.all, now, tip }), "", renderSecrets(secrets, { all: invocation.all, now })].join("\n"));
+        const parts = [wants("dependency") ? renderIssues(path, view, { all: invocation.all, now, tip }) : `${path} (${copy})`];
+        if (wants("secret")) parts.push(renderSecrets(secrets, { all: invocation.all, now }));
+        // A kind with nothing to say is left out of the full list; asked for by name, it says so.
+        for (const each of findings) if (kind !== "all" || each.issues.length > 0 || each.gone.length > 0 || each.unsorted > 0) parts.push(renderFindingIssues(each, { all: invocation.all, now }));
+        print(parts.join("\n\n"));
       }
       return 0;
     }
     case "appsec-issues-show": {
       const record = resolveIssue(ctx.db, invocation.issue);
+      if (isFindingKind(record.kind)) {
+        const detail = findingIssueDetail(ctx, record);
+        print(
+          invocation.json
+            ? renderJson({
+                issue: detail.record.issue,
+                kind: detail.record.kind,
+                lineage: detail.record.lineage,
+                parts: detail.record.parts,
+                first_seen: detail.record.recordedAt,
+                triaged_as: detail.canonical,
+                copies: detail.copies.map((entry) => ({ copy: entry.copy, path: entry.path, ...findingToDict(entry.issue) })),
+                statements: detail.statements,
+                history: detail.history,
+              })
+            : renderFindingDetail(detail, ctx.db.now().getTime()),
+        );
+        return 0;
+      }
       if (record.kind === "secret") {
         const secret = secretIssueDetail(ctx, record.issue);
         if (!secret) throw new GitLibError(`Issue ${short(record.issue)} has no recorded places.`);
@@ -878,6 +1033,37 @@ export async function runAppsecCommand(
       print(
         `Recorded: ${correction.ids[0]} and ${correction.ids[1]} ${correction.kind === "same" ? "are the same vulnerability" : "are different vulnerabilities"}, whatever the feed's aliases say.`,
       );
+      return 0;
+    }
+    case "appsec-rules-list": {
+      const aliases = ruleAliases(ctx.db);
+      const rules = scanRules(ctx.db);
+      if (invocation.json) {
+        print(renderJson({ aliases, rules }));
+        return 0;
+      }
+      const lines = [`Rule aliases (${aliases.length}): an issue keyed by either id takes the findings of both.`];
+      for (const alias of aliases) {
+        lines.push(`  ${alias.scanner}: ${alias.rule} is ${alias.aliasOf}  (${alias.actor}, ${alias.recordedAt})${alias.reason ? `  ${alias.reason}` : ""}`);
+      }
+      lines.push("", `Rules scans have reported (${rules.length}), newest first`);
+      for (const rule of rules.slice(0, 200)) {
+        lines.push(`  ${rule.scanner}  ${rule.rule}  ${rule.rulesVersion}${rule.aliases.length > 0 ? `  stable ids: ${rule.aliases.join(", ")}` : ""}`);
+      }
+      print(lines.join("\n"));
+      return 0;
+    }
+    case "appsec-rules-alias": {
+      const input = { scanner: invocation.scanner, rule: invocation.rule, aliasOf: invocation.aliasOf, reason: invocation.reason ?? null };
+      if (invocation.withdraw) {
+        withdrawRuleAlias(ctx.db, input, { actor });
+        print(`Withdrew the alias: ${invocation.rule} and ${invocation.aliasOf} are two rules again for findings sorted from now on.`);
+      } else {
+        recordRuleAlias(ctx.db, input, { actor });
+        print(
+          `Recorded: ${invocation.scanner}'s ${invocation.rule} is ${invocation.aliasOf} under a new id. Findings sorted from now on follow it; merge issues already split by the rename.`,
+        );
+      }
       return 0;
     }
     case "appsec-rematch": {

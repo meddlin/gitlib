@@ -3,10 +3,14 @@
 // documents (`sbom`, `report`) are kept as they came, since they are the scanners' own output.
 
 import {
+  FINDING_SEVERITIES,
   JOB_TYPES,
   isCommitId,
   isRecord,
+  type CodeFinding,
+  type CodeResult,
   type CycloneDxDocument,
+  type FindingSeverity,
   type HealthResponse,
   type JobEvent,
   type JobResult,
@@ -18,6 +22,8 @@ import {
   type OsvDatabase,
   type OsvEcosystemStatus,
   type OsvStatus,
+  type Rename,
+  type RulesInfo,
   type SbomResult,
   type SecretFinding,
   type SecretKeyStatus,
@@ -130,6 +136,105 @@ function parseMatchResult(value: Record<string, unknown>): MatchResult | null {
   return { jobId, type: "match", tool, databases, unchecked, outcome: outcome as MatchOutcome, report, startedAt, finishedAt };
 }
 
+const isLine = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+const isSha256 = (value: unknown): value is string => isString(value) && /^[0-9a-f]{64}$/.test(value);
+const strings = (value: unknown): string[] | null => (Array.isArray(value) && value.every(isString) ? value : null);
+
+export function parseRulesInfo(value: unknown): RulesInfo | null {
+  if (!isRecord(value) || !isString(value.name) || !isString(value.version) || !isCount(value.count)) return null;
+  const commit = stringOrNull(value.commit);
+  if (commit === undefined) return null;
+  return { name: value.name, version: value.version, commit, count: value.count };
+}
+
+function parseRename(value: unknown): Rename | null {
+  return isRecord(value) && isString(value.from) && isString(value.to) ? { from: value.from, to: value.to } : null;
+}
+
+/** A path in a repository, as findings name them: relative, no "..", no control characters. */
+const isRepoFile = (value: unknown): value is string =>
+  isString(value) && value !== "" && value.length <= 4096 && !value.startsWith("/") && !/[\u0000-\u001f]/.test(value) && !value.split("/").includes("..");
+
+function parseCodeFinding(value: unknown): CodeFinding | null {
+  if (!isRecord(value)) return null;
+  const { rule, title, severity, file, startLine, endLine, startColumn, endColumn, fingerprint } = value;
+  const ruleAliases = strings(value.ruleAliases);
+  const cwe = strings(value.cwe);
+  const owasp = strings(value.owasp);
+  const references = strings(value.references);
+  if (
+    !isString(rule) ||
+    rule === "" ||
+    !isString(title) ||
+    !FINDING_SEVERITIES.includes(severity as FindingSeverity) ||
+    !isRepoFile(file) ||
+    !isLine(startLine) ||
+    !isLine(endLine) ||
+    !isLine(startColumn) ||
+    !isLine(endColumn) ||
+    !isSha256(fingerprint) ||
+    !ruleAliases ||
+    !cwe ||
+    !owasp ||
+    !references
+  ) {
+    return null;
+  }
+  return {
+    rule,
+    ruleAliases,
+    title,
+    severity: severity as FindingSeverity,
+    file,
+    startLine,
+    endLine,
+    startColumn,
+    endColumn,
+    fingerprint,
+    cwe,
+    owasp,
+    references,
+  };
+}
+
+function parseErrorCounts(value: unknown): Record<string, number> | null {
+  if (!isRecord(value)) return null;
+  const out: Record<string, number> = {};
+  for (const [key, count] of Object.entries(value)) {
+    if (!isCount(count)) return null;
+    out[key] = count;
+  }
+  return out;
+}
+
+function parseCodeResult(value: Record<string, unknown>): CodeResult | null {
+  const { jobId, repo, commit, skippedSymlinks, startedAt, finishedAt } = value;
+  const tool = parseTool(value.tool);
+  const rules = parseRulesInfo(value.rules);
+  const findings = each(value.findings, parseCodeFinding);
+  const errors = parseErrorCounts(value.errors);
+  const base = value.base === null || value.base === undefined ? null : isCommitId(value.base) ? value.base : undefined;
+  const renames = value.renames === null || value.renames === undefined ? null : each(value.renames, parseRename);
+  if (
+    !isString(jobId) ||
+    !isRecord(repo) ||
+    !isString(repo.path) ||
+    !isCommitId(commit) ||
+    !tool ||
+    !rules ||
+    !findings ||
+    !errors ||
+    base === undefined ||
+    (value.renames !== null && value.renames !== undefined && renames === null) ||
+    !isCount(skippedSymlinks) ||
+    !isString(startedAt) ||
+    !isString(finishedAt)
+  ) {
+    return null;
+  }
+  return { jobId, type: "code", repo: { path: repo.path }, commit, tool, rules, findings, errors, base, renames, skippedSymlinks, startedAt, finishedAt };
+}
+
 const isHex = (value: unknown, length: number): value is string => isString(value) && value.length === length && /^[0-9a-f]+$/.test(value);
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
@@ -191,6 +296,7 @@ export function parseJobResult(value: unknown): JobResult | null {
   if (!isRecord(value)) return null;
   if (value.type === "sbom") return parseSbomResult(value);
   if (value.type === "match") return parseMatchResult(value);
+  if (value.type === "code") return parseCodeResult(value);
   if (value.type === "secrets") return parseSecretsResult(value);
   return null;
 }
@@ -258,5 +364,9 @@ export function parseHealth(value: unknown): HealthResponse | null {
   const health: HealthResponse = { running, queued: value.queued, tools: { git, syft, osvScanner }, osv };
   if (gitleaks !== undefined) health.tools.gitleaks = gitleaks;
   if (secretKey !== undefined) health.secretKey = secretKey;
+  // Tools and rules runners built before code scanning do not report.
+  const opengrep = stringOrNull(value.tools.opengrep);
+  if (opengrep !== undefined) health.tools.opengrep = opengrep;
+  if (isRecord(value.rules)) health.rules = { code: value.rules.code === null ? null : parseRulesInfo(value.rules.code) };
   return health;
 }

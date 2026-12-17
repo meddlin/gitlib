@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  APPSEC_LATEST_SCHEMA_VERSION,
   APPSEC_MIGRATIONS,
   AppsecDisabledError,
   documentForMatching,

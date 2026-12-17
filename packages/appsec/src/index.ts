@@ -33,6 +33,10 @@ export * from "./scanning/index.js";
 // splits, alias corrections, the Dependabot link, and what the Security pages read about issues ----
 export * from "./issues/index.js";
 
+// ---- code and infrastructure findings (E9, E10): finding sets once per content, observations per commit, the rules
+// scanners report and rule aliases, the occurrence-to-issue rules for them, and what the Security pages read ----
+export * from "./findings/index.js";
+
 // ---- the three questions, slice 3 (E5 step 6, E7 steps 3–4): "since when" from git history, the CVE exposure search
 // and the release report ----
 export * from "./reports/index.js";

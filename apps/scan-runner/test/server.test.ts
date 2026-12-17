@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { HealthResponse, JobEvent, JobRequest, MatchResult, OsvStatus, SbomResult, SecretsResult } from "../src/contract.js";
+import type { CodeResult, HealthResponse, JobEvent, JobRequest, MatchResult, OsvStatus, SbomResult, SecretsResult } from "../src/contract.js";
 import { JobQueue, type JobContext, type JobHandlers } from "../src/jobs.js";
 import { createRunnerServer } from "../src/server.js";
 import { cleanTemps, tempDir } from "./helpers.js";
@@ -36,6 +36,9 @@ class Handlers implements JobHandlers {
   }
   async match(request: Extract<JobRequest, { type: "match" }>): Promise<MatchResult> {
     throw new Error(`no database for ${request.jobId}`);
+  }
+  async code(request: Extract<JobRequest, { type: "code" }>): Promise<CodeResult> {
+    throw new Error(`no rules for ${request.jobId}`);
   }
   async secrets(): Promise<SecretsResult> {
     throw new Error("not used");

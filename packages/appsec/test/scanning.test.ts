@@ -74,8 +74,8 @@ describe("a scan pass", () => {
     ]);
     expect(fx.rows("sboms")).toHaveLength(2);
 
-    // One scan recording per commit, each with the SBOM it made, inside one pass recording.
-    const scans = scanAttemptsOf(fx.db, copy!);
+    // One scan recording per commit, each with the SBOM it made, inside one pass recording (and one code scan each).
+    const scans = scanAttemptsOf(fx.db, copy!).filter((scan) => scan.scanner === "sbom");
     expect(scans.map((scan) => [scan.commit, scan.outcome, scan.refs, scan.source, scan.trigger, scan.actor])).toEqual([
       [tag, "ok", ["refs/tags/v1.0"], "syft 1.57.2", "schedule", "job:scan"],
       [tip, "ok", ["refs/heads/main"], "syft 1.57.2", "schedule", "job:scan"],
@@ -85,7 +85,7 @@ describe("a scan pass", () => {
     const passRun = fx.db.listRuns({ kind: "job" }).find((run) => run.id === pass.passId)!;
     expect(passRun.outcomeDetail).toEqual({
       trigger: "schedule",
-      copies: [{ copy, path: "acme/widget", status: "scanned", scanned: 2, failed: 0, matched: 2, matchFailed: 0, secrets: "scanned" }],
+      copies: [{ copy, path: "acme/widget", status: "scanned", scanned: 2, failed: 0, matched: 2, matchFailed: 0, code: 2, codeFailed: 0, secrets: "scanned" }],
     });
 
     // What the repo's Security tab reads.
@@ -144,7 +144,8 @@ describe("a scan pass", () => {
     expect(pass.copies[0]!.scanned[0]!.refs).toEqual(["refs/heads/main", "refs/tags/v2.0"]);
     expect(fx.jobs().filter((job) => job.startsWith("sbom"))).toHaveLength(1);
     // Scan now acts as the person who asked.
-    expect(fx.db.listRuns({ kind: "scan" }).map((run) => run.actor)).toEqual(["user:web"]);
+    expect(fx.db.listRuns({ kind: "scan" }).map((run) => run.actor)).toEqual(["user:web", "user:web"]);
+    expect(fx.codeJobs()).toHaveLength(1);
     expect(fx.db.listRuns({ kind: "match" }).map((run) => run.actor)).toEqual(["user:web"]);
   });
 
@@ -175,7 +176,11 @@ describe("a scan pass", () => {
     expect(securityOverview(fx.ctx()).coverage[0]).toMatchObject({ status: "cant-scan", reason: expect.stringContaining("scan runner reads") });
     // Once it can be, it is: the skip is history, and coverage follows the newest attempt.
     await runScanPass(fx.scanCtx(), { trigger: "schedule" });
-    expect(scanAttemptsOf(fx.db, copy!).map((attempt) => attempt.outcome)).toEqual(["ok", "skipped"]);
+    expect(scanAttemptsOf(fx.db, copy!).map((attempt) => [attempt.scanner, attempt.outcome])).toEqual([
+      ["code", "ok"],
+      ["sbom", "ok"],
+      ["sbom", "skipped"],
+    ]);
     expect(securityOverview(fx.ctx()).coverage[0]!.status).toBe("scanned");
   });
 
@@ -199,6 +204,7 @@ describe("a scan pass", () => {
     const repo = fx.repo("acme/widget");
     const tip = fx.git(repo, "rev-parse", "HEAD");
     fx.failing.set(tip, "syft failed: exit code 1");
+    fx.failingCode.set(tip, "opengrep failed: exit code 2");
     const [copy] = await fx.watch("acme/widget");
 
     const first = await runScanPass(fx.scanCtx(), { trigger: "schedule" });
@@ -207,9 +213,14 @@ describe("a scan pass", () => {
     expect(first.copies[0]).toMatchObject({
       status: "scanned",
       failed: [{ commit: tip, failure: "job", error: expect.stringContaining("syft failed") }],
+      codeFailed: [{ commit: tip, failure: "job", error: expect.stringContaining("opengrep failed") }],
       secrets: { status: "scanned" },
     });
-    expect(scanAttemptsOf(fx.db, copy!)[0]).toMatchObject({ outcome: "failed", failure: "job", reason: expect.stringContaining("syft failed") });
+    expect(scanAttemptsOf(fx.db, copy!).find((attempt) => attempt.scanner === "sbom")).toMatchObject({
+      outcome: "failed",
+      failure: "job",
+      reason: expect.stringContaining("syft failed"),
+    });
     expect(fx.rows(SBOM_OBSERVATIONS.table)).toEqual([]);
     expect(securityOverview(fx.ctx()).coverage[0]).toMatchObject({ status: "failed", lastFailure: expect.objectContaining({ commit: tip }) });
 
@@ -219,6 +230,7 @@ describe("a scan pass", () => {
 
     later(FAILED_COMMIT_RETRY_MS);
     fx.failing.delete(tip);
+    fx.failingCode.delete(tip);
     const retried = await runScanPass(fx.scanCtx(), { trigger: "schedule" });
     expect(retried.copies[0]!.status).toBe("scanned");
 
@@ -366,7 +378,7 @@ describe("the scan schedule", () => {
     const [beta] = await fx.watch("beta");
     expect(await schedule.tick()).toBe("scanned");
     expect(synced).toEqual(["all", [beta]]);
-    expect(scanAttemptsOf(fx.db, beta!)).toHaveLength(1);
+    expect(scanAttemptsOf(fx.db, beta!).filter((attempt) => attempt.scanner === "sbom")).toHaveLength(1);
     // A pass over new copies alone does not move the next full pass.
     expect(lastCompletedScheduledPass(fx.db)?.id).toBe(full!.id);
     expect(await schedule.tick()).toBe("idle");
@@ -384,7 +396,7 @@ describe("the scan schedule", () => {
     expect(fx.runner.submitted.slice(before).map((request) => request.type)).toEqual(["match"]);
     expect(await schedule.tick()).toBe("idle");
     expect(schedule.state).toMatchObject({ lastError: null, running: null });
-    expect(scanAttemptsOf(fx.db, alpha!).filter((attempt) => attempt.outcome === "ok")).toHaveLength(1);
+    expect(scanAttemptsOf(fx.db, alpha!).filter((attempt) => attempt.outcome === "ok" && attempt.scanner === "sbom")).toHaveLength(1);
   });
 
   it("backs off after the runner could not be reached, then tries again", async () => {

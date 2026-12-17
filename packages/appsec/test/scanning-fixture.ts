@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -6,15 +7,18 @@ import {
   readSecretKey,
   secretHash,
   watchRepos,
+  type CodeFinding,
   type JobRequest,
   type LocalCopyKey,
+  type Rename,
+  type RulesInfo,
   type ScanContext,
   type SecretFinding,
   type UncheckedEcosystem,
 } from "../src/index.js";
 import { GHSA_BABEL, GHSA_LODASH, GHSA_LODASH_REDOS, matchResult, osvReport, syftDocument, type FixtureComponent, type ReportPackage } from "./dependencies-fixtures.js";
 import { IdentityFixture } from "./identities-fixture.js";
-import { FakeScanRunner, SBOM_RESULT, secretsResult } from "./scan-runner-fixtures.js";
+import { CODE_RESULT, FakeScanRunner, SBOM_RESULT, secretsResult } from "./scan-runner-fixtures.js";
 
 /** The npm packages of a small project: lodash 4.17.20 has two advisories, @babel/core 7.0.0 one. */
 export const VULNERABLE: FixtureComponent[] = [
@@ -56,6 +60,12 @@ export class ScanFixture extends IdentityFixture {
   unchecked: UncheckedEcosystem[] = [];
   /** Commits whose sbom job fails, with the runner's reason. */
   readonly failing = new Map<string, string>();
+  /** What the fake Opengrep finds in each commit (nothing by default). */
+  readonly code = new Map<string, CodeFinding[]>();
+  /** Commits whose code job fails, with the runner's reason. */
+  readonly failingCode = new Map<string, string>();
+  /** The rules the fake Opengrep says it ran with. */
+  codeRules: RulesInfo = CODE_RESULT.rules;
   /** What the fake OSV-Scanner knows, by `name@version` (ADVISORIES by default); its ecosystem by package name. */
   readonly advisories = new Map<string, Record<string, unknown>[]>(Object.entries(ADVISORIES));
   readonly ecosystems = new Map<string, string>();
@@ -68,6 +78,29 @@ export class ScanFixture extends IdentityFixture {
   constructor() {
     super();
     this.runner.scriptFor = (request) => {
+      if (request.type === "code") {
+        const failure = this.failingCode.get(request.commit);
+        if (failure !== undefined) {
+          return {
+            streams: [[{ type: "done", state: "failed", error: failure }]],
+            status: { jobId: request.jobId, type: "code", state: "failed", queuedAt: "2026-12-14T12:00:00.000Z", error: failure },
+            result: null,
+          };
+        }
+        const renames = request.base ? this.renamesIn(request.repo.path, request.base, request.commit) : null;
+        return {
+          result: {
+            ...CODE_RESULT,
+            rules: this.codeRules,
+            jobId: request.jobId,
+            repo: request.repo,
+            commit: request.commit,
+            findings: this.code.get(request.commit) ?? [],
+            base: renames === null ? null : request.base!,
+            renames,
+          },
+        };
+      }
       if (request.type === "secrets") {
         const failure = this.secretsFailure ?? this.keyMismatch(request.keyId);
         if (failure !== null) {
@@ -122,6 +155,30 @@ export class ScanFixture extends IdentityFixture {
     };
   }
 
+  /** What the runner's rename detection says about a repository under the git root (real git, as the runner runs it). */
+  renamesIn(repoPath: string, base: string, commit: string): Rename[] | null {
+    const cwd = path.join(this.gitRoot, repoPath);
+    try {
+      execFileSync("git", ["cat-file", "-e", `${base}^{commit}`], { cwd, stdio: "ignore" });
+    } catch {
+      return null;
+    }
+    const out = execFileSync("git", ["diff-tree", "-r", "-z", "--find-renames", "--name-status", base, commit], { cwd, encoding: "utf8" });
+    const fields = out.split("\0");
+    const renames: Rename[] = [];
+    for (let i = 0; i < fields.length; ) {
+      const status = fields[i] ?? "";
+      if (status === "") {
+        i++;
+        continue;
+      }
+      const two = status.startsWith("R") || status.startsWith("C");
+      if (status.startsWith("R")) renames.push({ from: fields[i + 1]!, to: fields[i + 2]! });
+      i += two ? 3 : 2;
+    }
+    return renames;
+  }
+
   scanCtx(reposDir: string = this.gitRoot): ScanContext {
     return { ...this.ctx(), runner: this.runner, reposDir };
   }
@@ -141,7 +198,16 @@ export class ScanFixture extends IdentityFixture {
           ? options.withSecrets
             ? [`secrets ${request.repo.path} ${request.include.length}/${request.exclude.length}`]
             : []
-          : ["match"],
+          : request.type === "match"
+            ? ["match"]
+            : [],
+    );
+  }
+
+  /** The code jobs the runner was given, as `code <path> <commit> [base]`. */
+  codeJobs(): string[] {
+    return this.runner.submitted.flatMap((request) =>
+      request.type === "code" ? [`code ${request.repo.path} ${request.commit.slice(0, 7)}${request.base ? ` since ${request.base.slice(0, 7)}` : ""}`] : [],
     );
   }
 

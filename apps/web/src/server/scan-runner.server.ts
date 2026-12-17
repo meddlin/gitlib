@@ -13,9 +13,11 @@ export interface ScanRunnerStatusView {
   error: string | null;
   /**
    * Each tool's version, or null when it could not be run. Null when the runner was not reached. `gitleaks` is missing
-   * from a runner built before secret scanning.
+   * from a runner built before secret scanning, `opengrep` from one built before code scanning.
    */
-  tools: { git: string | null; syft: string | null; osvScanner: string | null; gitleaks?: string | null } | null;
+  tools: { git: string | null; syft: string | null; osvScanner: string | null; gitleaks?: string | null; opengrep?: string | null } | null;
+  /** The rules code scans run with, e.g. "gitlab-sast-rules v2.10.3 (386 rules)"; null when the runner has none. */
+  codeRules?: string | null;
   /**
    * The secret-hashing key: the id of gitlib's (null before the first secret scan makes one) and of the one the runner
    * reads (null when it reads none). Null when the runner was not reached or predates secret scanning.
@@ -95,5 +97,6 @@ export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: 
     running: health.running,
     queued: health.queued,
     problems,
+    ...(health.rules ? { codeRules: health.rules.code ? `${health.rules.code.name} ${health.rules.code.version} (${health.rules.code.count} rules)` : null } : {}),
   };
 }

@@ -140,11 +140,12 @@ set. The design, including the coding-agent hand-off still to come behind the sa
 ## Application security (appsec)
 
 gitlib is growing an application security capability, behind its own switch, **off by default** and independent of
-the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies and
-for secrets committed in their history: a **Security** link in the top bar opens the `/security` page, and each
-repository's page has a **Security** tab (see [Scanning](#scanning) and [Secrets](#secrets) below). With it off none of these exist (`/security` is not found), appsec server functions
-answer 404, no scan is scheduled and the scan runner is sent nothing. Turn it on in any of these places; the first one
-that is set wins:
+the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies,
+for secrets committed in their history and for security flaws in their code: a **Security** link in the top bar opens
+the `/security` page, and each repository's page has a **Security** tab (see [Scanning](#scanning),
+[Secrets](#secrets) and [Code scanning](#code-scanning) below). With it off none of these exist (`/security` is not
+found), appsec server functions answer 404, no scan is scheduled and the scan runner is sent nothing. Turn it on in any
+of these places; the first one that is set wins:
 
 1. `GITLIB_APPSEC_ENABLED=true` in the environment (`.env` in Docker). The Settings page then shows the switch locked.
 2. **Settings > Application security** in the web app. Saved on the server, and applied at once, without a restart.
@@ -158,7 +159,7 @@ that is set wins:
 `gitlib appsec status` says whether appsec is on and which of these set it.
 
 **Scan runner.** Scanners run in their own container, `scan-runner` (Syft makes SBOMs, OSV-Scanner matches them
-against OSV's vulnerability databases, Gitleaks finds committed secrets). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
+against OSV's vulnerability databases, Gitleaks finds committed secrets, Opengrep scans code). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
 `.env`. With appsec on, **Settings > Application security** shows whether the web app can reach it, the scanner
 versions and how many OSV databases it has downloaded. With the profile on, `scripts/deploy.sh` rebuilds the runner
 with every deploy, and it warns when appsec is on but the runner isn't running. With appsec off the web app sends it
@@ -246,14 +247,45 @@ gitlib appsec rematch                # match every SBOM at a current tip or tag 
 
 In Docker these run in the `web` container (`docker compose exec web gitlib appsec scan`), which reaches the runner.
 
+### Code scanning
+
+The same scans also scan each commit's **code**, with [Opengrep](https://github.com/opengrep/opengrep) (LGPL-2.1) and
+[GitLab's SAST rules](https://gitlab.com/gitlab-org/security-products/sast-rules), from the same clean copy, once per
+commit. The rules cover JavaScript and TypeScript, Python, Go, Java, Kotlin, Scala, C#, C, Swift and Objective-C. The
+runner's image carries a pinned set of them: the parts under licences that let gitlib be published and offered as a
+service (MIT, Apache-2.0 and LGPL-3.0), not the ones under GitLab's paid-edition licence, the Commons Clause or the
+GPL. Rules about hard-coded secrets are left out: secrets are found by secret scanning, and a code finding on a secret
+would keep a hash of the code around it.
+
+- **What is kept:** which rule matched, in which file and on which lines, the rule's description, CWE and severity
+  (the rule's own: critical, high, medium, low or info), and a fingerprint the runner makes of the matched lines. Never
+  the code itself: not in `appsec.db`, the pages, the CLI or the logs. To see the code, open the file at the line.
+- **Which files:** Opengrep's own list of what to skip (tests, `node_modules`, build output, vendored and minified
+  files, files over 1 MB) unless the repository has a `.semgrepignore`, which replaces that list.
+- **Issues:** one per rule, file and matched code. A finding that moves within its file keeps its issue (the
+  fingerprint has no line numbers and ignores whitespace), and so does one whose file is renamed: each code scan is
+  compared with the repository's previous one, and the files git sees as renamed in between are followed. Two
+  identical matches in one file are two issues.
+- **Renamed rules:** when a rules upgrade gives a rule a new id, the scan that first sees it records a **rule alias**
+  (GitLab keeps a stable id for each rule), and its findings keep their issues. You can record one yourself with
+  `gitlib appsec rules alias`.
+- **Triage** is the same as for dependency issues (see below): suppress with an OpenVEX statement, merge, history. Code
+  issues are not split.
+
+```bash
+gitlib appsec issues list <repo> --kind code           # only code issues (default: every kind)
+gitlib appsec rules list [--json]                      # rule aliases, and the rules scans have reported
+gitlib appsec rules alias <scanner> <rule> <old-rule> [--reason TEXT] [--withdraw]
+```
+
 ### Issues and triage
 
-What scans find is sorted into **issues**, the things you triage. A dependency issue is one vulnerable package in one
-manifest of one repository, keyed by the first advisory found for it: the same vulnerable package in two lockfiles is
-two issues, each triaged on its own, and upgrading to a version that is still vulnerable stays the same issue. An
-advisory reported later under another id of the same vulnerability (its GHSA, then its CVE) joins the issue it is an
-alias of. Every scan and daily re-match sorts what it found at its end; which issue each finding belongs to is
-recorded, so nothing is re-sorted behind your back.
+What scans find is sorted into **issues**, the things you triage: dependency issues, and code issues (see [Code
+scanning](#code-scanning)). A dependency issue is one vulnerable package in one manifest of one repository, keyed by the
+first advisory found for it: the same vulnerable package in two lockfiles is two issues, each triaged on its own, and
+upgrading to a version that is still vulnerable stays the same issue. An advisory reported later under another id of the
+same vulnerability (its GHSA, then its CVE) joins the issue it is an alias of. Every scan and daily re-match sorts what
+it found at its end; which issue each finding belongs to is recorded, so nothing is re-sorted behind your back.
 
 - **Open** means at a watched repository's default-branch tip and not suppressed. An issue only at tags shows as
   **only in tags**; one at none of them any more, as **no longer found**, with its history kept.
@@ -275,7 +307,7 @@ recorded, so nothing is re-sorted behind your back.
   changed or deleted: a new statement replaces the old one in force, and the old one stays in the history.
 
 ```bash
-gitlib appsec issues list <repo> [--all] [--json]     # open and suppressed issues, with age (--all: tags only, gone)
+gitlib appsec issues list <repo> [--all] [--json] [--kind K]  # open and suppressed issues, with age (--all: tags only, gone)
 gitlib appsec issues show <issue> [--json]            # one issue: where it is, statements in force, history
 gitlib appsec issues suppress <issue> [--status not_affected|affected|fixed|under_investigation]
                               [--justification J] [--reason TEXT] [--from TIME] [--until TIME] [--only <repo>]

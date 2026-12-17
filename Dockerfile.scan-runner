@@ -1,15 +1,20 @@
 # syntax=docker/dockerfile:1
 # The scan-runner container: runs the appsec feature's scanners (apps/scan-runner). Syft makes an SBOM of a clean copy
 # of one commit; OSV-Scanner matches SBOMs against OSV database snapshots the runner keeps; Gitleaks looks for committed
-# secrets in a repository's history, which the runner hashes with the secret-hashing key before anything leaves it. It
-# sees the repos folder and the key read-only, holds no tokens, has no Docker socket and publishes no port; only `web`
-# reaches it. See docs/runbook.md, "Appsec scan runner" and "Secret scanning".
+# secrets in a repository's history, which the runner hashes with the secret-hashing key before anything leaves it;
+# Opengrep scans code with GitLab's SAST rules. It sees the repos folder and the key read-only, holds no tokens, has no
+# Docker socket and publishes no port; only `web` reaches it. See docs/runbook.md, "Appsec scan runner" and "Secret
+# scanning".
 #
 # Every image is pinned by digest, resolved from the tool's own registry. Docker uses the digest; the tag in front of
 # it says which release that is, for people and for Dependabot (a Dockerfile line cannot end in a comment). To move to
 # a new release, take the digest of its tag from the official registry, never from a mirror or fork:
 #   docker buildx imagetools inspect ghcr.io/anchore/syft:v1.57.2
-# and replace tag and digest together.
+# and replace tag and digest together. Downloads that are not images (Opengrep's binary, the rules) are pinned by the
+# SHA-256 their project publishes or by commit; see each one.
+
+# The platform being built for (amd64, arm64), set by BuildKit; picks the Opengrep binary below.
+ARG TARGETARCH
 
 # ---- scanner binaries, copied out of their official images (nothing runs from these images) ----
 # Syft v1.57.2, https://github.com/anchore/syft
@@ -18,6 +23,27 @@ FROM ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd
 FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde AS osv-scanner
 # Gitleaks v8.30.1, https://github.com/gitleaks/gitleaks (the current release on 2026-12-17)
 FROM ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f AS gitleaks
+
+# Opengrep v2.1.0, https://github.com/opengrep/opengrep (LGPL-2.1). It publishes no image: the release binary for the
+# platform is downloaded and checked against the SHA-256 GitHub records for that release asset. To upgrade, change the
+# version and both digests:
+#   gh api repos/opengrep/opengrep/releases/tags/<version> --jq '.assets[] | .name + " " + .digest'
+# Prefer a release that has been out a couple of weeks: a bad release is usually caught by then.
+FROM scratch AS opengrep-amd64
+ADD --chmod=0755 --checksum=sha256:d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974 https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86 /opengrep
+FROM scratch AS opengrep-arm64
+ADD --chmod=0755 --checksum=sha256:3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092 https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_aarch64 /opengrep
+FROM opengrep-${TARGETARCH} AS opengrep-binary
+
+# ---- rules, picked at build time (apps/scan-runner/rules/select-rules.mjs) ----
+# GitLab's SAST rules v2.10.3, https://gitlab.com/gitlab-org/security-products/sast-rules, fetched at that tag's commit
+# (a commit id cannot be moved the way a tag can). Only the MIT and LGPL-3.0 parts are kept; see select-rules.mjs. To
+# upgrade, put the new tag and its commit here and in the RUN line.
+# Node 24.24.0
+FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS rules
+ADD --keep-git-dir=false https://gitlab.com/gitlab-org/security-products/sast-rules.git#0b2d308160562fa28e2c6326f44bf03d3995c6e7 /src/sast-rules
+COPY apps/scan-runner/rules /src/gitlib-rules
+RUN node /src/gitlib-rules/select-rules.mjs /src/sast-rules /src/gitlib-rules /opt/scan-rules v2.10.3 0b2d308160562fa28e2c6326f44bf03d3995c6e7
 
 # ---- build ----
 # Node 24.24.0
@@ -43,7 +69,8 @@ ENV NODE_ENV=production \
     GITLIB_SCAN_RUNNER_PORT=4200 \
     GITLIB_SCAN_REPOS=/repos \
     GITLIB_SCAN_SCRATCH=/scratch \
-    GITLIB_SCAN_OSV_DB=/osv-db
+    GITLIB_SCAN_OSV_DB=/osv-db \
+    GITLIB_SCAN_RULES=/opt/scan-rules
 
 # git reads the commits; tar (to unpack them) is already in the base image.
 RUN apt-get update \
@@ -52,8 +79,12 @@ RUN apt-get update \
 
 COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=osv-scanner /osv-scanner /usr/local/bin/osv-scanner
+COPY --from=opengrep-binary /opengrep /usr/local/bin/opengrep
+# The rules, read-only to the runner.
+COPY --from=rules /opt/scan-rules /opt/scan-rules
 COPY --from=gitleaks /usr/bin/gitleaks /usr/local/bin/gitleaks
-RUN SYFT_CHECK_FOR_APP_UPDATE=false syft version && osv-scanner --version && gitleaks version && git --version && tar --version | head -1
+RUN SYFT_CHECK_FOR_APP_UPDATE=false syft version && osv-scanner --version && gitleaks version && git --version && tar --version | head -1 \
+    && opengrep --version
 
 # The runner's own unprivileged user. Not uid 1000, which owns the repos on a Linux host (the web container writes
 # them as 1000): the runner reads the repos but is never their owner.

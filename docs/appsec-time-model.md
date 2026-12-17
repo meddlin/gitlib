@@ -493,3 +493,39 @@ that only borrows the clone's objects, as a non-root user, with every capability
 filesystem; its JSON carries `Secret` and `Match` but no `Line` or `Fragment` (both are `json:"-"` or empty in git
 mode); `Fingerprint` is `commit:file:rule:line`; a bad revision is logged as `ERR [git] fatal: …` and the exit code is
 still 0 with an empty report.
+## As built (code findings: E9)
+
+Code scanning is built in `packages/appsec/src/findings` (the module is shared with infrastructure findings, E10) and
+`apps/scan-runner/src/code.ts`, as appsec migration 8. Where it adds to the sections above:
+
+- **Findings are stored once per content, like SBOMs.** A code scan's findings are normalised (sorted, every stored
+  field in a fixed form) and hashed: `finding_sets` (one row per content; key `sha256`, with the kind and the
+  normalisation version) and `finding_set_items` (the findings in hashed order: scanner, rule, file, lines and columns,
+  fingerprint, severity, the rule's title, and as JSON the rule's stable ids, CWE and OWASP ids and links). A tip that
+  moves without changing what is found adds an observation and nothing else. Never code: the runner sends where a rule
+  matched and a fingerprint of the matched lines, and drops Opengrep's matched text, its message (which can quote the
+  code), its metavariable values and the text of its errors before anything reaches `web`.
+- **Observations tie sets to commits:** `finding_observations` (key: copy, commit, kind) names the set, the scanners and
+  rules as they reported themselves, Opengrep's errors counted by kind, and the base commit with the files renamed
+  since it. The base is the copy's previous observation of the same kind (`newestFindingObservation`), then each
+  commit scanned in the pass. "Has commit X a code scan?" is asked across copies, as for SBOMs.
+- **A code scan is a `scan` recording** like an SBOM scan, with `scanner: "code"` in its detail and source
+  `opengrep <version> (<rules> <version>)` once it ends; its observation, set (when new) and rules are written in the
+  outcome's transaction. A failed one ends `failed` with `failure: "job" | "runner"` and the same retry rules as SBOM
+  scans. A runner that refuses the job type (built before code scanning) stops code scans for the rest of the pass
+  only.
+- **Rules are facts:** `scan_rules` (key: scanner, rule) records a rule the first time a scan reports it, with its
+  title, the rules version it came with and its stable ids (GitLab's mapping `primary_id`s). `rule_aliases` (key:
+  scanner, rule, alias_of; `retracted` withdraws one) says a rule is an older rule under a new id. A scan writes one
+  when a rule new to gitlib shares a stable id with a known rule first seen under rules of another version: a rename
+  by an upgrade, not a sibling. A person writes one with `gitlib appsec rules alias` (a `user` recording, source
+  `gitlib rules`). A pair ever recorded is never written again by a scan, so withdrawing one sticks.
+- **Code occurrences are content-keyed too:** (lineage, set, position), so a link is written once per finding of a
+  set, not per commit. `issue_links.commit_sha` holds the commit it was sorted at (the tip's, when it is there); its
+  parts hold the set, position, scanner, rule, file, anchor and line.
+- **The sorting rules** (`findings/sorting.ts`, version 1) take an occurrence's own issue when it is recorded;
+  otherwise the oldest issue whose own parts, or any of whose linked occurrences' parts, have a rule of the same alias
+  group, the same anchor (the fingerprint) and the same file or the file it was renamed from at its base. Occurrences
+  are sorted in the order their commits' scans were recorded, so a chain of renames (or a rename then a rule rename)
+  is followed through the links in between. `syncIssues` sorts dependency, secret, code and infrastructure occurrences
+  in one `job:issues` recording.

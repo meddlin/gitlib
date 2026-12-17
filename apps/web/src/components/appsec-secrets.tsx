@@ -10,7 +10,7 @@ import { Label } from "#/components/ui/label";
 import { NativeSelect } from "#/components/ui/native-select";
 import { Textarea } from "#/components/ui/textarea";
 import { RelativeTime } from "#/components/relative-time";
-import { actorText, History, IssueAge, ROTATION_TEXT, useAct } from "#/components/appsec-issues";
+import { actorText, History, IssueAge, ROTATION_TEXT, useAct } from "#/components/appsec-triage";
 import { setSecretRotation } from "#/server/appsec-issues";
 
 // Committed secrets on the Security page and a repository's Security tab (E8): one issue per secret across every

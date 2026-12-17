@@ -33,6 +33,16 @@ describe("parseJobRequest", () => {
     expect(parsed).toEqual({ ok: true, value: matchJob() });
   });
 
+  it("accepts a code job, with a base commit to follow renames from (dropped when it is the commit itself)", () => {
+    const code = { jobId: "code-1", type: "code", repo: { path: "octo/demo" }, commit: SHA1 };
+    expect(parseJobRequest(code)).toEqual({ ok: true, value: code });
+    expect(parseJobRequest({ ...code, base: SHA256 })).toEqual({ ok: true, value: { ...code, base: SHA256 } });
+    expect(parseJobRequest({ ...code, base: SHA1 })).toEqual({ ok: true, value: code });
+    expect(parseJobRequest({ ...code, base: "HEAD~1" }).ok).toBe(false);
+    expect(parseJobRequest({ ...code, repo: { path: "../x" } }).ok).toBe(false);
+    expect(parseJobRequest({ ...code, commit: "main" }).ok).toBe(false);
+  });
+
   it("drops fields it does not know", () => {
     const parsed = parseJobRequest({ ...sbomJob(), extra: "x", repo: { path: "octo/demo", other: 1 } });
     expect(parsed).toEqual({ ok: true, value: sbomJob() });
@@ -141,6 +151,7 @@ describe("loadConfig", () => {
       reposDir: "/repos",
       scratchDir: "/scratch",
       osvDbDir: "/osv-db",
+      rulesDir: "/opt/scan-rules",
       refreshHours: 24,
       jobTimeoutSeconds: 900,
       maxOutputBytes: 64 * 1024 * 1024,

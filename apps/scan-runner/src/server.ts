@@ -10,6 +10,8 @@ export interface ServerDeps {
   jobs: JobQueue;
   osv: { status(): OsvStatus; refresh(): void };
   tools(): Promise<HealthResponse["tools"]>;
+  /** The rules each scanner runs with. */
+  rules?(): NonNullable<HealthResponse["rules"]>;
   /** Whether the secret-hashing key can be read now, and its id. */
   secretKey(): Promise<SecretKeyStatus>;
   maxRequestBytes: number;
@@ -40,6 +42,7 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
       queued: jobs.queued(),
       tools: await deps.tools(),
       osv: deps.osv.status(),
+      ...(deps.rules ? { rules: deps.rules() } : {}),
       secretKey: await deps.secretKey(),
     };
     return sendJson(res, 200, body);

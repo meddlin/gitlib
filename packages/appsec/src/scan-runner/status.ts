@@ -38,7 +38,7 @@ export type ScanRunnerCheck =
     }
   | { reachable: false; error: string };
 
-const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner", gitleaks: "Gitleaks" };
+const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner", gitleaks: "Gitleaks", opengrep: "Opengrep" };
 
 /** The words for a runner built before secret scanning. */
 export const RUNNER_WITHOUT_SECRETS =
@@ -57,6 +57,11 @@ export function healthProblems(health: HealthResponse, options: HealthProblemOpt
   const problems: string[] = [];
   for (const [key, name] of Object.entries(TOOL_NAMES) as [keyof HealthResponse["tools"], string][]) {
     if (health.tools[key] === null) problems.push(`${name} could not be run in the scan runner.`);
+  }
+  if (health.tools.opengrep === undefined) {
+    problems.push("The scan runner was built before code scanning: rebuild it (scripts/deploy.sh does) to scan code.");
+  } else if (health.rules?.code === null) {
+    problems.push("The scan runner's image has no code rules, so code scans fail: rebuild it.");
   }
   if (health.tools.gitleaks === undefined || !health.secretKey) {
     problems.push(RUNNER_WITHOUT_SECRETS);

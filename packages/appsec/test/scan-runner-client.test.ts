@@ -17,7 +17,7 @@ import {
   type MatchJobRequest,
   type SbomJobRequest,
 } from "../src/index.js";
-import { COMMIT, FakeScanRunner, HEALTH, MATCH_RESULT, OSV_STATUS, SBOM_RESULT } from "./scan-runner-fixtures.js";
+import { CODE_RESULT, COMMIT, FakeScanRunner, HEALTH, MATCH_RESULT, OSV_STATUS, SBOM_RESULT } from "./scan-runner-fixtures.js";
 
 interface Seen {
   url: string;
@@ -204,6 +204,41 @@ describe("parsers", () => {
     expect(parseJobResult({ ...MATCH_RESULT, databases: [{ ...MATCH_RESULT.databases[0], feedNewest: null }] })).toMatchObject({ databases: [{ feedNewest: null }] });
     expect(parseJobResult({ ...SBOM_RESULT, sbom: { bomFormat: "SPDX" } })).toBeNull();
   });
+
+  it("read a code result, and refuse one whose findings carry a bad path, fingerprint or severity", () => {
+    const finding = {
+      rule: "javascript_eval_rule-eval-with-expression",
+      ruleAliases: ["eslint.detect-eval-with-expression"],
+      title: "Eval injection",
+      severity: "high",
+      file: "src/app.js",
+      startLine: 4,
+      endLine: 4,
+      startColumn: 1,
+      endColumn: 9,
+      fingerprint: "a".repeat(64),
+      cwe: ["CWE-95"],
+      owasp: [],
+      references: [],
+    };
+    const result = { ...CODE_RESULT, findings: [finding], base: COMMIT, renames: [{ from: "a.js", to: "b.js" }], errors: { "Syntax error": 2 } };
+    expect(parseJobResult(result)).toEqual(result);
+    expect(parseJobResult({ ...CODE_RESULT })).toEqual(CODE_RESULT);
+    // Extra fields a newer runner sends are dropped, never kept: a field could carry code.
+    expect(parseJobResult({ ...result, findings: [{ ...finding, lines: "eval(x)" }] })).toEqual(result);
+    for (const bad of [{ file: "../etc/passwd" }, { file: "/abs" }, { fingerprint: "xyz" }, { severity: "urgent" }, { startLine: -1 }]) {
+      expect(parseJobResult({ ...result, findings: [{ ...finding, ...bad }] })).toBeNull();
+    }
+    expect(parseJobResult({ ...result, renames: [{ from: 1 }] })).toBeNull();
+    expect(parseJobResult({ ...result, errors: { x: -1 } })).toBeNull();
+  });
+
+  it("read the tools and rules a runner reports, and a runner built before code scanning", () => {
+    expect(parseHealth(HEALTH)).toEqual(HEALTH);
+    const { opengrep: _opengrep, ...oldTools } = HEALTH.tools;
+    const { rules: _rules, ...old } = HEALTH;
+    expect(parseHealth({ ...old, tools: oldTools })).toEqual({ ...old, tools: oldTools });
+  });
 });
 
 describe("runScanJob", () => {
@@ -356,6 +391,7 @@ describe("checkScanRunner", () => {
     });
     expect(problems).toEqual([
       "Syft could not be run in the scan runner.",
+      "The scan runner was built before code scanning: rebuild it (scripts/deploy.sh does) to scan code.",
       "The OSV database for npm could not be refreshed (HTTP 503); the previous snapshot is still used.",
       "The OSV database for Go could not be downloaded: HTTP 404",
       "No OSV database yet for PyPI, Maven (downloading now); packages from them are reported as unchecked until one arrives.",

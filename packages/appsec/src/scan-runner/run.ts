@@ -3,6 +3,8 @@
 import path from "node:path";
 import {
   isSafeRepoPath,
+  type CodeJobRequest,
+  type CodeResult,
   type DoneEvent,
   type JobRequest,
   type JobResult,
@@ -56,6 +58,7 @@ const CANCEL_TIMEOUT_MS = 5_000;
  */
 export async function runScanJob(runner: ScanRunner, request: SbomJobRequest, options?: RunScanJobOptions): Promise<SbomResult>;
 export async function runScanJob(runner: ScanRunner, request: MatchJobRequest, options?: RunScanJobOptions): Promise<MatchResult>;
+export async function runScanJob(runner: ScanRunner, request: CodeJobRequest, options?: RunScanJobOptions): Promise<CodeResult>;
 export async function runScanJob(runner: ScanRunner, request: SecretsJobRequest, options?: RunScanJobOptions): Promise<SecretsResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options?: RunScanJobOptions): Promise<JobResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options: RunScanJobOptions = {}): Promise<JobResult> {

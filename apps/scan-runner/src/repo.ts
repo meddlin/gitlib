@@ -190,6 +190,38 @@ export class Git {
   }
 
   /**
+   * The files renamed between `base` and `commit` (git's rename detection, as `git diff -M` does it), read through a
+   * scratch repository of the runner's own under `workDir` like `copyCommit`'s, so no config of the repository applies.
+   * Null when the repository does not have `base` (its history was rewritten, say). Throws RepoError when it does not
+   * have `commit`.
+   */
+  async renames(repo: RepoRef, base: string, commit: string, workDir: string, signal: AbortSignal): Promise<{ from: string; to: string }[] | null> {
+    const gitDir = join(workDir, "git-renames");
+    try {
+      await this.scratchRepo(repo, workDir, signal, "git-renames");
+      if (!(await this.hasCommit(gitDir, commit, workDir, signal))) throw new RepoError(`Commit ${commit} is not in ${repo.path}`);
+      if (!(await this.hasCommit(gitDir, base, workDir, signal))) return null;
+      // Plumbing: no external diff drivers or text conversion run, whatever the commits' attributes say.
+      const out = await this.git([`--git-dir=${gitDir}`, "diff-tree", "-r", "-z", "--find-renames", "--name-status", "--no-ext-diff", "--no-textconv", base, commit], {
+        signal,
+        cwd: workDir,
+      });
+      return parseRenames(out);
+    } finally {
+      await rm(gitDir, { recursive: true, force: true });
+    }
+  }
+
+  private async hasCommit(gitDir: string, commit: string, cwd: string, signal: AbortSignal): Promise<boolean> {
+    try {
+      return (await this.git([`--git-dir=${gitDir}`, "cat-file", "-t", commit], { signal, cwd })).trim() === "commit";
+    } catch (error) {
+      if (error instanceof Stopped) throw error;
+      return false;
+    }
+  }
+
+  /**
    * Gets the history of `repo` ready for a scanner that reads it through git (Gitleaks): a scratch bare repository under
    * `workDir` that borrows the objects and has no config, hooks or attributes of the repository's, and checks the
    * commits asked for. Throws RepoError when one of `include` is not a commit of the repository; excluded commits it
@@ -230,8 +262,8 @@ export class Git {
    * A bare repository of the runner's own under `workDir` that borrows the objects of `repo` (objects/info/alternates)
    * and has none of its config. Its own info/attributes switch off everything the repository's attributes could do.
    */
-  private async scratchRepo(repo: RepoRef, workDir: string, signal: AbortSignal): Promise<string> {
-    const gitDir = join(workDir, "git");
+  private async scratchRepo(repo: RepoRef, workDir: string, signal: AbortSignal, name = "git"): Promise<string> {
+    const gitDir = join(workDir, name);
     await this.git(["init", "--quiet", "--bare", `--object-format=${repo.objectFormat}`, gitDir], { signal, cwd: workDir });
     await writeFile(join(gitDir, "objects", "info", "alternates"), `${join(repo.commonDir, "objects")}\n`);
     await mkdir(join(gitDir, "info"), { recursive: true });
@@ -353,6 +385,24 @@ export class Git {
     this.homeDir ??= mkdtemp(join(tmpdir(), "scan-runner-git-home-"));
     return this.homeDir;
   }
+}
+
+/** The renames in `git diff-tree -z --name-status` output: `R<score>\0<from>\0<to>\0`, other entries skipped. */
+export function parseRenames(out: string): { from: string; to: string }[] {
+  const fields = out.split("\0");
+  const renames: { from: string; to: string }[] = [];
+  for (let i = 0; i < fields.length; ) {
+    const status = fields[i] ?? "";
+    if (status === "") {
+      i++;
+      continue;
+    }
+    // Renames and copies name two paths; every other status names one.
+    const paths = status.startsWith("R") || status.startsWith("C") ? 2 : 1;
+    if (status.startsWith("R") && fields[i + 1] && fields[i + 2]) renames.push({ from: fields[i + 1]!, to: fields[i + 2]! });
+    i += 1 + paths;
+  }
+  return renames;
 }
 
 export function isInside(parent: string, child: string): boolean {
