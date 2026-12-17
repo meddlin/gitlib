@@ -89,6 +89,7 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
         ["Syft", tools.syft],
         ["OSV-Scanner", tools.osvScanner],
         ["Opengrep", tools.opengrep ?? null],
+        ["Trivy", tools.trivy ?? null],
         ["git", tools.git],
       ]
         .filter((entry): entry is [string, string] => entry[1] !== null)
@@ -107,6 +108,7 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
       </p>
       {status.osv ? <p className="text-muted-foreground">{queueAndSnapshots(status, status.osv)}</p> : null}
       {status.codeRules ? <p className="text-muted-foreground">Code rules: {status.codeRules}.</p> : null}
+      {status.composeRules ? <p className="text-muted-foreground">Compose rules: {status.composeRules}; other configuration: Trivy's built-in checks.</p> : null}
       {status.problems.length > 0 ? (
         <ul className="list-disc pl-5 text-amber-700 dark:text-amber-400">
           {status.problems.map((problem) => (

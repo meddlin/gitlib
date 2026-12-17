@@ -7,7 +7,7 @@ import type { SQLInputValue } from "node:sqlite";
 import type { DatabaseSync } from "node:sqlite";
 import type { Actor, AppsecDatabase, FactWriter } from "../db/database.js";
 import { readAsOf } from "../db/facts.js";
-import type { CodeResult, FindingSeverity, Rename, RulesInfo, ToolInfo } from "../scan-runner/contract.js";
+import type { CodeResult, FindingSeverity, InfrastructureResult, Rename, RulesInfo, ToolInfo } from "../scan-runner/contract.js";
 import { FINDING_OBSERVATIONS, FINDING_SET_ITEMS, FINDING_SETS, RULE_ALIASES, SCAN_RULES, type FindingKind } from "./schema.js";
 
 /** A rule alias that cannot be recorded or withdrawn as asked. */
@@ -122,6 +122,31 @@ export function codeFindings(result: Pick<CodeResult, "tool" | "findings">): Sto
     severity: finding.severity,
     title: finding.title,
     detail: { ruleAliases: finding.ruleAliases, cwe: finding.cwe, owasp: finding.owasp, references: finding.references },
+  }));
+}
+
+/** An infrastructure scan's findings as gitlib stores them. */
+export function infrastructureFindings(result: Pick<InfrastructureResult, "findings">): StoredFinding[] {
+  return result.findings.map((finding) => ({
+    scanner: finding.scanner,
+    rule: finding.rule,
+    file: finding.file,
+    startLine: finding.startLine,
+    endLine: finding.endLine,
+    startColumn: null,
+    endColumn: null,
+    fingerprint: finding.fingerprint,
+    resource: finding.resource,
+    severity: finding.severity,
+    title: finding.title,
+    detail: {
+      ruleAliases: finding.ruleAliases,
+      cwe: [],
+      owasp: [],
+      references: finding.references,
+      type: finding.type,
+      ...(finding.description ? { description: finding.description } : {}),
+    },
   }));
 }
 

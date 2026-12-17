@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CodeResult, HealthResponse, JobEvent, JobRequest, MatchResult, OsvStatus, SbomResult } from "../src/contract.js";
+import type { CodeResult, HealthResponse, ImageResult, InfrastructureResult, JobEvent, JobRequest, MatchResult, OsvStatus, SbomResult } from "../src/contract.js";
 import { JobQueue, type JobContext, type JobHandlers } from "../src/jobs.js";
 import { createRunnerServer } from "../src/server.js";
 import { cleanTemps, tempDir } from "./helpers.js";
@@ -39,6 +39,12 @@ class Handlers implements JobHandlers {
   }
   async code(request: Extract<JobRequest, { type: "code" }>): Promise<CodeResult> {
     throw new Error(`no rules for ${request.jobId}`);
+  }
+  async infrastructure(request: Extract<JobRequest, { type: "infrastructure" }>): Promise<InfrastructureResult> {
+    throw new Error(`no trivy for ${request.jobId}`);
+  }
+  async image(request: Extract<JobRequest, { type: "image" }>): Promise<ImageResult> {
+    throw new Error(`no registry for ${request.jobId}`);
   }
 }
 

@@ -6,6 +6,10 @@ import {
   type CodeJobRequest,
   type CodeResult,
   type DoneEvent,
+  type ImageJobRequest,
+  type ImageResult,
+  type InfrastructureJobRequest,
+  type InfrastructureResult,
   type JobRequest,
   type JobResult,
   type MatchJobRequest,
@@ -57,6 +61,8 @@ const CANCEL_TIMEOUT_MS = 5_000;
 export async function runScanJob(runner: ScanRunner, request: SbomJobRequest, options?: RunScanJobOptions): Promise<SbomResult>;
 export async function runScanJob(runner: ScanRunner, request: MatchJobRequest, options?: RunScanJobOptions): Promise<MatchResult>;
 export async function runScanJob(runner: ScanRunner, request: CodeJobRequest, options?: RunScanJobOptions): Promise<CodeResult>;
+export async function runScanJob(runner: ScanRunner, request: InfrastructureJobRequest, options?: RunScanJobOptions): Promise<InfrastructureResult>;
+export async function runScanJob(runner: ScanRunner, request: ImageJobRequest, options?: RunScanJobOptions): Promise<ImageResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options?: RunScanJobOptions): Promise<JobResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options: RunScanJobOptions = {}): Promise<JobResult> {
   const { signal, onLog } = options;

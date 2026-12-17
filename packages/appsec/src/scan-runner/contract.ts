@@ -7,7 +7,7 @@
 // are added as new members of JOB_TYPES, JobRequest and JobResult; the existing shapes stay as they are, so a web side
 // built against this file keeps working. A runner built before a type existed answers its requests with 400.
 
-export const JOB_TYPES = ["sbom", "match", "code"] as const;
+export const JOB_TYPES = ["sbom", "match", "code", "infrastructure", "image"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -56,7 +56,39 @@ export interface CodeJobRequest extends JobRequestBase {
   base?: string;
 }
 
-export type JobRequest = SbomJobRequest | MatchJobRequest | CodeJobRequest;
+/**
+ * Scan the infrastructure configuration of one commit (Dockerfiles, Kubernetes, Terraform, Helm, CloudFormation and
+ * other files Trivy knows, and Compose files with gitlib's own rules), and list the base images its Dockerfiles name.
+ * Like a code job: from a clean copy, and only where each finding is, never the configuration itself.
+ */
+export interface InfrastructureJobRequest extends JobRequestBase {
+  type: "infrastructure";
+  repo: { path: string };
+  commit: string;
+  /** As for a code job: the copy's previous infrastructure scan, to follow renamed files. */
+  base?: string;
+}
+
+/**
+ * Make an SBOM of a container image pulled from its registry, with Syft's own registry client (no Docker daemon, no
+ * credentials: public images only). The runner first resolves `reference` to the manifest digest for `platform`, and
+ * makes no SBOM when that digest is in `knownDigests` (gitlib has its SBOM) or the image is larger than `maxBytes`.
+ */
+export interface ImageJobRequest extends JobRequestBase {
+  type: "image";
+  /** The image's repository with its registry, e.g. "docker.io/library/node" (`imageName` normalises one). */
+  image: string;
+  /** A tag ("24.24.0-slim") or a digest ("sha256:…"). */
+  reference: string;
+  /** e.g. "linux/amd64". */
+  platform: string;
+  /** Images whose layers and config add up to more than this many bytes (compressed) get no SBOM. */
+  maxBytes: number;
+  /** Platform manifest digests gitlib already has an SBOM of. */
+  knownDigests: string[];
+}
+
+export type JobRequest = SbomJobRequest | MatchJobRequest | CodeJobRequest | InfrastructureJobRequest | ImageJobRequest;
 
 /** A CycloneDX JSON document. Only `bomFormat` is checked; the rest is passed to the scanner as it is. */
 export type CycloneDxDocument = { bomFormat: "CycloneDX" } & Record<string, unknown>;
@@ -226,7 +258,113 @@ export interface CodeResult {
   finishedAt: string;
 }
 
-export type JobResult = SbomResult | MatchResult | CodeResult;
+/**
+ * Where a check failed in one commit's configuration. As for code findings, never the configuration's text, and never
+ * the scanner's message about the finding, which quotes names and values from the file; only the check's own title and
+ * description.
+ */
+export interface InfrastructureFinding {
+  /** `trivy`, or `opengrep` for gitlib's Compose rules. */
+  scanner: string;
+  /** Trivy's check id ("DS-0002", "KSV-0017", "AWS-0086") or the Compose rule's id. */
+  rule: string;
+  /** Other ids of the same check: Trivy's check namespace ("builtin.dockerfile.DS002"), a Compose rule's old ids. */
+  ruleAliases: string[];
+  title: string;
+  /** What the check is about, in its own words; null when it has none. */
+  description: string | null;
+  severity: FindingSeverity;
+  /** The kind of configuration: "dockerfile", "kubernetes", "terraform", "cloudformation", "helm", "compose", … */
+  type: string;
+  file: string;
+  /** The resource the scanner names (a Terraform resource, a Compose service), or null. */
+  resource: string | null;
+  /** The lines it flags, 1-based; null for a check about the file as a whole (a Dockerfile with no USER). */
+  startLine: number | null;
+  endLine: number | null;
+  /** As for code findings, over the flagged lines; null when there are none. */
+  fingerprint: string | null;
+  references: string[];
+}
+
+/** A base image a Dockerfile's `FROM` names, as written once build arguments with defaults are filled in. */
+export interface BaseImage {
+  /** The Dockerfile, as a repository path. */
+  file: string;
+  /** The `FROM` line. */
+  line: number;
+  /** 0 for the first stage. */
+  stage: number;
+  /** The stage's `AS` name, or null. */
+  alias: string | null;
+  /** The repository with its registry, normalised: "docker.io/library/node". */
+  image: string;
+  tag: string | null;
+  /** "sha256:…" when the Dockerfile pins one. */
+  digest: string | null;
+  /** `--platform`, when given and fully written out. */
+  platform: string | null;
+  /** The last stage: what the Dockerfile builds. */
+  final: boolean;
+}
+
+/** A `FROM` the runner could not turn into an image: a build argument with no default, say. */
+export interface UnresolvedImage {
+  file: string;
+  line: number;
+  reason: string;
+}
+
+export interface InfrastructureResult {
+  jobId: string;
+  type: "infrastructure";
+  repo: { path: string };
+  commit: string;
+  /** Trivy, and Opengrep when it ran gitlib's Compose rules. */
+  tools: ToolInfo[];
+  /** The Compose rules, when the image has them. Trivy's checks are those of its version. */
+  rules: RulesInfo | null;
+  findings: InfrastructureFinding[];
+  baseImages: BaseImage[];
+  unresolvedImages: UnresolvedImage[];
+  /** Errors the scanners reported, counted by kind; never their text. */
+  errors: Record<string, number>;
+  base: string | null;
+  renames: Rename[] | null;
+  skippedSymlinks: number;
+  startedAt: string;
+  finishedAt: string;
+}
+
+/**
+ * - `sbom`: the image was pulled and `sbom` is its SBOM;
+ * - `known`: its digest is one of `knownDigests`;
+ * - `too-large`: it is larger than `maxBytes`.
+ */
+export type ImageOutcome = "sbom" | "known" | "too-large";
+
+export interface ImageResult {
+  jobId: string;
+  type: "image";
+  image: string;
+  reference: string;
+  platform: string;
+  /** The platform's manifest digest the reference resolved to. */
+  digest: string;
+  /** The image index (multi-platform list) the platform's manifest was picked from, when there was one. */
+  indexDigest: string | null;
+  /** Config and layers, compressed, as the manifest gives them. */
+  sizeBytes: number;
+  outcome: ImageOutcome;
+  /** Syft, when it ran. */
+  tool: ToolInfo | null;
+  /** Syft's CycloneDX SBOM of the image's file system, when `outcome` is `sbom`. */
+  sbom: CycloneDxDocument | null;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export type JobResult = SbomResult | MatchResult | CodeResult | InfrastructureResult | ImageResult;
 
 export interface JobStatus {
   jobId: string;
@@ -273,17 +411,22 @@ export interface HealthResponse {
   queued: number;
   /**
    * Each tool's version, or null if it could not be run. `opengrep` is missing from runners built before code
-   * scanning.
+   * scanning, `trivy` from those built before infrastructure scanning.
    */
-  tools: { git: string | null; syft: string | null; osvScanner: string | null; opengrep?: string | null };
-  /** The rules each scanner runs with. Missing from runners built before code scanning. */
-  rules?: { code: RulesInfo | null };
+  tools: { git: string | null; syft: string | null; osvScanner: string | null; opengrep?: string | null; trivy?: string | null };
+  /** The rules each scanner runs with. Missing from runners built before code scanning; `compose` before infrastructure. */
+  rules?: { code: RulesInfo | null; compose?: RulesInfo | null };
   osv: OsvStatus;
 }
 
 // ---- validation ----
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** A registry host (with an optional port) then a repository path, lowercase, as OCI names them. */
+const IMAGE_NAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?(\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+$/;
+const IMAGE_TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/;
+const PLATFORM = /^[a-z0-9]+\/[a-z0-9_]+(\/[a-z0-9]+)?$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -339,6 +482,28 @@ export function parseJobRequest(input: unknown): Parsed<JobRequest> {
     if (!isCommitId(commit)) return fail("commit must be a full commit id: 40 or 64 lowercase hex characters");
     if (since !== undefined && since !== null && !isCommitId(since)) return fail("base must be a full commit id");
     return { ok: true, value: { ...base, type, repo: { path: repo.path }, commit, ...(isCommitId(since) && since !== commit ? { base: since } : {}) } };
+  }
+
+  if (type === "infrastructure") {
+    const { repo, commit, base: since } = input;
+    if (!isRecord(repo) || !isSafeRepoPath(repo.path)) {
+      return fail('repo.path must be a path inside the repos folder, like "owner/name" (no "..", no leading "/")');
+    }
+    if (!isCommitId(commit)) return fail("commit must be a full commit id: 40 or 64 lowercase hex characters");
+    if (since !== undefined && since !== null && !isCommitId(since)) return fail("base must be a full commit id");
+    return { ok: true, value: { ...base, type, repo: { path: repo.path }, commit, ...(isCommitId(since) && since !== commit ? { base: since } : {}) } };
+  }
+
+  if (type === "image") {
+    const { image, reference, platform, maxBytes, knownDigests } = input;
+    if (typeof image !== "string" || !IMAGE_NAME.test(image)) return fail('image must be a repository with its registry, like "docker.io/library/node"');
+    if (typeof reference !== "string" || !(IMAGE_TAG.test(reference) || IMAGE_DIGEST.test(reference))) return fail("reference must be a tag or a sha256: digest");
+    if (typeof platform !== "string" || !PLATFORM.test(platform)) return fail('platform must be like "linux/amd64" or "linux/arm64/v8"');
+    if (typeof maxBytes !== "number" || !Number.isInteger(maxBytes) || maxBytes < 1) return fail("maxBytes must be a positive whole number");
+    if (!Array.isArray(knownDigests) || knownDigests.length > 1000 || !knownDigests.every((digest) => typeof digest === "string" && IMAGE_DIGEST.test(digest))) {
+      return fail("knownDigests must be a list of sha256: digests");
+    }
+    return { ok: true, value: { ...base, type, image, reference, platform, maxBytes, knownDigests: [...new Set(knownDigests as string[])] } };
   }
 
   if (type === "sbom") {

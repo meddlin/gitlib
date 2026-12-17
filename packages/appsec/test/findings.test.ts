@@ -91,10 +91,10 @@ describe("code findings", () => {
 
     const scans = scanAttemptsOf(fx.db, copy!).filter((attempt) => attempt.scanner === "code");
     expect(scans).toEqual([expect.objectContaining({ commit: tip, outcome: "ok", source: "opengrep 2.1.0 (gitlab-sast-rules v2.10.3)", findings: 3 })]);
-    expect(fx.rows(FINDING_OBSERVATIONS.table)).toEqual([
+    expect(fx.rows(FINDING_OBSERVATIONS.table).filter((row) => row.kind === "code")).toEqual([
       expect.objectContaining({ copy, commit_sha: tip, kind: "code", base_commit: null, renames: null, tools: JSON.stringify([{ name: "opengrep", version: "2.1.0" }]) }),
     ]);
-    expect(fx.rows("finding_sets")).toEqual([expect.objectContaining({ kind: "code", finding_count: 3 })]);
+    expect(fx.rows("finding_sets").filter((row) => row.kind === "code")).toEqual([expect.objectContaining({ kind: "code", finding_count: 3 })]);
     expect(fx.rows("scan_rules").map((row) => row.rule)).toEqual(["python_crypto_rule-hash-md5", EVAL]);
 
     const view = copyFindingIssues(fx.ctx(), copy!, "code");
@@ -149,7 +149,10 @@ describe("code findings", () => {
     const renamed = commitFiles(repo, {}, "rename");
     fx.code.set(renamed, [finding({ file: "src/server.js", startLine: 3, endLine: 3 })]);
     await runScanPass(fx.scanCtx(), { trigger: "schedule" });
-    expect(fx.rows(FINDING_OBSERVATIONS.table).at(-1)).toMatchObject({ base_commit: moved, renames: JSON.stringify([{ from: "src/app.js", to: "src/server.js" }]) });
+    expect(fx.rows(FINDING_OBSERVATIONS.table).filter((row) => row.kind === "code").at(-1)).toMatchObject({
+      base_commit: moved,
+      renames: JSON.stringify([{ from: "src/app.js", to: "src/server.js" }]),
+    });
     view = copyFindingIssues(fx.ctx(), copy!, "code");
     expect(view.issues.map((each) => [each.issue, each.file, each.firstFile])).toEqual([[issue!.issue, "src/server.js", "src/app.js"]]);
 

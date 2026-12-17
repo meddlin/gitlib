@@ -19,6 +19,7 @@ import {
   withdrawStatement,
   FINDING_KINDS,
   findingIssueDetail,
+  imageSettingsFromEnv,
   isFindingKind,
   recordRuleAlias,
   ruleAliases,
@@ -209,6 +210,12 @@ function scanEventLine(event: ScanEvent): string {
         ? `  ${refNames(event.refs)} @ ${short(event.commit)}: ${what}: ${plural(event.findings ?? 0, "finding")}`
         : `  ${refNames(event.refs)} @ ${short(event.commit)}: ${what} failed: ${event.error}`;
     }
+    case "image": {
+      const ref = `${event.image}${event.reference.startsWith("sha256:") ? "@" : ":"}${event.reference}`;
+      if (event.outcome === "failed") return `  base image ${ref}: failed: ${event.error}`;
+      const words = { sbom: "SBOM made", known: "already has an SBOM", "too-large": "larger than the limit, not pulled" }[event.outcome];
+      return `  base image ${ref} (${event.platform}): ${event.digest ? digest(event.digest.slice(7)) : ""} ${words}`;
+    }
     case "match":
       return event.outcome === "failed"
         ? `  matching ${digest(event.sbom)} failed: ${event.error}`
@@ -253,6 +260,27 @@ export function renderScanResults(results: CopyScanResults): string {
     } else if (commit.lastAttempt?.outcome === "failed") {
       lines.push(`  last scan failed ${commit.lastAttempt.endedAt ?? commit.lastAttempt.startedAt}: ${commit.lastAttempt.reason}`);
     }
+    for (const [what, scan] of [
+      ["code", commit.code],
+      ["configuration", commit.infrastructure],
+    ] as const) {
+      if (scan.observation) {
+        const tools = scan.observation.tools.map((tool) => `${tool.name} ${tool.version}`).join(", ");
+        lines.push(`  ${what} scanned ${scan.observation.recordedAt} by ${tools}: ${plural(scan.findings ?? 0, "finding")}`);
+      } else if (scan.lastAttempt?.outcome === "failed") {
+        lines.push(`  ${what} scan failed ${scan.lastAttempt.endedAt ?? scan.lastAttempt.startedAt}: ${scan.lastAttempt.reason}`);
+      }
+    }
+    for (const image of commit.images) {
+      const named = `${image.image}${image.digest ? `@${image.digest}` : `:${image.tag}`}`;
+      const state = image.failure
+        ? `could not be resolved: ${image.failure.error}`
+        : image.resolution
+          ? `${image.resolution.outcome === "too-large" ? "over the size limit, not pulled" : "resolved"} to ${image.resolution.digest} (${image.resolvedFor})${image.sbom ? `, SBOM ${digest(image.sbom.sbom)}` : ""}`
+          : "not resolved yet";
+      lines.push(`  base image ${named} (${image.file}:${image.line}): ${state}`);
+    }
+    for (const image of commit.unresolvedImages) lines.push(`  base image in ${image.file}:${image.line}: ${image.reason}`);
     if (commit.match) {
       lines.push(`  matched ${commit.match.recordedAt} by ${commit.match.matcher.name} ${commit.match.matcher.version} against OSV databases ${digest(commit.match.databasesSha256)}`);
       for (const db of commit.match.databases) lines.push(`    ${db.ecosystem}: ${digest(db.sha256)}, downloaded ${db.downloadedAt}`);
@@ -584,6 +612,7 @@ export async function runAppsecCommand(
     ...ctx,
     runner: options.scanRunner ?? new ScanRunnerClient(scanRunnerUrlFromEnv(env).url),
     reposDir: scanReposDirFromEnv(env),
+    images: imageSettingsFromEnv(env),
   });
   switch (invocation.name) {
     case "appsec-watch-add": {

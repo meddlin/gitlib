@@ -12,9 +12,11 @@ export interface ScanRunnerStatusView {
   /** Why it could not be reached; null when it could. */
   error: string | null;
   /** Each tool's version, or null when it could not be run. Null when the runner was not reached. */
-  tools: { git: string | null; syft: string | null; osvScanner: string | null; opengrep?: string | null } | null;
-  /** The rules code scans run with, e.g. "gitlab-sast-rules v2.10.3 (386 rules)"; null when the runner has none. */
+  tools: { git: string | null; syft: string | null; osvScanner: string | null; opengrep?: string | null; trivy?: string | null } | null;
+  /** The rules code scans run with, e.g. "gitlab-sast-rules v2.10.3 (413 rules)"; null when the runner has none. */
   codeRules?: string | null;
+  /** gitlib's Compose rules, e.g. "gitlib-compose-rules 1 (6 rules)"; null when the runner has none. */
+  composeRules?: string | null;
   /** OSV database snapshots: how many ecosystems have one, of those the runner keeps. */
   osv: { ready: number; total: number; refreshing: boolean } | null;
   running: string | null;
@@ -78,5 +80,8 @@ export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: 
     queued: health.queued,
     problems,
     ...(health.rules ? { codeRules: health.rules.code ? `${health.rules.code.name} ${health.rules.code.version} (${health.rules.code.count} rules)` : null } : {}),
+    ...(health.rules?.compose !== undefined
+      ? { composeRules: health.rules.compose ? `${health.rules.compose.name} ${health.rules.compose.version} (${health.rules.compose.count} rules)` : null }
+      : {}),
   };
 }

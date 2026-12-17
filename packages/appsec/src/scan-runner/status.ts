@@ -38,7 +38,7 @@ export type ScanRunnerCheck =
     }
   | { reachable: false; error: string };
 
-const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner", opengrep: "Opengrep" };
+const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner", opengrep: "Opengrep", trivy: "Trivy" };
 
 /** What in a health report keeps some scans from working. */
 export function healthProblems(health: HealthResponse): string[] {
@@ -50,6 +50,9 @@ export function healthProblems(health: HealthResponse): string[] {
     problems.push("The scan runner was built before code scanning: rebuild it (scripts/deploy.sh does) to scan code.");
   } else if (health.rules?.code === null) {
     problems.push("The scan runner's image has no code rules, so code scans fail: rebuild it.");
+  }
+  if (health.tools.opengrep !== undefined && health.tools.trivy === undefined) {
+    problems.push("The scan runner was built before infrastructure scanning: rebuild it (scripts/deploy.sh does) to scan configuration and base images.");
   }
   const failed = health.osv.ecosystems.filter((item) => item.lastError);
   for (const item of failed) {

@@ -486,3 +486,29 @@ Code scanning is built in `packages/appsec/src/findings` (the module is shared w
   are sorted in the order their commits' scans were recorded, so a chain of renames (or a rename then a rule rename)
   is followed through the links in between. `syncIssues` sorts dependency, code and infrastructure occurrences in one
   `job:issues` recording.
+
+## As built (infrastructure and base images: E10)
+
+Infrastructure scanning uses the code-findings tables (kind `infrastructure`); base images add appsec migration 8
+(`packages/appsec/src/images`). Where they add to the sections above:
+
+- **An infrastructure scan is a `scan` recording** with `scanner: "infrastructure"`, source `trivy <version>, opengrep
+  <version> (gitlib-compose-rules <version>)`. Its observation, set and rules are written as for code. Trivy's check
+  ids are the rules; their `Namespace` (`builtin.dockerfile.DS002`) is the stable id that joins a renamed check
+  through a rule alias. Trivy's checks have no version of their own: `scan_rules.rules_version` is Trivy's.
+- **`dockerfile_images`** (key: copy, commit) is written in the same transaction: the base images the commit's
+  Dockerfiles name, as JSON (file, line, stage, alias, normalised image, tag, digest, platform, final), and the FROMs
+  that need a build argument with no default. A commit's images are read across copies, newest scan first.
+- **`image_resolutions`** (key: image, reference, platform): what a lookup found, `ok` (the platform's manifest digest,
+  the index digest, the size) or `too-large`, or `failed` with the registry's reason. Reads take the newest good row and
+  report a newer failure beside it, so a registry that is down for a moment does not make an image's issues go away.
+- **`image_sboms`** (key: the platform manifest digest): an image's SBOM, stored in `sboms` once per content like a
+  commit's, with Syft's version and the runner's times. A digest's content never changes, so it is made once.
+- **Each lookup is a `scan` recording with `scanner: "image"`**, not tied to a copy: start row, then `ok` (detail: the
+  digest, outcome `sbom` | `known` | `too-large`, size, SBOM) or `failed` (`failure: "job"` with the reason, which is
+  also written to `image_resolutions`, or `"runner"`). A pass's outcome row counts them (`images`).
+- **Base images' vulnerabilities are dependency occurrences** of every followed commit whose Dockerfile names the
+  image: content-keyed by `["image", file, image, sbom, position, advisory, …]` (so two Dockerfiles naming one image are
+  two issues, and a commit's own occurrences keep their old keys), with the manifest `<file> FROM <image>`. The
+  dependency sorting rules apply as they are. `sbomsAtCurrentRefs` includes image SBOMs, so the daily re-match takes
+  them.

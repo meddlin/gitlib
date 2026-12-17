@@ -49,6 +49,23 @@ class FakeRunner implements ScanRunner {
         skippedSymlinks: 0,
         ...times,
       });
+    } else if (request.type === "infrastructure") {
+      this.results.set(request.jobId, {
+        jobId: request.jobId,
+        type: "infrastructure",
+        repo: request.repo,
+        commit: request.commit,
+        tools: [{ name: "trivy", version: "0.77.0" }],
+        rules: null,
+        findings: [],
+        baseImages: [],
+        unresolvedImages: [],
+        errors: {},
+        base: null,
+        renames: null,
+        skippedSymlinks: 0,
+        ...times,
+      });
     } else if (request.type === "code") {
       this.results.set(request.jobId, {
         jobId: request.jobId,

@@ -22,8 +22,8 @@ const DB = {
 const HEALTH: HealthResponse = {
   running: "sbom-7",
   queued: 2,
-  tools: { git: "2.39.5", syft: "1.57.2", osvScanner: "2.7.1", opengrep: "2.1.0" },
-  rules: { code: { name: "gitlab-sast-rules", version: "v2.10.3", commit: null, count: 400 } },
+  tools: { git: "2.39.5", syft: "1.57.2", osvScanner: "2.7.1", opengrep: "2.1.0", trivy: "0.77.0" },
+  rules: { code: { name: "gitlab-sast-rules", version: "v2.10.3", commit: null, count: 400 }, compose: { name: "gitlib-compose-rules", version: "1", commit: null, count: 6 } },
   osv: {
     refreshHours: 24,
     refreshing: true,
@@ -95,6 +95,7 @@ describe("scan runner status (server)", () => {
       queued: 2,
       problems: ["No OSV database yet for PyPI (downloading now); packages from it are reported as unchecked until one arrives."],
       codeRules: "gitlab-sast-rules v2.10.3 (400 rules)",
+      composeRules: "gitlib-compose-rules 1 (6 rules)",
     });
     expect(runner.requests).toBe(1);
 
@@ -149,7 +150,7 @@ describe("scan runner status (Settings)", () => {
     const html = render({ status: view(), checking: false, error: null });
     expect(html).toContain("Reachable");
     expect(html).toContain("http://scan-runner:4200");
-    expect(html).toContain("Syft 1.57.2, OSV-Scanner 2.7.1, Opengrep 2.1.0, git 2.39.5.");
+    expect(html).toContain("Syft 1.57.2, OSV-Scanner 2.7.1, Opengrep 2.1.0, Trivy 0.77.0, git 2.39.5.");
     expect(html).toContain("OSV databases: 10 of 10 ecosystems downloaded.");
     expect(html).toContain("No job running.");
   });

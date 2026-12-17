@@ -36,7 +36,7 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
 
   const busy = view ? view.scanning !== null || view.schedule.scanNow !== null : false;
   // Findings not yet sorted into issues are sorted in the background; look again until they are.
-  const sorting = (view?.issues?.unsorted ?? 0) + (view?.codeIssues?.unsorted ?? 0) > 0;
+  const sorting = (view?.issues?.unsorted ?? 0) + (view?.codeIssues?.unsorted ?? 0) + (view?.infrastructureIssues?.unsorted ?? 0) > 0;
   useEffect(() => {
     if (!busy && !sorting) return;
     const timer = setInterval(load, POLL_MS);
@@ -127,6 +127,7 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
 
       {view.issues ? <RepoIssues view={view.issues} copy={view.copy} onChanged={load} /> : null}
       {view.codeIssues ? <RepoFindingIssues view={view.codeIssues} copy={view.copy} onChanged={load} /> : null}
+      {view.infrastructureIssues ? <RepoFindingIssues view={view.infrastructureIssues} copy={view.copy} onChanged={load} /> : null}
 
       {view.commits.length > 0 ? (
         <h3 className="-mb-3 text-base font-semibold" id="scans-heading">
@@ -261,7 +262,9 @@ function CommitDetails({ commit }: { commit: CommitScanView }) {
         </p>
       ) : null}
 
-      <CodeScanLine commit={commit} />
+      <FindingScanLine what="Code" scan={commit.code} failure={commit.codeFailure} />
+      <FindingScanLine what="Configuration" scan={commit.infrastructure} failure={commit.infrastructureFailure} />
+      <BaseImages commit={commit} />
 
       {commit.packages.length > 0 ? <VulnerablePackageList packages={commit.packages} /> : null}
       {match && commit.packages.length === 0 && commit.state === "clean" ? (
@@ -271,26 +274,69 @@ function CommitDetails({ commit }: { commit: CommitScanView }) {
   );
 }
 
-/** The commit's newest code scan: how many findings, by what, or why there is none. */
-function CodeScanLine({ commit }: { commit: CommitScanView }) {
-  const { code, codeFailure } = commit;
-  if (!code && !codeFailure) {
-    return <p className="text-xs text-muted-foreground">Code not scanned yet.</p>;
-  }
+/** The commit's newest code (or infrastructure) scan: how many findings, by what, or why there is none. */
+function FindingScanLine({ what, scan, failure }: { what: string; scan: CommitScanView["code"]; failure: CommitScanView["codeFailure"] }) {
+  if (!scan && !failure) return <p className="text-xs text-muted-foreground">{what} not scanned yet.</p>;
   return (
-    <div className="grid gap-0.5 text-xs" data-testid="code-scan">
-      {code ? (
+    <div className="grid gap-0.5 text-xs" data-testid={`${what.toLowerCase()}-scan`}>
+      {scan ? (
         <p className="text-muted-foreground">
-          Code scanned <RelativeTime iso={code.recordedAt} /> by {code.tools} with {code.rules}: {code.findings ?? "?"} {code.findings === 1 ? "finding" : "findings"}
-          {code.errors > 0 ? `; ${code.errors} ${code.errors === 1 ? "file" : "files"} it could not read or parse` : ""}
-          {code.renames ? `; ${code.renames} renamed ${code.renames === 1 ? "file" : "files"} followed` : ""}.
+          {what} scanned <RelativeTime iso={scan.recordedAt} /> by {scan.tools}
+          {scan.rules ? ` with ${scan.rules}` : ""}: {scan.findings ?? "?"} {scan.findings === 1 ? "finding" : "findings"}
+          {scan.errors > 0 ? `; ${scan.errors} ${scan.errors === 1 ? "file" : "files"} it could not read or parse` : ""}
+          {scan.renames ? `; ${scan.renames} renamed ${scan.renames === 1 ? "file" : "files"} followed` : ""}.
         </p>
       ) : null}
-      {codeFailure ? (
+      {failure ? (
         <p className="text-destructive">
-          {code ? "A later code scan failed" : "The code scan failed"} <RelativeTime iso={codeFailure.at} />: {codeFailure.error}
+          {scan ? `A later ${what.toLowerCase()} scan failed` : `The ${what.toLowerCase()} scan failed`} <RelativeTime iso={failure.at} />: {failure.error}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+const IMAGE_STATE_TEXT: Record<string, string> = { ok: "resolved", "too-large": "over the size limit, not pulled", failed: "could not be resolved" };
+
+/** The base images the commit's Dockerfiles name: what each resolved to, and whether it has an SBOM. */
+function BaseImages({ commit }: { commit: CommitScanView }) {
+  if (commit.images.length === 0 && commit.unresolvedImages.length === 0) return null;
+  return (
+    <div className="grid gap-1 text-xs" data-testid="base-images">
+      <p className="font-medium">Base images ({commit.images.length})</p>
+      <ul className="grid gap-1">
+        {commit.images.map((image) => (
+          <li key={`${image.file}:${image.line}`} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-mono break-all">{image.name}</span>
+            <span className="text-muted-foreground">
+              in {image.file}:{image.line}
+              {image.final ? "" : " (build stage)"}
+            </span>
+            <span className={image.state === "failed" ? "text-destructive" : "text-muted-foreground"}>
+              {image.state === null ? "not resolved yet" : IMAGE_STATE_TEXT[image.state]}
+              {image.digest ? (
+                <>
+                  {" "}
+                  to <span className="font-mono">{shortDigest(image.digest.replace(/^sha256:/, ""))}</span> ({image.platform}
+                  {image.sizeBytes !== null ? `, ${Math.round(image.sizeBytes / 1_048_576)} MB` : ""})
+                </>
+              ) : null}
+              {image.error ? `: ${image.error}` : ""}
+              {image.sbom ? (
+                <>
+                  ; SBOM <span className="font-mono">{shortDigest(image.sbom.sha256)}</span>
+                </>
+              ) : null}
+            </span>
+          </li>
+        ))}
+        {commit.unresolvedImages.map((image) => (
+          <li key={`${image.file}:${image.line}`} className="text-muted-foreground">
+            {image.file}:{image.line}: {image.reason}
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted-foreground">Vulnerabilities in base images are listed with the dependency issues, under the Dockerfile and image.</p>
     </div>
   );
 }

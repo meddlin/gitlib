@@ -1,0 +1,49 @@
+rules:
+  - id: gitlib-compose-docker-socket
+    languages: [yaml]
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    pattern-either:
+      # short syntax: "- /host/path:/container/path"
+      - patterns:
+            - pattern-inside: |
+                services:
+                  ...
+                  $SERVICE:
+                    ...
+                    volumes:
+                      - ...
+                      - $VOLUME
+                      - ...
+            - metavariable-regex:
+                metavariable: $VOLUME
+                regex: '^["'']?/(var/)?run/docker\.sock:'
+            - focus-metavariable: $VOLUME
+      # long syntax: "- type: bind" with "source: /host/path"
+      - patterns:
+            - pattern-inside: |
+                services:
+                  ...
+                  $SERVICE:
+                    ...
+                    volumes:
+                      - ...
+                      - $VOLUME
+                      - ...
+            - metavariable-pattern:
+                metavariable: $VOLUME
+                patterns:
+                  - pattern: "source: $SOURCE"
+                  - metavariable-regex:
+                      metavariable: $SOURCE
+                      regex: '^["'']?/(var/)?run/docker\.sock["'']?$'
+            - focus-metavariable: $VOLUME
+    message: The service mounts the Docker socket, which gives it control of the host's Docker daemon and so of the host.
+    severity: ERROR
+    metadata:
+      shortDescription: "A Compose service mounts the Docker socket"
+      cwe: "CWE-250: Execution with Unnecessary Privileges"
+      category: "security"
+      security-severity: "Critical"
+      references:
+        - https://docs.docker.com/engine/security/#docker-daemon-attack-surface

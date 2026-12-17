@@ -17,6 +17,8 @@ import type { IdentityContext } from "../identities/sync.js";
 import { listWatched, type WatchedRepo } from "../identities/watch.js";
 import { latestMatchAttempts, sbomsOfCommits, scanAttemptsOf, type MatchAttempt, type SbomObservation, type ScanAttempt } from "./attempts.js";
 import { findingsOfCommits, type FindingObservation } from "../findings/store.js";
+import { imagesAtCommits, type ImageAtCommit } from "../images/store.js";
+import type { UnresolvedImage } from "../scan-runner/contract.js";
 import { lastRematchPass, newestJob } from "./rematch.js";
 import { refTargets, SCAN_PASS_SOURCE } from "./scan.js";
 
@@ -183,6 +185,11 @@ export interface CommitScan {
   packages: VulnerablePackage[];
   /** Its newest code scan (from any copy), and the newest attempt at one on this copy. */
   code: FindingScan;
+  /** Its newest infrastructure scan, the same way. */
+  infrastructure: FindingScan;
+  /** The base images its Dockerfiles name, with what each resolved to and its SBOM; and the FROMs that could not be read. */
+  images: ImageAtCommit[];
+  unresolvedImages: UnresolvedImage[];
 }
 
 /** A commit's newest code (or infrastructure) scan: what it found and with what, or why there is none. */
@@ -220,12 +227,21 @@ function commitScans(ctx: IdentityContext, copy: string, attempts: readonly Scan
   const matchAttempts = latestMatchAttempts(db, sbomIds);
   const lastAttempt = new Map<string, ScanAttempt>();
   const lastCode = new Map<string, ScanAttempt>();
+  const lastInfra = new Map<string, ScanAttempt>();
   for (const attempt of attempts) {
-    const map = attempt.scanner === "code" ? lastCode : attempt.scanner === "sbom" ? lastAttempt : null;
+    const map = attempt.scanner === "code" ? lastCode : attempt.scanner === "infrastructure" ? lastInfra : attempt.scanner === "sbom" ? lastAttempt : null;
     if (map && attempt.commit && !map.has(attempt.commit)) map.set(attempt.commit, attempt);
   }
-  const code = findingsOfCommits(db, "code", targets.map((target) => target.commit));
-  const counts = findingCounts(db, [...new Set([...code.values()].map((observation) => observation.set))]);
+  const commits = targets.map((target) => target.commit);
+  const code = findingsOfCommits(db, "code", commits);
+  const infra = findingsOfCommits(db, "infrastructure", commits);
+  const counts = findingCounts(db, [...new Set([...code.values(), ...infra.values()].map((observation) => observation.set))]);
+  const images = imagesAtCommits(db, commits);
+  const findingScan = (found: Map<string, FindingObservation>, last: Map<string, ScanAttempt>, commit: string): FindingScan => ({
+    observation: found.get(commit) ?? null,
+    findings: found.has(commit) ? (counts.get(found.get(commit)!.set) ?? null) : null,
+    lastAttempt: last.get(commit) ?? null,
+  });
   const scanning = read.leases.has(copy);
 
   return targets.map((target) => {
@@ -245,11 +261,10 @@ function commitScans(ctx: IdentityContext, copy: string, attempts: readonly Scan
       matchFailure,
       lastAttempt: attempt,
       packages: vulnerablePackages(findings, read.groups),
-      code: {
-        observation: code.get(target.commit) ?? null,
-        findings: code.has(target.commit) ? (counts.get(code.get(target.commit)!.set) ?? null) : null,
-        lastAttempt: lastCode.get(target.commit) ?? null,
-      },
+      code: findingScan(code, lastCode, target.commit),
+      infrastructure: findingScan(infra, lastInfra, target.commit),
+      images: images.get(target.commit)?.images ?? [],
+      unresolvedImages: images.get(target.commit)?.unresolved ?? [],
     };
   });
 }

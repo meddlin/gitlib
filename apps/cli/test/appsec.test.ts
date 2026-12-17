@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApplication } from "@gitlib/core";
 import { isRecord, openAppsecDatabase, ScanRunnerError, type CodeFinding, type JobRequest } from "@gitlib/appsec";
 import { GHSA_LODASH, matchResult, osvReport, syftDocument } from "../../../packages/appsec/test/dependencies-fixtures.js";
-import { CODE_RESULT, FakeScanRunner, SBOM_RESULT } from "../../../packages/appsec/test/scan-runner-fixtures.js";
+import { CODE_RESULT, FakeScanRunner, INFRA_RESULT, SBOM_RESULT } from "../../../packages/appsec/test/scan-runner-fixtures.js";
 import { Fixture } from "./fixture.js";
 
 let fx: Fixture;
@@ -167,11 +167,11 @@ describe("gitlib appsec scan, results and rematch", () => {
     expect(scan.code, scan.stderr).toBe(0);
     expect(scan.stdout).toMatch(
       new RegExp(
-        `^alpha: scanning 1 commit$\n^  main, v1.0 @ ${tip.slice(0, 12)}: SBOM sha256:[0-9a-f]{12}$\n^  main, v1.0 @ ${tip.slice(0, 12)}: code scan: 0 findings$\n^  matched sha256:[0-9a-f]{12}: 1 finding$`,
+        `^alpha: scanning 1 commit$\n^  main, v1.0 @ ${tip.slice(0, 12)}: SBOM sha256:[0-9a-f]{12}$\n^  main, v1.0 @ ${tip.slice(0, 12)}: code scan: 0 findings$\n^  main, v1.0 @ ${tip.slice(0, 12)}: infrastructure scan: 0 findings$\n^  matched sha256:[0-9a-f]{12}: 1 finding$`,
         "m",
       ),
     );
-    expect(runner.submitted.map((request) => request.type)).toEqual(["sbom", "code", "match"]);
+    expect(runner.submitted.map((request) => request.type)).toEqual(["sbom", "code", "infrastructure", "match"]);
 
     const again = await fx.runCli(["appsec", "scan", "alpha"], { env: SCAN(), scanRunner: runner });
     expect(again.stdout.trim()).toBe("alpha: up to date (every ref's commit has been scanned)");
@@ -321,8 +321,30 @@ describe("gitlib appsec code issues and rules", () => {
     expect((await fx.runCli(["appsec", "watch", "add", "alpha"], { env: ON })).code).toBe(0);
     const runner = lodashRunner();
     const lodash = runner.scriptFor!;
-    runner.scriptFor = (request: JobRequest) =>
-      request.type === "code" ? { result: { ...CODE_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, findings: [finding()] } } : lodash(request);
+    runner.scriptFor = (request: JobRequest) => {
+      if (request.type === "code") return { result: { ...CODE_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, findings: [finding()] } };
+      if (request.type === "infrastructure") {
+        const findings = [
+          {
+            scanner: "trivy",
+            rule: "AWS-0086",
+            ruleAliases: [],
+            title: "S3 Access block should block public ACL",
+            description: null,
+            severity: "high" as const,
+            type: "terraform",
+            file: "main.tf",
+            resource: "aws_s3_bucket.logs",
+            startLine: 1,
+            endLine: 3,
+            fingerprint: "b".repeat(64),
+            references: [],
+          },
+        ];
+        return { result: { ...INFRA_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, findings } };
+      }
+      return lodash(request);
+    };
     const scan = await fx.runCli(["appsec", "scan"], { env: SCAN(), scanRunner: runner });
     expect(scan.code, scan.stderr).toBe(0);
     expect(scan.stdout).toContain(`main @ ${tip.slice(0, 12)}: code scan: 1 finding`);
@@ -333,6 +355,8 @@ describe("gitlib appsec code issues and rules", () => {
     const line = listed.stdout.split("\n").find((text) => text.includes("Eval injection"))!;
     expect(line).toMatch(/^ {2}[0-9a-f]{12} {2}high {6}Eval injection {2}src\/app\.js:4 {2}javascript_eval_rule-eval-with-expression {2}open less than a day$/);
     const handle = line.trim().slice(0, 12);
+
+    expect(listed.stdout).toMatch(/^Infrastructure issues$\n^Open \(1\)$\n^ {2}[0-9a-f]{12} {2}high {6}S3 Access block should block public ACL {2}main\.tf:1 {2}aws_s3_bucket\.logs {2}AWS-0086 {2}open less than a day$/m);
 
     const onlyCode = await fx.runCli(["appsec", "issues", "list", "alpha", "--kind", "code", "--json"], { env: ON });
     const json = JSON.parse(onlyCode.stdout) as { issues: Record<string, unknown>[] };

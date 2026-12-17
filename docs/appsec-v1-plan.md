@@ -220,6 +220,8 @@ Built in slice 5 (2026-12-17); see "Slice 5 decisions" below.
 
 ### E10. Infrastructure and containers
 
+Built in slice 5 (2026-12-17); see "Slice 5 decisions".
+
 1. **Infrastructure scanning** of Dockerfiles, Compose files and other configuration, with the tool chosen in E4
    step 1 and an issue key decided here (lineage, file, rule, resource). Trivy's configuration scanning is the first
    candidate; malicious Trivy releases were published in March 2026, so it is pinned by digest like every image.
@@ -242,7 +244,8 @@ Checked 2026-12-14 against each project's source and docs.
 | Syft (v1.57.2) | `syft dir:<path> -o cyclonedx-json`. Package components carry a purl when one is known; the OS and file components never do. `serialNumber` and `metadata.timestamp` change on every run. Lockfiles' own projects (npm, Yarn Berry, uv, pom.xml, .deps.json, Cargo, Gemfile.lock) are listed as ordinary `library` components, and the CycloneDX output does not mark them; `-o syft-json=<file>` in the same run does (checked 2026-12-16; see `docs/appsec-time-model.md`, "As built (the repository's own packages)"). Images `anchore/syft`, `ghcr.io/anchore/syft` |
 | OSV.dev | Publishes only the current version of each advisory (API and bulk exports). A change feed, `modified_id.csv`, lists records by modification time. Keep our own snapshots |
 | Gitleaks (v8.30.1) | `gitleaks dir <path>` for files, `gitleaks git <repo>` with `--log-opts` for history. JSON has `Secret`, `Match`, `Fingerprint` (`commit:file:rule:line`, so it changes when a line moves). `--redact` replaces the secret, leaving nothing to hash. Images `zricethezav/gitleaks`, `ghcr.io/gitleaks/gitleaks` |
-| Trivy (v0.77.0) | `trivy sbom <file>` works, but there is no aliases field (CVE first, other IDs in `VendorIDs`). Malicious releases v0.69.4–v0.69.6 were published in March 2026; digest-pinned images were not affected |
+| Trivy (v0.77.0) | `trivy sbom <file>` works, but there is no aliases field (CVE first, other IDs in `VendorIDs`). Malicious releases v0.69.4–v0.69.6 were published in March 2026; digest-pinned images were not affected. `trivy config` (checked 2026-12-17): offline with `--skip-check-update` (checks compiled in), JSON per file with `ID` (`DS-0002`), `Namespace` (`builtin.dockerfile.DS002`, stable), `CauseMetadata.Resource` for Terraform, none for Dockerfiles and Kubernetes; `Message` and `CauseMetadata.Code` quote the file. No Compose checks |
+| Syft registry source (v1.57.2), checked 2026-12-17 | `syft registry:<image>@<digest>` pulls with its own client, no Docker daemon; needs the system's CA certificates (`ca-certificates` in the runner image). alpine:3.20 (3.6 MB): 92 components in 4 s |
 | Semgrep CE (v1.189.0) | No `partialFingerprints`; without a login the fingerprint and code lines read `"requires login"`. Engine is LGPL-2.1; official rules are under the Semgrep Rules License (internal use only, no redistribution, not as a service). Image `semgrep/semgrep` |
 | Opengrep (v2.1.0), checked 2026-12-17 | LGPL-2.1, no image: release binaries with SHA-256 digests and cosign signatures. `opengrep scan --config <dir> --json`: `check_id` is the rule's file path, dotted, then its id; `extra.lines` holds the matched code and `extra.message` can quote it; `extra.fingerprint` is a SHA-512 that includes the path. Without a `.semgrepignore` it skips tests, `node_modules`, build output, vendored and minified files; a repository's own `.semgrepignore` replaces that list. It exits at once when `XDG_CONFIG_HOME` names a folder that is not there. GitLab's SAST rules load and run under it (413 after selection) |
 
@@ -270,6 +273,6 @@ repository that day):
 
 - ~~The Semgrep rule source and its licence (E9 step 1).~~ Decided: see "Slice 5 decisions".
 - ~~The fallback fingerprint for code findings (E9 step 2).~~ Decided: see "Slice 5 decisions".
-- Issue keys for infrastructure and container findings (E10 step 1).
+- ~~Issue keys for infrastructure and container findings (E10 step 1).~~ Decided: see "Slice 5 decisions".
 - Which tools pass the tool check (E4 step 1).
 - How long old observations are kept (after v1.0).

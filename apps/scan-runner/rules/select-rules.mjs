@@ -15,7 +15,9 @@
 // Rules about hard-coded secrets (CWE-798, CWE-259, CWE-321) are left out as well: Gitleaks finds secrets, and a code
 // finding on a secret would put the code around it into a hash.
 //
-// It writes <out>/code/… (the rule files, keeping their paths), the licence texts, and
+// Infrastructure scanning adds gitlib's own Compose rules (<gitlib rules folder>/compose), run with the same engine.
+//
+// It writes <out>/code/… and <out>/compose/… (the rule files, keeping their paths), the licence texts, and
 // <out>/index.json: for each rule id, its file, licence, and the stable ids GitLab's mapping files give it
 // (`primary_id`), which let gitlib tell a renamed rule from a new one. The rule files follow GitLab's layout (one rule
 // per file, "- id:" at the top of the list), so plain line matching reads what is needed and no YAML parser is
@@ -95,6 +97,7 @@ const index = {
       commit,
       folders: { [MIT_FOLDERS.join(", ")]: "MIT (rules ported from gosec: Apache-2.0)", [LGPL_FOLDER]: "LGPL-3.0" },
     },
+    compose: { name: "gitlib-compose-rules", version: "1", commit: null, licence: "written for gitlib" },
   },
   rules: {},
 };
@@ -123,12 +126,15 @@ function take(kind, root, file, folder) {
   const dest = join(out, kind, file);
   mkdirSync(dirname(dest), { recursive: true });
   copyFileSync(join(root, file), dest);
-  const stable = [...(aliases.get(file.replace(/\.ya?ml$/, "")) ?? [])].filter((alias) => alias !== id).sort();
+  // GitLab's mapping files name a code rule's stable ids; a Compose rule lists the ids it had in metadata.gitlib-aliases.
+  const own = kind === "compose" ? [.../gitlib-aliases:[ \t]*\n((?:[ \t]+-[ \t]*\S+[ \t]*\n?)+)/.exec(text)?.[1]?.matchAll(/-\s*"?([^"\s]+)"?/g) ?? []].map((m) => m[1]) : [];
+  const stable = [...new Set([...(aliases.get(file.replace(/\.ya?ml$/, "")) ?? []), ...own])].filter((alias) => alias !== id).sort();
   index.rules[id] = { kind, file: `${kind}/${file}`, licence, aliases: stable };
 }
 
 for (const folder of MIT_FOLDERS) for (const file of filesUnder(sastRules, folder, /^rule-.*\.ya?ml$/)) take("code", sastRules, file, "mit");
 for (const file of filesUnder(sastRules, LGPL_FOLDER, /^rule-.*\.ya?ml$/)) take("code", sastRules, file, "lgpl");
+for (const file of filesUnder(gitlibRules, "compose", /^[^.].*\.ya?ml$/)) take("compose", gitlibRules, file, null);
 
 // The licence texts the kept rules need, next to them.
 mkdirSync(join(out, "code"), { recursive: true });
@@ -142,10 +148,10 @@ writeFileSync(join(out, "index.json"), JSON.stringify(index, null, 1));
 
 const count = (kind) => Object.values(index.rules).filter((rule) => rule.kind === kind).length;
 console.log(
-  `Rules: ${count("code")} code rules from sast-rules ${tag}; left out ` +
+  `Rules: ${count("code")} code rules from sast-rules ${tag}, ${count("compose")} Compose rules; left out ` +
     `${skipped.secrets.length} hard-coded-secret rules, ${skipped.licence.length} for their licence, ${skipped.unreadable.length} unreadable`,
 );
-if (count("code") === 0) {
-  console.error("No rules selected: the layout of sast-rules has changed");
+if (count("code") === 0 || count("compose") === 0) {
+  console.error("No rules selected: the layout of sast-rules or of gitlib's rules has changed");
   process.exit(1);
 }

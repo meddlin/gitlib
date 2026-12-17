@@ -7,7 +7,8 @@
  *
  * Slice 2 ("first scan, end to end") is built: the watched list, scans of each watched repo's default-branch tip and
  * tags through the scan runner, SBOMs, match runs and the reads the Security pages show. Slice 3 is too: dependency
- * issues and triage, the CVE exposure search with "since when" (read from git history) and the release report.
+ * issues and triage, the CVE exposure search with "since when" (read from git history) and the release report. And
+ * slice 5: code scanning (Opengrep), infrastructure scanning (Trivy, Compose rules) and base images' SBOMs.
  */
 export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
 
@@ -35,6 +36,9 @@ export * from "./issues/index.js";
 // ---- code and infrastructure findings (E9, E10): finding sets once per content, observations per commit, the rules
 // scanners report and rule aliases, the occurrence-to-issue rules for them, and what the Security pages read ----
 export * from "./findings/index.js";
+
+// ---- base images (E10 step 2): the images Dockerfiles name, their registry resolutions and SBOMs ----
+export * from "./images/index.js";
 
 // ---- the three questions, slice 3 (E5 step 6, E7 steps 3–4): "since when" from git history, the CVE exposure search
 // and the release report ----
