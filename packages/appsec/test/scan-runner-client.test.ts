@@ -342,7 +342,7 @@ describe("checkScanRunner", () => {
   it("lists tools that do not run and ecosystems without a usable snapshot", () => {
     const problems = healthProblems({
       ...HEALTH,
-      tools: { git: "2.39.5", syft: null, osvScanner: "2.7.1" },
+      tools: { git: "2.39.5", syft: null, osvScanner: "2.7.1", gitleaks: "8.30.1" },
       osv: {
         refreshHours: 24,
         refreshing: true,

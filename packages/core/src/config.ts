@@ -132,6 +132,26 @@ export interface AppConfig {
 /** appsec's database file in the app home. Named here so backups can include it without core importing appsec. */
 export const APPSEC_DATABASE_FILE = "appsec.db";
 
+/**
+ * appsec's secret-hashing key, in its own folder of the app home: in Docker that folder is the appsec-key volume, which
+ * the scan runner mounts read-only. Named here so backups can include it without core importing appsec, which writes
+ * it. See docs/runbook.md, "Secret scanning".
+ */
+export const APPSEC_SECRET_KEY_FILE = "appsec-key/secret-hash.key";
+
+/**
+ * The mode for a file that only its owner may read (a key), in `dir`: 0600, or 0640 when the folder has the setgid
+ * bit. Such a folder was made to share its files with its group, as the appsec-key volume shares the key with the scan
+ * runner's group (docs/runbook.md, "Secret scanning"); the group's members are then the only other readers.
+ */
+export function privateFileMode(dir: string): number {
+  try {
+    return (fs.statSync(dir).mode & 0o2000) !== 0 ? 0o640 : 0o600;
+  } catch {
+    return 0o600;
+  }
+}
+
 export function getAppHome(env: Env = process.env): string {
   const configured = env["GITLIB_HOME"];
   if (configured) return path.resolve(expandUser(configured));

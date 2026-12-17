@@ -16,6 +16,8 @@ import type {
   MatchResult,
   SbomJobRequest,
   SbomResult,
+  SecretsJobRequest,
+  SecretsResult,
 } from "./contract.js";
 import { Stopped } from "./exec.js";
 
@@ -31,6 +33,7 @@ export interface JobContext {
 export interface JobHandlers {
   sbom(request: SbomJobRequest, ctx: JobContext): Promise<SbomResult>;
   match(request: MatchJobRequest, ctx: JobContext): Promise<MatchResult>;
+  secrets(request: SecretsJobRequest, ctx: JobContext): Promise<SecretsResult>;
 }
 
 export interface JobQueueOptions {
@@ -211,7 +214,11 @@ export class JobQueue {
       await mkdir(jobDir, { recursive: true, mode: 0o700 });
       const ctx: JobContext = { jobDir, signal, log: (text) => this.log(job, text) };
       const work: Promise<JobResult> =
-        request.type === "sbom" ? this.opts.handlers.sbom(request, ctx) : this.opts.handlers.match(request, ctx);
+        request.type === "sbom"
+          ? this.opts.handlers.sbom(request, ctx)
+          : request.type === "match"
+            ? this.opts.handlers.match(request, ctx)
+            : this.opts.handlers.secrets(request, ctx);
       const result = await this.untilStopped(work, signal);
       if (signal.aborted) throw new Stopped();
       await writeFile(this.resultPath(request.jobId), JSON.stringify(result), { mode: 0o600 });

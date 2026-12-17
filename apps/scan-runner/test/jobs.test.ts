@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { JobEvent, JobRequest, MatchResult, SbomResult } from "../src/contract.js";
+import type { JobEvent, JobRequest, MatchResult, SbomResult, SecretsResult } from "../src/contract.js";
 import { JobQueue, type JobContext, type JobHandlers, type JobQueueOptions } from "../src/jobs.js";
 import { cleanTemps, tempDir } from "./helpers.js";
 
@@ -51,6 +51,10 @@ class Handlers implements JobHandlers {
   }
 
   async match(): Promise<MatchResult> {
+    throw new Error("not used");
+  }
+
+  async secrets(): Promise<SecretsResult> {
     throw new Error("not used");
   }
 }

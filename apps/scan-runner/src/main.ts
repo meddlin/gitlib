@@ -7,6 +7,7 @@ import { runMatchJob } from "./match.js";
 import { SnapshotStore } from "./osv-db.js";
 import { Git } from "./repo.js";
 import { runSbomJob } from "./sbom.js";
+import { runSecretsJob, secretKeyStatus } from "./secrets.js";
 import { createRunnerServer } from "./server.js";
 import { ToolVersions } from "./tools.js";
 
@@ -24,7 +25,7 @@ async function main(): Promise<void> {
   await mkdir(config.scratchDir, { recursive: true });
 
   const git = new Git();
-  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"] };
+  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"], gitleaks: ["gitleaks"] };
   const versions = new ToolVersions(commands, git);
   const store = await SnapshotStore.open({
     dir: config.osvDbDir,
@@ -55,6 +56,16 @@ async function main(): Promise<void> {
           maxOutputBytes: config.maxOutputBytes,
           baseEnv: process.env,
         }),
+      secrets: (request, ctx) =>
+        runSecretsJob(request, ctx, {
+          git,
+          gitleaks: commands.gitleaks,
+          versions,
+          reposDir: config.reposDir,
+          keyPath: config.secretKeyPath,
+          maxOutputBytes: config.maxOutputBytes,
+          baseEnv: process.env,
+        }),
     },
   });
   await jobs.init();
@@ -69,6 +80,7 @@ async function main(): Promise<void> {
     jobs,
     osv: { status: () => store.status(), refresh },
     tools: () => versions.all(),
+    secretKey: () => secretKeyStatus(config.secretKeyPath),
     maxRequestBytes: config.maxRequestBytes,
   });
   server.listen(config.port, "0.0.0.0", () => {

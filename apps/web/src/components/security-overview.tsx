@@ -7,6 +7,7 @@ import { RelativeTime } from "#/components/relative-time";
 import { CodeText } from "#/components/watched-repos";
 import { shortCommit, StateBadge } from "#/components/appsec-findings";
 import { OpenIssues } from "#/components/appsec-issues";
+import { SecretsOverview } from "#/components/appsec-secrets";
 import { getSecurityOverview, scanNow, type CoverageRowView, type ScheduleView, type SecurityOverviewView } from "#/server/appsec-scan";
 
 /** While anything is scanning, the page looks again this often. */
@@ -17,7 +18,7 @@ const isBusy = (schedule: ScheduleView, coverage: readonly CoverageRowView[]) =>
 
 /**
  * The Security page's findings: the open issues at every watched repository's default-branch tip, by kind and
- * severity, the ecosystems that could not be checked, and coverage (when each repository was last scanned, what
+ * severity, the committed secrets not rotated yet, the ecosystems that could not be checked, and coverage (when each repository was last scanned, what
  * failed, what can't be scanned). Loaded after the page renders; while a scan runs it refreshes itself.
  */
 export function SecurityOverview() {
@@ -79,6 +80,7 @@ export function SecurityOverview() {
       ) : null}
       <UncheckedEcosystems view={view} />
       <OpenIssues overview={view.issues} />
+      <SecretsOverview overview={view.secrets} onChanged={load} />
       <Coverage rows={view.coverage} />
     </div>
   );

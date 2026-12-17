@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Back up all gitlib data (config.toml, gitlib.db, planning.db, and appsec.db once it exists) to $GITLIB_BACKUPS
-# (default ./backups).
+# Back up all gitlib data (config.toml, gitlib.db, planning.db, and appsec.db and its secret-hashing key once they
+# exist) to $GITLIB_BACKUPS (default ./backups).
 #
 #   scripts/backup.sh            # writes gitlib-backup-<UTC timestamp>.tar.gz, keeps the newest 14
 #   GITLIB_BACKUP_KEEP=30 scripts/backup.sh

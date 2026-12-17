@@ -24,7 +24,7 @@ Contents: [What runs and where the data lives](#what-runs-and-where-the-data-liv
 | `web`          | The gitlib web app (production build)        | **4000** (`GITLIB_PORT`), on `127.0.0.1` by default |
 | `meilisearch`  | Full-text search over names, notes, READMEs  | `127.0.0.1:7711` (`GITLIB_MEILI_PORT`), optional    |
 | `agent-worker` | Runs coding agents on issues ([AI agents](#ai-agents-agent-worker)); idle unless AI is on | None (only `web` reaches it) |
-| `scan-runner`  | Appsec scanners: Syft and OSV-Scanner ([Appsec scan runner](#appsec-scan-runner-scan-runner)); only with the `appsec` profile | None (only `web` reaches it) |
+| `scan-runner`  | Appsec scanners: Syft, OSV-Scanner and Gitleaks ([Appsec scan runner](#appsec-scan-runner-scan-runner)); only with the `appsec` profile | None (only `web` reaches it) |
 
 Another service, `gitlib`, is the CLI in the same image. It is only run on demand (backup, restore, rescans).
 
@@ -33,6 +33,7 @@ Another service, `gitlib`, is the CLI in the same image. It is only run on deman
 | Notes, descriptions, favorites (`gitlib.db`)                         | volume `gitlib-data` (`/data`)    | **Yes**              | Gone for good                              |
 | Planning issues and projects (`planning.db`)                         | volume `gitlib-data`              | **Yes**              | Gone for good                              |
 | Appsec facts (`appsec.db`), once appsec has stored something; kept when appsec is off | volume `gitlib-data` | **Yes** | Gone for good: what gitlib knew when cannot be rebuilt |
+| Appsec's secret-hashing key (`appsec-key/secret-hash.key`), once gitlib has scanned for secrets | volume `appsec-key` (`/data/appsec-key`) | **Yes** | Secrets found after a new key are new issues; restore it ([Secret scanning](#secret-scanning)) |
 | `config.toml` (scan roots, search settings)                          | volume `gitlib-data`              | **Yes**              | Regenerated with defaults                  |
 | Settings-page choices: AI switch, Ollama server, clone folder (`ai-settings.json`, `ollama-connection.json`, `clone-directory.json`) | volume `gitlib-data` | No | Choose them again on the Settings page (AI falls back to `config.toml`, then off) |
 | Repo list and detected technologies (also in `gitlib.db`)            | volume `gitlib-data`              | Yes (comes along)    | Rebuilt by **Rescan**                      |
@@ -43,8 +44,10 @@ Another service, `gitlib`, is the CLI in the same image. It is only run on deman
 | OSV database snapshots of the scan runner                            | volume `scan-osv-db`              | No (derived)         | Downloaded again when it starts            |
 | Scan scratch: per-job copies of a commit, recent job results         | volume `scan-scratch`             | No                   | Nothing; it is emptied on every start      |
 
-Two things to take from the table: **only `gitlib-data` is irreplaceable**, and **backups deliberately contain no
-secrets**, so a stolen or misplaced archive exposes your notes and config but no tokens.
+Two things to take from the table: **only `gitlib-data` (with `appsec-key`) is irreplaceable**, and **backups
+deliberately contain no tokens**, so a stolen or misplaced archive exposes your notes and config but no credentials. It
+does hold appsec's secret-hashing key: with it, the keyed hashes of committed secrets in `appsec.db` could be used to
+check guesses of a weak secret, so keep archives as private as the repositories they describe.
 
 > The app has **no login**. Anyone who can reach port 4000 can read and change your notes and issues. Keep it on
 > your LAN/VPN, or put an authenticating reverse proxy in front of it. Do not port-forward it to the internet.
@@ -294,7 +297,7 @@ leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -
 The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
 Compose profile, and it does nothing until `web` sends it a job. `web` only sends it anything while the appsec switch
 is on (README, "Application security"), through the client in `@gitlib/appsec`: scheduled scans, **Scan now**, and
-`gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does two jobs:
+`gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does three jobs:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
   clean copy of that commit (never the working folder: uncommitted files and build output are not in it). The
@@ -305,6 +308,10 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
   the runner keeps. Every result names the snapshot of each ecosystem it was matched against (SHA-256 of OSV's
   `all.zip` and when it was downloaded), and lists any ecosystem it had no database for as *unchecked*, so "no
   findings" is never confused with "not looked at".
+- **Secrets**: [Gitleaks](https://github.com/gitleaks/gitleaks) over a repository's history between commits `web`
+  names, unredacted (a redacted secret leaves nothing to hash). The runner hashes each secret with the secret-hashing
+  key and sends back the hash and where it is, never the secret, the matched text, the line or the commit's author and
+  message. See [Secret scanning](#secret-scanning).
 
 **1. Turn on the profile.** Add this to `.env`:
 
@@ -340,7 +347,9 @@ switch. It asks the runner when the page opens, and again on **Check again**:
 
 | It says | Meaning and fix |
 | ------- | --------------- |
-| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner and git versions | Ready. Below it: how many ecosystems have an OSV database, and the job running, if any |
+| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner, Gitleaks and git versions | Ready. Below it: how many ecosystems have an OSV database, the job running, if any, and the secret-hashing key's id ("the runner reads the same key") |
+| A yellow line **This scan runner was built before secret scanning** | The runner's image predates Gitleaks: `docker compose up -d --build scan-runner`. Until then secret scans are skipped (and say so); SBOM scans work |
+| A yellow line **Secret scans will fail: …** | The runner cannot read gitlib's key, or reads another one. See [Secret scanning](#secret-scanning), "The key" |
 | A yellow list under **Reachable** | Something keeps some scans from working: a tool that does not run (rebuild the image), an ecosystem whose database could not be downloaded (the runner needs outbound HTTPS to `osv-vulnerabilities.storage.googleapis.com`; it retries hourly), or ecosystems still downloading after the first start. Packages of an ecosystem without a database are reported as *unchecked*, never as clean |
 | **Not reachable** … `(ENOTFOUND)` or `(EAI_AGAIN)` | The runner is not running, so its name does not resolve. Set `COMPOSE_PROFILES=appsec` in `.env` and run `docker compose up -d --build scan-runner` |
 | **Not reachable** … `(ECONNREFUSED)` or `no answer within 10 seconds` | The container exists but does not answer: it is starting, or crashing. `docker compose ps scan-runner`, then `docker compose logs --tail 50 scan-runner` |
@@ -354,8 +363,9 @@ moves it to the new version once the new web app is healthy, so both use the sam
 the runner keeps its previous image, which may not work with the new web app. Without the profile the deploy leaves
 the runner alone. See [Upgrades and rollback](#6-upgrades-and-rollback).
 
-**What it can reach.** The repositories, read-only, at `/repos` (the same `GITLIB_REPOS` folder `web` mounts). No
-gitlib tokens, no Docker socket, no published port. It runs as its own user (uid 10001, not the uid that owns your
+**What it can reach.** The repositories, read-only, at `/repos` (the same `GITLIB_REPOS` folder `web` mounts), and the
+secret-hashing key, read-only, at `/appsec-key` (the `appsec-key` volume; nothing else of `/data`). No gitlib tokens,
+no Docker socket, no published port. It runs as its own user (uid 10001, not the uid that owns your
 repositories) with every capability dropped, `no-new-privileges` and a read-only root filesystem. It needs outbound
 HTTPS to `osv-vulnerabilities.storage.googleapis.com` for the snapshots. The repositories must be readable by other
 users (the usual `umask 022`); a repository only its owner can read fails with "Permission denied". git's "dubious
@@ -367,7 +377,7 @@ disposable. The results themselves are kept by `web`.
 | Volume (path)             | What                                                                                                                                                        | Kept                                                                     |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `scan-osv-db` (`/osv-db`) | `state.json`: per ecosystem, the current snapshot (SHA-256, size, download time, newest change-feed entry it includes) and the last check. `blobs/<sha256>.zip`: the snapshot files. | A snapshot until a newer one replaces it and no running match uses it |
-| `scan-scratch` (`/scratch`) | `jobs/<jobId>/`: the clean copy of a commit while its job runs. `results/<jobId>.json`: finished jobs' results until `web` fetches them.                   | The copy is deleted when its job ends, also on failure; the last 100 results; all of it is emptied when the runner starts |
+| `scan-scratch` (`/scratch`) | `jobs/<jobId>/`: the clean copy of a commit, or a secrets job's scratch repository, while its job runs. `results/<jobId>.json`: finished jobs' results until `web` fetches them (a secrets result holds hashes only; Gitleaks' own report is never written to disk). | The copy is deleted when its job ends, also on failure; the last 100 results; all of it is emptied when the runner starts |
 
 **How snapshots are refreshed.** At most once a day per ecosystem the runner reads the first line of OSV's change
 feed (`<ecosystem>/modified_id.csv`). Only if its newest entry moved since the current snapshot was taken does it
@@ -381,7 +391,7 @@ the one it started with. A failed download is retried after an hour, and the old
 | `GITLIB_SCAN_OSV_ECOSYSTEMS`      | the list above | Comma-separated OSV ecosystem names to download at start and keep fresh; `none` = only on demand    |
 | `GITLIB_SCAN_OSV_REFRESH_HOURS`   | `24`           | Hours between change-feed checks; values under 24 count as 24; `0` = never re-check, only fill gaps |
 | `GITLIB_SCAN_JOB_TIMEOUT_SECONDS` | `900`          | Time limit per job (a job may ask for its own, up to 3600)                                          |
-| `GITLIB_SCAN_MAX_OUTPUT_MB`       | `64`           | Most a scanner may print (the SBOM, or OSV-Scanner's report) before the job fails                   |
+| `GITLIB_SCAN_MAX_OUTPUT_MB`       | `64`           | Most a scanner may print (the SBOM, OSV-Scanner's or Gitleaks' report) before the job fails         |
 | `GITLIB_SCAN_MAX_COPY_MB`         | `2048`         | Largest commit, unpacked, the runner will copy                                                      |
 | `GITLIB_SCAN_RUNNER_URL`          | `http://scan-runner:4200` | Read by `web`, not the runner: where it reaches the runner. Only change it if the runner runs elsewhere |
 | `GITLIB_SCAN_REPOS_DIR`           | `/home/node/git` | Read by `web` and the CLI, not the runner: where they see the folder the runner reads at `/repos`. Only for running gitlib outside its container (development) |
@@ -408,6 +418,7 @@ start it again; the snapshots are downloaded afresh.
 | `gitlib.db`     | Notes, descriptions, favorites (plus the rebuildable repo list)                       |
 | `planning.db`   | Planning issues and projects                                                          |
 | `appsec.db`     | Appsec's recorded facts. Only there once appsec has stored something; backed up whether appsec is on or off |
+| `appsec-key/secret-hash.key` | Appsec's secret-hashing key. Only there once gitlib has scanned for secrets; restored as `0600` (`0640` in the `appsec-key` volume's folder) |
 | `manifest.json` | Time, host, row counts, schema version, and a SHA-256 for every file                  |
 
 How it stays trustworthy:
@@ -416,7 +427,8 @@ How it stays trustworthy:
   snapshot even if someone is saving a note at that moment. No downtime.
 - **Read back before it counts.** Every new archive is unpacked and checked (checksums, SQLite integrity)
   before the file is put in place. A half-written archive never appears under the final name.
-- **Private.** Archives are mode `0600` and hold no tokens or keys.
+- **Private.** Archives are mode `0600` and hold no tokens. They do hold appsec's secret-hashing key (see the table
+  above): keep them as private as your repositories.
 - **Never overwrites.** Each backup has its own timestamped name; old ones are pruned only by the retention
   setting below.
 
@@ -867,6 +879,75 @@ and `advisory_alias_corrections`. See `docs/appsec-time-model.md`, "As built (is
 | `… is not a copy of this issue's repository`                     | A statement for one clone only must name a clone of the same history |
 | `Only issues of the same kind in the same repository can be merged` | Issues of different repositories are triaged separately |
 | `… is the advisory issue … is keyed by`                           | Split another advisory off; to take merged issues apart, unmerge instead |
+
+### Secret scanning
+
+Every scan pass also scans each watched repository's **history** for committed secrets, under the same per-repository
+lease, after its SBOMs: [Gitleaks](https://github.com/gitleaks/gitleaks) in the scan runner, over the whole history
+behind the default-branch tip and every tag the first time a repository's history (its lineage) is scanned, then over
+the commits added since the ones scanned before. A history scanned through one clone is not scanned again through
+another clone of it. Each scan is a `secret_scan` recording; its `ok` outcome is written with the findings, the commits
+it covered (`secret_scan_heads`) and their issues in one transaction. See README, "Secrets", for what the pages show.
+
+**Never a value.** No secret, and no code around one, reaches `appsec.db`, the logs, the pages, the API or the CLI:
+
+- Gitleaks runs in the runner without `--redact` and writes its report to its stdout, never to disk. The runner hashes
+  each `Secret` (HMAC-SHA256 with the key below) and sends back only the rule, its description, the hash, the commit,
+  the file, the line and column, the entropy, the commit date and Gitleaks' fingerprint (`commit:file:rule:line`,
+  kept as data only, since it changes when a line moves). `Secret`, `Match`, the line, the author, the e-mail, the
+  commit message and Gitleaks' fragment are dropped there. A file path that contains a secret found in the same scan
+  is sent as "path withheld". Before answering, the runner checks that no secret it found is in any text it sends.
+- The job's log says how many commits and findings, never what. When Gitleaks fails, the error keeps only its `ERR`
+  lines (git's complaint, never a finding).
+- Gitleaks logs a failed `git log` and still exits 0 with an empty report; the runner treats any error line as a failed
+  scan, so a broken scan is never recorded as "no secrets".
+- What a repository contains cannot hide anything: Gitleaks reads the history through a scratch repository of the
+  runner's own (no diff driver, textconv or hook of the repository's runs), from an empty folder with an empty HOME,
+  with `--ignore-gitleaks-allow`. A committed `.gitleaks.toml`, `.gitleaksignore` or `gitleaks:allow` comment changes
+  nothing; mark a test value **not a secret** in gitlib instead.
+
+**The key.** `appsec-key/secret-hash.key` in the app home: 64 hex characters (32 random bytes). Without a key, anyone
+holding `appsec.db` could guess a weak secret and confirm the guess against a plain hash.
+
+- *Where:* in Docker it is the `appsec-key` volume, mounted read-write into `web` and the `gitlib` CLI container at
+  `/data/appsec-key` and read-only into `scan-runner` at `/appsec-key`. Both images make that folder owner 1000 (`web`'s
+  user), group 10001 (the runner's group), mode `2750` (setgid), so whichever container creates the volume, the key
+  `web` writes is `0640` with the runner's group, and nothing else can read it. Outside Docker the folder is `0700`
+  and the key `0600`. (The runner runs as its own uid, so it could not read a `0600` file of `web`'s through any
+  mount; sharing the folder's group is how it reads the key and nothing else of `/data`.)
+- *Made:* the first time gitlib scans for secrets, if it has never hashed one. Never when appsec is off.
+- *Backed up:* with `appsec.db` (see [What a backup is](#what-a-backup-is)); a restore puts it back with the right mode.
+- *Missing after secrets were hashed* (a restore without it, a deleted volume): gitlib does not make a new one by
+  itself, because a new key gives every secret a new hash, so each one found again would become a new issue. Secret
+  scans stop and the Security pages, `gitlib appsec secret-key` and each scan say so. Restore the key from a backup
+  (`scripts/restore.sh`, which restores `appsec.db` and the key together). To start over on purpose:
+  `docker compose exec web gitlib appsec secret-key --new`.
+- *Changed* (another key restored or made): every hash is recorded with its key's id. The pages and
+  `gitlib appsec secret-key` then say that some secrets were hashed with another key: found again, they become new
+  issues (merge them by hand, or restore the old key).
+- *Seen by the runner:* **Settings > Application security** shows the key's id and whether the runner reads the same
+  one. A secrets job names the id of gitlib's key, and the runner refuses to hash with any other.
+
+```bash
+docker compose exec web gitlib appsec secret-key                 # the key's id; which keys recorded secrets used
+docker compose exec web gitlib appsec issues list <repo> --all   # the repository's secrets, rotated ones too
+docker compose exec web gitlib appsec issues rotation <issue> rotated --reason "revoked on GitHub; new one in the vault"
+```
+
+| It says | Meaning and fix |
+| ------- | --------------- |
+| **Its history has not been scanned yet** | No secret scan has finished for it: wait for the next pass, or **Scan now** |
+| **not scanned: This scan runner was built before secret scanning** | `docker compose up -d --build scan-runner` (or `scripts/deploy.sh`) |
+| **not scanned: The secret-hashing key is missing from …** | See "Missing" above |
+| `The scan runner's secret-hashing key (id …) is not gitlib's (id …)` | The runner mounts another volume than `web`. Check that both use `appsec-key` (`docker compose config`), then restart the runner |
+| `The scan runner may not read the secret-hashing key …` | The volume's folder lost its group or mode: `docker compose exec -u 0 web sh -c 'chgrp -R 10001 /data/appsec-key && chmod 2750 /data/appsec-key && chmod 0640 /data/appsec-key/secret-hash.key'` |
+| `gitleaks failed: [git] fatal: …` | git could not read part of the history (a broken clone, missing objects). Fix the clone (`git fsck`); the schedule tries again a day later, **Scan now** at once |
+| **path withheld** | The file's own name contains the secret, so it is not stored. `git log --all -- '*<part of the name>*'` in the clone finds it |
+
+**Limits.** A first scan of a large history can take a while (its job may run up to an hour). Gitleaks reads diffs,
+so a secret added in a merge commit's own changes is not seen. A new Gitleaks version does not rescan history already
+scanned. The SBOM scans (above) store the names of the files Syft lists; a file *named* after a secret that Syft lists
+at a tip or tag would be in the SBOM, not withheld.
 
 ### Appsec CVE search and release reports
 

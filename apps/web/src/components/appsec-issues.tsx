@@ -1,7 +1,18 @@
 import { Link } from "@tanstack/react-router";
 import { GitPullRequestArrow, TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import type { CopyIssues, DependencyIssue, IssueOverview, IssueStatement, OverviewIssue, SeverityLevel, TriageEvent, VexJustification, VexStatus } from "@gitlib/appsec";
+import type {
+  CopyIssues,
+  DependencyIssue,
+  IssueOverview,
+  IssueStatement,
+  OverviewIssue,
+  RotationStatus,
+  SeverityLevel,
+  TriageEvent,
+  VexJustification,
+  VexStatus,
+} from "@gitlib/appsec";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "#/components/ui/dialog";
@@ -31,6 +42,14 @@ export const JUSTIFICATION_TEXT: Record<VexJustification, string> = {
   inline_mitigations_already_exist: "Inline mitigations already exist",
 };
 
+/** Where a committed secret stands, in words (rotation status). */
+export const ROTATION_TEXT: Record<RotationStatus, string> = {
+  not_rotated: "Not rotated",
+  in_progress: "Rotation in progress",
+  rotated: "Rotated",
+  not_a_secret: "Not a secret",
+};
+
 const BUCKET_TEXT: Record<string, string> = { ready: "ready to merge", "review-first": "review first", "needs-work": "needs work", waiting: "waiting" };
 
 const handle = (issue: string) => issue.slice(0, 12);
@@ -56,7 +75,7 @@ export function ageText(iso: string, now: number): string {
   return `${Math.floor(days / 365)} years`;
 }
 
-function useNow(): number | null {
+export function useNow(): number | null {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     setNow(Date.now());
@@ -204,10 +223,28 @@ function EventText({ event, copy }: { event: TriageEvent; copy: string | null })
           {event.reason ? <>: “{event.reason}”</> : "."}
         </>
       );
+    case "rotation":
+      return (
+        <>
+          {who} set it to <span className="font-medium">{ROTATION_TEXT[event.rotation.status].toLowerCase()}</span>
+          {event.rotation.reason ? <>: “{event.rotation.reason}”</> : ""}
+          {event.rotation.backdated ? (
+            <>
+              {" "}
+              (as of <RelativeTime iso={event.rotation.validFrom} />)
+              <Badge variant="outline" className="ml-1 border-amber-500/50 text-amber-800 dark:text-amber-300" title="It says it happened before it was entered">
+                backdated
+              </Badge>
+            </>
+          ) : (
+            "."
+          )}
+        </>
+      );
   }
 }
 
-function History({ events, copy }: { events: readonly TriageEvent[]; copy: string | null }) {
+export function History({ events, copy }: { events: readonly TriageEvent[]; copy: string | null }) {
   if (events.length === 0) return null;
   return (
     <div className="grid gap-1">
@@ -226,7 +263,7 @@ function History({ events, copy }: { events: readonly TriageEvent[]; copy: strin
 type Act = (work: () => Promise<{ ok: true } | { ok: false; error: string }>) => Promise<boolean>;
 
 /** Runs a triage action, shows a refusal, and reloads the page's data when it worked. */
-function useAct(onChanged: () => void): { act: Act; error: string | null; busy: boolean } {
+export function useAct(onChanged: () => void): { act: Act; error: string | null; busy: boolean } {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const act: Act = async (work) => {
@@ -718,6 +755,7 @@ export function OpenIssues({ overview }: { overview: IssueOverview }) {
         </h2>
         <p className="text-sm text-muted-foreground">
           At each watched repository's default-branch tip, not suppressed. Triage them on each repository's Security tab.
+          {overview.kinds.some((kind) => kind.kind === "secret") ? " Secrets count anywhere in a watched repository's history until rotated, and are listed under Committed secrets." : ""}
           {overview.suppressed > 0 || overview.tagsOnly > 0
             ? ` ${[overview.suppressed > 0 ? `${overview.suppressed} suppressed` : null, overview.tagsOnly > 0 ? `${overview.tagsOnly} only in tags` : null].filter(Boolean).join(", ")}.`
             : ""}
@@ -759,7 +797,7 @@ export function OpenIssues({ overview }: { overview: IssueOverview }) {
         </table>
       ) : null}
       {overview.open.length === 0 ? (
-        <p className="border-y py-6 text-center text-sm text-muted-foreground">No open issues at any watched default-branch tip.</p>
+        <p className="border-y py-6 text-center text-sm text-muted-foreground">No open dependency issues at any watched default-branch tip.</p>
       ) : (
         <ul className="divide-y border-y" aria-label="Open issues">
           {overview.open.map((issue: OverviewIssue) => (

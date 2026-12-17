@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import { APPSEC_DATABASE_FILE, getAppHome, type Env } from "./config.js";
+import { APPSEC_DATABASE_FILE, APPSEC_SECRET_KEY_FILE, getAppHome, privateFileMode, type Env } from "./config.js";
 import { GitLibError } from "./errors.js";
 import { expandUser } from "./fsutil.js";
 import { LATEST_SCHEMA_VERSION, schemaVersion } from "./planning/migrations.js";
@@ -29,9 +29,13 @@ const DATABASE_FILES: readonly string[] = ["gitlib.db", "planning.db", APPSEC_DA
 const REQUIRED_DATA_FILES: readonly string[] = [CONFIG_FILE, "gitlib.db", "planning.db"];
 /**
  * Backed up whenever they exist, and not missed when they don't. `appsec.db` only exists once appsec has stored
- * something, and it is backed up whether appsec is on or off now: turning appsec off keeps its data.
+ * something, and it is backed up whether appsec is on or off now: turning appsec off keeps its data. The
+ * secret-hashing key only exists once appsec has scanned for secrets; without it, secrets found after a restore could
+ * not be matched to the ones found before.
  */
-const OPTIONAL_DATA_FILES: readonly string[] = [APPSEC_DATABASE_FILE];
+const OPTIONAL_DATA_FILES: readonly string[] = [APPSEC_DATABASE_FILE, APPSEC_SECRET_KEY_FILE];
+/** Files nobody but their owner (and, in Docker, the scan runner's group) may read: restored with `privateFileMode`. */
+const PRIVATE_DATA_FILES: ReadonlySet<string> = new Set([APPSEC_SECRET_KEY_FILE]);
 /** Everything a backup captures. The search index is derived (`gitlib reindex`) and is not included. */
 export const BACKUP_DATA_FILES: readonly string[] = [...REQUIRED_DATA_FILES, ...OPTIONAL_DATA_FILES];
 
@@ -181,8 +185,8 @@ function summarize(dir: string, present: ReadonlySet<string>): Summary {
 }
 
 /**
- * Writes a verified `.tar.gz` of gitlib's user data (`config.toml`, `gitlib.db`, `planning.db`, and `appsec.db`
- * when it exists) plus a `manifest.json` with checksums and row counts. The databases are snapshotted with SQLite's
+ * Writes a verified `.tar.gz` of gitlib's user data (`config.toml`, `gitlib.db`, `planning.db`, and `appsec.db` and
+ * appsec's secret-hashing key when they exist) plus a `manifest.json` with checksums and row counts. The databases are snapshotted with SQLite's
  * `VACUUM INTO`, so this is safe while the web app is running. The finished archive is verified before it
  * is moved into place. Never overwrites an existing file.
  */
@@ -204,6 +208,8 @@ export function createBackup(appHome: string, destination: string, options: Back
     for (const name of present) {
       const source = path.join(appHome, name);
       const staged = path.join(staging, name);
+      // The key is in a folder of its own; staging is private (mkdtemp), so its copy is too.
+      fs.mkdirSync(path.dirname(staged), { recursive: true });
       if (DATABASE_FILES.includes(name)) snapshotDatabase(source, staged);
       else fs.copyFileSync(source, staged);
     }
@@ -359,13 +365,17 @@ export function restoreBackup(archive: string, appHome: string, options: Restore
     fs.mkdirSync(appHome, { recursive: true });
     const restored: string[] = [];
     for (const { name } of opened.manifest.files) {
-      const staged = path.join(appHome, `.${name}.restoring`);
+      const target = path.join(appHome, name);
+      // The key's folder is made private if it is not there; in Docker it is the appsec-key volume, already there.
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      const staged = path.join(path.dirname(target), `.${path.basename(name)}.restoring`);
       fs.copyFileSync(path.join(opened.dir, name), staged);
+      if (PRIVATE_DATA_FILES.has(name)) fs.chmodSync(staged, privateFileMode(path.dirname(target)));
       if (DATABASE_FILES.includes(name)) {
         // A leftover journal from the old database must never be replayed into the new one.
         for (const suffix of ["-wal", "-shm", "-journal"]) fs.rmSync(path.join(appHome, `${name}${suffix}`), { force: true });
       }
-      fs.renameSync(staged, path.join(appHome, name));
+      fs.renameSync(staged, target);
       restored.push(name);
     }
     // Files the archive does not hold stay as they are. Deleting an appsec.db the archive never had would lose

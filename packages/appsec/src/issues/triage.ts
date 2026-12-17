@@ -169,6 +169,9 @@ export function recordStatement(db: AppsecDatabase, issueKey: string, input: Sta
   return triage(db, options.actor, { action: "statement", issue: issueKey, status: checked.status, ...(input.copy ? { copy: input.copy } : {}) }, (facts) => {
     const issue = issuesByKey(facts.db, [canonicalIssue(currentMerges(facts.db), issueKey)]).values().next().value;
     if (!issue) throw new AppsecTriageError(`There is no issue ${issueHandle(issueKey)}.`);
+    if (issue.kind === "secret") {
+      throw new AppsecTriageError(`Issue ${issueHandle(issue.issue)} is a secret: set its rotation status instead of an OpenVEX statement.`);
+    }
     const scope = scopeFor(facts.db, issue, input.copy);
     const from = validFrom ?? facts.recording.recordedAt;
     if (validTo !== null && validTo <= from) throw new AppsecTriageError("A statement must expire after it starts.");

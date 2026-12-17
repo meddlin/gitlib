@@ -46,7 +46,7 @@ async function deps(script: Record<string, unknown>, overrides: Partial<SbomDeps
   return {
     git: g,
     syft,
-    versions: new ToolVersions({ syft, osvScanner: osv }, g, BASE_ENV),
+    versions: new ToolVersions({ syft, osvScanner: osv, gitleaks: ["false"] }, g, BASE_ENV),
     reposDir: mount,
     maxOutputBytes: 1024 * 1024,
     maxCopyBytes: 10 * 1024 * 1024,

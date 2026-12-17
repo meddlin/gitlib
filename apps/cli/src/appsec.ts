@@ -4,6 +4,12 @@ import {
   clientActor,
   copyIssues,
   copyScanResults,
+  copySecrets,
+  ROTATION_WORDS,
+  secretIssueDetail,
+  secretKeyState,
+  setRotation,
+  startNewSecretKey,
   correctAliases,
   cveExposure,
   isoTime,
@@ -34,6 +40,10 @@ import {
   type CommitScan,
   type CopyIssues,
   type CopyScanResults,
+  type CopySecrets,
+  type RotationStatus,
+  type SecretIssue,
+  type SecretKeyState,
   type DependencyIssue,
   type IssueDetail,
   type IssueStatement,
@@ -45,6 +55,7 @@ import {
   type ScanContext,
   type ScanEvent,
   type ScanRunner,
+  type SecretScanOutcome,
   type SyncResult,
   type WatchedRepo,
 } from "@gitlib/appsec";
@@ -84,6 +95,8 @@ export type AppsecInvocation =
   | { name: "appsec-issues-unmerge"; issue: string; reason?: string }
   | { name: "appsec-issues-split"; issue: string; advisory: string; reason?: string }
   | { name: "appsec-issues-sync" }
+  | { name: "appsec-issues-rotation"; issue: string; status: string; reason?: string; at?: string }
+  | { name: "appsec-secret-key"; new?: boolean; json?: boolean }
   | { name: "appsec-aliases"; kind: string; a: string; b: string; reason?: string };
 
 /** The words a person types for each appsec command, for the "appsec is off" message. */
@@ -107,6 +120,8 @@ export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
   "appsec-issues-unmerge": "appsec issues unmerge",
   "appsec-issues-split": "appsec issues split",
   "appsec-issues-sync": "appsec issues sync",
+  "appsec-issues-rotation": "appsec issues rotation",
+  "appsec-secret-key": "appsec secret-key",
   "appsec-aliases": "appsec aliases",
 };
 
@@ -196,7 +211,27 @@ function scanEventLine(event: ScanEvent): string {
     case "busy":
       return `${event.path}: not scanned: ${event.heldBy.holder.split(":").slice(0, 2).join(":")} is scanning it (since ${event.heldBy.takenAt})`;
     case "up-to-date":
-      return `${event.path}: up to date (every ref's commit has an SBOM)`;
+      return `${event.path}: up to date (every ref's commit has an SBOM and its history was scanned for secrets)`;
+    case "secrets":
+      return `  ${secretScanWords(event.outcome)}`;
+  }
+}
+
+/** What a copy's secret scan did, in a line. Never a secret: the runner sends none. */
+export function secretScanWords(outcome: SecretScanOutcome): string {
+  switch (outcome.status) {
+    case "scanned":
+      return `secrets: scanned ${plural(outcome.commits, "commit")}${outcome.full ? " (its whole history)" : ""}: ${plural(outcome.findings, "finding")}${
+        outcome.findings > 0 ? `, ${outcome.newFindings} new, ${plural(outcome.newIssues, "new secret")}` : ""
+      }`;
+    case "up-to-date":
+      return "secrets: up to date";
+    case "skipped":
+      return `secrets: not scanned: ${outcome.reason}`;
+    case "waiting":
+      return `secrets: not scanned: ${outcome.reason}`;
+    case "failed":
+      return `secrets: scan failed: ${outcome.error}`;
   }
 }
 
@@ -347,7 +382,131 @@ function eventWords(event: TriageEvent, copy: string | null): string {
       return `${event.actor} split ${event.advisory} off${event.from ? ` ${short(event.from)}` : ""} into ${short(event.issue)} (${plural(event.occurrences, "occurrence")})${event.reason ? `: ${event.reason}` : ""}`;
     case "alias":
       return `${event.actor} ${event.withdrawn ? "withdrew the correction that" : "recorded that"} ${event.advisories[0]} and ${event.advisories[1]} ${event.kind === "same" ? "are the same vulnerability" : "are different vulnerabilities"}${event.reason ? `: ${event.reason}` : ""}`;
+    case "rotation":
+      return `${event.actor} set it to ${ROTATION_WORDS[event.rotation.status]}${event.rotation.backdated ? ` (as of ${event.rotation.validFrom}, backdated)` : ""}${
+        event.rotation.reason ? `: ${event.rotation.reason}` : ""
+      }`;
   }
+}
+
+// ---- secrets ----
+
+function secretLine(secret: SecretIssue, now: number, copy: string | null): string {
+  const here = secret.places.filter((place) => copy === null || place.copy === copy);
+  const where = here
+    .slice(0, 3)
+    .map((place) => `${place.file}:${place.line} @ ${short(place.commit)}`)
+    .join(", ");
+  const more = here.length > 3 ? ` and ${here.length - 3} more` : "";
+  const elsewhere = secret.repos.filter((repo) => repo.copy !== copy).map((repo) => repo.path);
+  return [
+    `  ${secret.handle}`,
+    secret.rule,
+    `${ROTATION_WORDS[secret.status]}`,
+    secret.state === "open" ? `open ${ageWords(secret.firstSeen, now)}` : `first seen ${secret.firstSeen.slice(0, 10)}`,
+    `${where}${more}`,
+    ...(elsewhere.length > 0 ? [`also in ${elsewhere.join(", ")}`] : []),
+  ].join("  ");
+}
+
+function rotationWords(secret: SecretIssue): string | null {
+  const rotation = secret.rotation;
+  if (!rotation) return null;
+  return `${ROTATION_WORDS[rotation.status]}, set by ${rotation.actor} at ${rotation.recordedAt}${rotation.backdated ? ` (as of ${rotation.validFrom}, backdated)` : ""}${rotation.reason ? `: ${rotation.reason}` : ""}`;
+}
+
+/** What the key's state means, in words, or null when all is well. */
+export function secretKeyWords(key: SecretKeyState): string | null {
+  if (key.error) return key.error;
+  if (key.missing) {
+    return `The secret-hashing key is missing from ${key.path}, so secret scans are stopped. Restore it from a backup, or start a new one with \`gitlib appsec secret-key --new\`.`;
+  }
+  if (key.changed) {
+    const others = key.recorded.filter((entry) => entry.id !== key.id);
+    return `Some secrets were hashed with another key (${others.map((entry) => entry.id).join(", ")}) than the one at ${key.path} (${key.id}): found again, they become new issues. Restore that key to match them.`;
+  }
+  return null;
+}
+
+/** The secrets committed in a watched copy's history, as text. */
+export function renderSecrets(view: CopySecrets, options: { all?: boolean; now?: number } = {}): string {
+  const now = options.now ?? Date.now();
+  const lines: string[] = [];
+  const open = view.issues.filter((secret) => secret.state === "open");
+  const closed = view.issues.filter((secret) => secret.state !== "open");
+  const scan = view.coverage.lastOk
+    ? `history scanned ${view.coverage.lastOk.endedAt ?? view.coverage.lastOk.startedAt}`
+    : view.coverage.last?.outcome === "skipped"
+      ? `not scanned: ${view.coverage.last.reason ?? "skipped"}`
+      : "history not scanned yet";
+  lines.push(`Secrets (${open.length} open; ${scan})`);
+  const problem = secretKeyWords(view.key);
+  if (problem) lines.push(`  ${problem}`);
+  if (view.coverage.last?.outcome === "failed") lines.push(`  The last secret scan failed: ${view.coverage.last.reason ?? "no reason recorded"}`);
+  for (const secret of open) {
+    lines.push(secretLine(secret, now, view.copy));
+    const rotation = rotationWords(secret);
+    if (rotation) lines.push(`    ${rotation}`);
+  }
+  if (options.all) {
+    lines.push("", `Rotated or not a secret (${closed.length})`);
+    for (const secret of closed) {
+      lines.push(secretLine(secret, now, view.copy));
+      const rotation = rotationWords(secret);
+      if (rotation) lines.push(`    ${rotation}`);
+    }
+  } else if (closed.length > 0) {
+    lines.push(`  ${plural(closed.length, "more secret")} rotated or not a secret: add --all.`);
+  }
+  return lines.join("\n");
+}
+
+function secretToDict(secret: SecretIssue): Record<string, unknown> {
+  return {
+    issue: secret.issue,
+    kind: secret.kind,
+    rule: secret.rule,
+    description: secret.description,
+    first_seen: secret.firstSeen,
+    key_id: secret.keyId,
+    status: secret.status,
+    rotation: secret.rotation,
+    state: secret.state,
+    occurrences: secret.occurrences,
+    places: secret.places.map((place) => ({
+      copy: place.copy,
+      path: place.path,
+      lineage: place.lineage,
+      commit: place.commit,
+      file: place.file,
+      line: place.line,
+      end_line: place.endLine,
+      column: place.column,
+      commit_date: place.commitDate,
+      found_at: place.foundAt,
+    })),
+    repos: secret.repos,
+    merged_from: secret.mergedFrom,
+    history: secret.history,
+  };
+}
+
+/** One secret issue as text: what found it, its rotation status, every place it was committed, and its history. */
+export function renderSecretDetail(secret: SecretIssue, now = Date.now()): string {
+  const lines = [`Issue ${secret.issue} (secret)`];
+  lines.push(`  ${secret.rule}${secret.description ? `: ${secret.description}` : ""}`);
+  lines.push(`  ${ROTATION_WORDS[secret.status]}; ${secret.state === "open" ? `open ${ageWords(secret.firstSeen, now)}` : secret.state === "closed" ? "closed" : "in no watched repository"}`);
+  const rotation = rotationWords(secret);
+  if (rotation) lines.push(`  ${rotation}`);
+  lines.push(`  first seen ${secret.firstSeen}; hashed with key ${secret.keyId ?? "unknown"}`);
+  lines.push("", `Committed in ${plural(secret.occurrences, "place")}`);
+  for (const place of secret.places) {
+    lines.push(`  ${place.path ?? `(lineage ${short(place.lineage)}, not watched)`}  ${place.file}:${place.line}  commit ${short(place.commit)}${place.commitDate ? ` (${place.commitDate.slice(0, 10)})` : ""}`);
+  }
+  if (secret.places.length < secret.occurrences) lines.push(`  … and ${secret.occurrences - secret.places.length} more`);
+  lines.push("", "History");
+  for (const event of secret.history) lines.push(`  ${event.at}  ${eventWords(event, null)}`);
+  return lines.join("\n");
 }
 
 function issueLine(issue: DependencyIssue, now: number): string {
@@ -560,17 +719,36 @@ export async function runAppsecCommand(
     case "appsec-issues-list": {
       const copy = resolveWatchedCopy(ctx, invocation.repo);
       const view = copyIssues(ctx, copy, { history: invocation.json === true });
+      const secrets = copySecrets(ctx, copy, { history: invocation.json === true });
       const path = listWatched(ctx).find((repo) => repo.copy === copy)?.path ?? invocation.repo;
       if (invocation.json) {
         const issues = invocation.all ? [...view.issues, ...view.gone] : view.issues.filter((issue) => issue.state === "open" || issue.state === "suppressed");
-        print(renderJson({ copy, path, unsorted: view.unsorted, issues: issues.map(issueToDict) }));
+        const shown = invocation.all ? secrets.issues : secrets.issues.filter((secret) => secret.state === "open");
+        print(
+          renderJson({
+            copy,
+            path,
+            unsorted: view.unsorted + secrets.unsorted,
+            issues: issues.map(issueToDict),
+            secrets: shown.map(secretToDict),
+            secret_scans: { scanned_heads: secrets.coverage.scannedHeads, last: secrets.coverage.last, last_ok: secrets.coverage.lastOk },
+          }),
+        );
       } else {
-        print(renderIssues(path, view, { all: invocation.all, now: ctx.db.now().getTime() }));
+        const now = ctx.db.now().getTime();
+        print([renderIssues(path, view, { all: invocation.all, now }), "", renderSecrets(secrets, { all: invocation.all, now })].join("\n"));
       }
       return 0;
     }
     case "appsec-issues-show": {
-      const detail = issueDetail(ctx, resolveIssue(ctx.db, invocation.issue));
+      const record = resolveIssue(ctx.db, invocation.issue);
+      if (record.kind === "secret") {
+        const secret = secretIssueDetail(ctx, record.issue);
+        if (!secret) throw new GitLibError(`Issue ${short(record.issue)} has no recorded places.`);
+        print(invocation.json ? renderJson(secretToDict(secret)) : renderSecretDetail(secret, ctx.db.now().getTime()));
+        return 0;
+      }
+      const detail = issueDetail(ctx, record);
       print(
         invocation.json
           ? renderJson({
@@ -638,6 +816,33 @@ export async function runAppsecCommand(
           : `Sorted ${plural(sync.linked, "finding")} into issues, ${plural(sync.issues, "new issue")}.`,
       );
       return 0;
+    }
+    case "appsec-issues-rotation": {
+      const issue = resolveIssue(ctx.db, invocation.issue);
+      const written = setRotation(ctx.db, issue.issue, { status: invocation.status as RotationStatus, reason: invocation.reason ?? null, at: invocation.at ?? null }, { actor });
+      if (written.issue !== issue.issue) print(`${short(issue.issue)} is merged into ${short(written.issue)}, so the status is on ${short(written.issue)}.`);
+      print(`Recorded: ${short(written.issue)} is ${ROTATION_WORDS[written.status]}, from ${written.validFrom}${written.backdated ? " (backdated)" : ""}.`);
+      return 0;
+    }
+    case "appsec-secret-key": {
+      if (invocation.new) {
+        const key = startNewSecretKey(app.config.appHome);
+        print(`Made a new secret-hashing key at ${key.path} (id ${key.id}). Back it up with the rest of gitlib's data (gitlib backup create).`);
+        return 0;
+      }
+      const state = secretKeyState(ctx.db, app.config.appHome);
+      if (invocation.json) {
+        print(renderJson({ path: state.path, id: state.id, error: state.error, missing: state.missing, changed: state.changed, recorded: state.recorded }));
+        return 0;
+      }
+      const lines = [state.id ? `Secret-hashing key ${state.id} at ${state.path}.` : `No secret-hashing key at ${state.path}${state.recorded.length === 0 ? "; the first secret scan makes one." : "."}`];
+      for (const entry of state.recorded) {
+        lines.push(`  key ${entry.id}${entry.id === state.id ? " (this one)" : ""}: ${plural(entry.findings, "finding")}, ${plural(entry.scans, "scanned head")}, last used ${entry.lastUsedAt}`);
+      }
+      const problem = secretKeyWords(state);
+      if (problem) lines.push(problem);
+      print(lines.join("\n"));
+      return problem ? 1 : 0;
     }
     case "appsec-aliases": {
       if (invocation.kind === "withdraw") {

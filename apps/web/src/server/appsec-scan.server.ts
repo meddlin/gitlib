@@ -19,7 +19,9 @@ import {
   type CommitScan,
   type CommitState,
   type CopyIssues,
+  type CopySecrets,
   type IssueOverview,
+  type SecretOverview,
   type CoverageEntry,
   type CoverageStatus,
   type Lease,
@@ -35,7 +37,7 @@ import {
   type VulnerablePackage,
 } from "@gitlib/appsec";
 import { isGitLibError, type GitLibApp } from "@gitlib/core";
-import { buildCopyIssues, buildIssueOverview } from "./appsec-issues.server";
+import { buildCopyIssues, buildCopySecrets, buildIssueOverview, buildSecretOverview } from "./appsec-issues.server";
 import { identityContext, syncBeforeScan } from "./appsec-watch.server";
 import { getApp } from "./gitlib.server";
 import { scanRunnerFromEnv } from "./scan-runner.server";
@@ -189,6 +191,11 @@ export interface RepoSecurityView {
   schedule: ScheduleView;
   /** Its dependency issues (open, suppressed, tags only, gone) and their history; null when it is not watched. */
   issues: CopyIssues | null;
+  /**
+   * The secrets committed in its history (hashes and places, never values), its secret scans and the key's state; null
+   * when it is not watched.
+   */
+  secrets: CopySecrets | null;
 }
 
 export interface CoverageRowView {
@@ -212,6 +219,8 @@ export interface SecurityOverviewView {
   schedule: ScheduleView;
   /** Open issues across the watched repositories, by kind and severity. */
   issues: IssueOverview;
+  /** Committed secrets across the watched repositories, one per secret, and the secret-hashing key's state. */
+  secrets: SecretOverview;
 }
 
 const attemptView = (attempt: ScanAttempt): ScanAttemptView => ({
@@ -326,6 +335,7 @@ export function buildSecurityOverview(app: GitLibApp = getApp()): SecurityOvervi
     unchecked: overview.unchecked,
     schedule: scheduleView(ctx),
     issues: buildIssueOverview(ctx, app),
+    secrets: buildSecretOverview(ctx),
   };
 }
 
@@ -339,7 +349,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
   const copy = [...watchedCopies(read).keys()].find((key) => known.get(key)?.path === relativePath);
   const results = copy ? copyScanResults(ctx, copy) : null;
   if (!results) {
-    return { watched: false, copy: null, path: relativePath, canScan: false, problem: null, scanning: null, commits: [], attempts: [], schedule, issues: null };
+    return { watched: false, copy: null, path: relativePath, canScan: false, problem: null, scanning: null, commits: [], attempts: [], schedule, issues: null, secrets: null };
   }
   return {
     watched: true,
@@ -352,6 +362,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
     attempts: results.attempts.map(attemptView),
     schedule,
     issues: buildCopyIssues(ctx, results.repo.copy, app),
+    secrets: buildCopySecrets(ctx, results.repo.copy),
   };
 }
 
