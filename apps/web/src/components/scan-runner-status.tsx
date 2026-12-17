@@ -88,6 +88,9 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
     ? [
         ["Syft", tools.syft],
         ["OSV-Scanner", tools.osvScanner],
+        ["Opengrep", tools.opengrep ?? null],
+        ["Trivy", tools.trivy ?? null],
+        ["Gitleaks", tools.gitleaks ?? null],
         ["git", tools.git],
       ]
         .filter((entry): entry is [string, string] => entry[1] !== null)
@@ -105,6 +108,9 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
         </span>
       </p>
       {status.osv ? <p className="text-muted-foreground">{queueAndSnapshots(status, status.osv)}</p> : null}
+      {status.codeRules ? <p className="text-muted-foreground">Code rules: {status.codeRules}.</p> : null}
+      {status.composeRules ? <p className="text-muted-foreground">Compose rules: {status.composeRules}; other configuration: Trivy's built-in checks.</p> : null}
+      {status.secretKey ? <p className="text-muted-foreground">{secretKeyText(status.secretKey)}</p> : null}
       {status.problems.length > 0 ? (
         <ul className="list-disc pl-5 text-amber-700 dark:text-amber-400">
           {status.problems.map((problem) => (
@@ -125,6 +131,12 @@ function queueAndSnapshots(status: ScanRunnerStatusView, osv: NonNullable<ScanRu
       ? `No job running, ${waiting}.`
       : "No job running.";
   return `${snapshots} ${queue}`;
+}
+
+function secretKeyText(key: NonNullable<ScanRunnerStatusView["secretKey"]>): string {
+  if (key.gitlib === null) return "Secret-hashing key: not made yet; the first secret scan makes it.";
+  if (key.runner === key.gitlib) return `Secret-hashing key ${key.gitlib}: the runner reads the same key.`;
+  return `Secret-hashing key ${key.gitlib}: the runner reads ${key.runner === null ? "none" : `another (${key.runner})`}.`;
 }
 
 function Dot({ ok }: { ok: boolean }) {

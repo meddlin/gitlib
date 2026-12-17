@@ -54,6 +54,60 @@ class FakeRunner implements ScanRunner {
   async submit(request: JobRequest): Promise<{ jobId: string }> {
     this.submitted.push(request);
     const times = { startedAt: "2026-12-15T12:00:00.000Z", finishedAt: "2026-12-15T12:00:02.000Z" };
+    if (request.type === "infrastructure") {
+      this.results.set(request.jobId, {
+        jobId: request.jobId,
+        type: "infrastructure",
+        repo: request.repo,
+        commit: request.commit,
+        tools: [{ name: "trivy", version: "0.77.0" }],
+        rules: null,
+        findings: [],
+        baseImages: [],
+        unresolvedImages: [],
+        errors: {},
+        base: null,
+        renames: null,
+        skippedSymlinks: 0,
+        startedAt: "2026-12-15T12:00:00.000Z",
+        finishedAt: "2026-12-15T12:00:02.000Z",
+      });
+      return { jobId: request.jobId };
+    }
+    if (request.type === "code") {
+      this.results.set(request.jobId, {
+        jobId: request.jobId,
+        type: "code",
+        repo: request.repo,
+        commit: request.commit,
+        tool: { name: "opengrep", version: "2.1.0" },
+        rules: { name: "gitlab-sast-rules", version: "v2.10.3", commit: null, count: 400 },
+        findings: [
+          {
+            rule: "javascript_eval_rule-eval-with-expression",
+            ruleAliases: [],
+            title: "Eval injection",
+            severity: "high",
+            file: "src/app.js",
+            startLine: 3,
+            endLine: 3,
+            startColumn: 1,
+            endColumn: 12,
+            fingerprint: "e".repeat(64),
+            cwe: ["CWE-95"],
+            owasp: [],
+            references: [],
+          },
+        ],
+        errors: {},
+        base: null,
+        renames: null,
+        skippedSymlinks: 0,
+        startedAt: "2026-12-15T12:00:00.000Z",
+        finishedAt: "2026-12-15T12:00:02.000Z",
+      });
+      return { jobId: request.jobId };
+    }
     this.results.set(
       request.jobId,
       request.type === "sbom"
@@ -85,7 +139,21 @@ class FakeRunner implements ScanRunner {
             skippedSymlinks: 0,
             ...times,
           }
-        : {
+        : request.type === "secrets"
+          ? {
+              jobId: request.jobId,
+              type: "secrets",
+              repo: request.repo,
+              include: request.include,
+              exclude: request.exclude,
+              missingExclude: [],
+              tool: { name: "gitleaks", version: "8.30.1" },
+              keyId: request.keyId,
+              commits: 2,
+              findings: [],
+              ...times,
+            }
+          : {
             jobId: request.jobId,
             type: "match",
             tool: { name: "osv-scanner", version: "2.7.1" },
@@ -175,7 +243,13 @@ describe("scanning from the web app", () => {
     await settleScanNow();
 
     // The tip and the tag, through the runner's repos folder; two commits with the same dependencies: one SBOM, matched once.
-    expect(runner.submitted.map((request) => (request.type === "sbom" ? `sbom ${request.repo.path}` : "match"))).toEqual(["sbom widget", "sbom widget", "match"]);
+    expect(
+      runner.submitted.flatMap((request) =>
+        request.type === "match" ? ["match"] : request.type === "sbom" || request.type === "secrets" ? [`${request.type} ${request.repo.path}`] : [],
+      ),
+    ).toEqual(["sbom widget", "sbom widget", "match", "secrets widget"]);
+    expect(runner.submitted.filter((request) => request.type === "code")).toHaveLength(2);
+    expect(runner.submitted.filter((request) => request.type === "infrastructure")).toHaveLength(2);
 
     const overview = buildSecurityOverview(app);
     expect(overview.schedule.scanNow).toBeNull();
@@ -215,7 +289,8 @@ describe("scanning from the web app", () => {
     await settleScanNow();
 
     const overview = buildSecurityOverview(app);
-    expect(overview.issues).toMatchObject({ unsorted: 0, suppressed: 0, kinds: [{ kind: "dependency", total: 1, open: { high: 1 } }] });
+    expect(overview.issues).toMatchObject({ unsorted: 0, suppressed: 0 });
+    expect(overview.issues.kinds.find((kind) => kind.kind === "dependency")).toMatchObject({ total: 1, open: { high: 1 } });
     expect(overview.issues.open).toEqual([
       expect.objectContaining({ name: "lodash", displayId: "CVE-2021-23337", manifest: "package-lock.json", state: "open", repos: [expect.objectContaining({ path: "widget" })] }),
     ]);
@@ -231,6 +306,7 @@ describe("scanning from the web app", () => {
     const suppressed = buildRepoSecurity("widget", app).issues!.issues[0]!;
     expect(suppressed).toMatchObject({ state: "suppressed", statement: { status: "not_affected", actor: "user:web", reason: "Vendored copy is patched." } });
     expect(buildSecurityOverview(app).issues).toMatchObject({ open: [], suppressed: 1 });
+    expect(buildSecurityOverview(app).issues.findings).toHaveLength(1);
     expect(buildRepoSecurity("widget", app).issues!.log.map((event) => [event.type, event.actor])).toEqual([["statement", "user:web"]]);
 
     // OpenVEX's rules are checked where the statement is recorded.
@@ -241,6 +317,34 @@ describe("scanning from the web app", () => {
     expect(buildRepoSecurity("widget", app).issues!.issues[0]!.state).toBe("open");
     expect(() => mergeFromWeb({ issue: issue.issue, into: issue.issue, reason: null }, app)).toThrow(/already triaged/);
     expect(() => unmergeFromWeb({ issue: issue.issue, reason: null }, app)).toThrow(/not merged/);
+    await settleIssueSort();
+  });
+
+  it("shows code issues on the repo tab and beside dependency issues on the Security page, and triages them the same way", async () => {
+    repo("widget");
+    const app = makeApp(true);
+    app.refresh();
+    await watchFromWeb(["widget"], app);
+    expect(startScanNow(null, app)).toBeNull();
+    await settleScanNow();
+
+    const tab = buildRepoSecurity("widget", app);
+    expect(tab.commits[0]!.code).toMatchObject({ findings: 1, tools: "opengrep 2.1.0", rules: "gitlab-sast-rules v2.10.3", errors: 0, renames: null });
+    expect(tab.codeIssues).toMatchObject({ kind: "code", unsorted: 0 });
+    const issue = tab.codeIssues!.issues[0]!;
+    expect(issue).toMatchObject({ title: "Eval injection", severity: { level: "high" }, file: "src/app.js", state: "open", tip: true, tags: ["v1.0"] });
+    expect(tab.attempts.map((attempt) => attempt.scanner).sort()).toEqual(["code", "code", "infrastructure", "infrastructure", "sbom", "sbom"]);
+
+    const overview = buildSecurityOverview(app);
+    expect(overview.issues.kinds.map((kind) => [kind.kind, kind.total])).toEqual([
+      ["dependency", 1],
+      ["code", 1],
+    ]);
+    expect(overview.issues.findings).toEqual([expect.objectContaining({ issue: issue.issue, repos: [expect.objectContaining({ path: "widget" })] })]);
+
+    suppressFromWeb({ issue: issue.issue, status: "not_affected", justification: "vulnerable_code_not_in_execute_path", reason: null, validFrom: null, validTo: null, copy: null }, app);
+    expect(buildRepoSecurity("widget", app).codeIssues!.issues[0]).toMatchObject({ state: "suppressed", statement: { actor: "user:web" } });
+    expect(buildSecurityOverview(app).issues.kinds.find((kind) => kind.kind === "code")).toMatchObject({ total: 0, suppressed: 1 });
     await settleIssueSort();
   });
 

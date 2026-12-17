@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MatchJobRequest } from "../src/contract.js";
-import { interpret, runMatchJob, type MatchDeps } from "../src/match.js";
+import { interpret, runMatchJob, unsupportedEcosystem, type MatchDeps } from "../src/match.js";
 import { SnapshotStore } from "../src/osv-db.js";
 import { Git } from "../src/repo.js";
 import { ToolVersions } from "../src/tools.js";
@@ -74,7 +74,7 @@ async function deps(script: Record<string, unknown>): Promise<MatchDeps> {
   const syft = await fake(FAKE_SYFT, scripts, {});
   return {
     osvScanner: osv,
-    versions: new ToolVersions({ syft, osvScanner: osv }, new Git({ baseEnv: BASE_ENV }), BASE_ENV),
+    versions: new ToolVersions({ syft, osvScanner: osv, gitleaks: ["false"], opengrep: [], trivy: [] }, new Git({ baseEnv: BASE_ENV }), BASE_ENV),
     store,
     maxOutputBytes: 1024 * 1024,
     baseEnv: BASE_ENV,
@@ -204,6 +204,42 @@ describe("runMatchJob", () => {
     ]);
   });
 
+  it("runs again without a database OSV-Scanner crashes on, and lists that ecosystem as unchecked", async () => {
+    // OSV-Scanner 2.7.1 and 2.8.0 panic ("unsupported ecosystem GitHub Actions") as soon as an action in the SBOM has
+    // an advisory, which failed every match of a repository whose workflows use such an action.
+    bucket.set("GitHub Actions", { feed: feed("2026-12-14T08:00:00Z", "GHSA-gha"), zip: zipBytes("gha v1") });
+    const action = { type: "library", name: "actions/download-artifact", version: "v8.0.2", purl: "pkg:github/actions/download-artifact@v8.0.2" };
+    const runsFile = join(scripts, "runs.jsonl");
+    const ctx = context(jobDir);
+    const result = await runMatchJob(
+      request({ ...SBOM, components: [...SBOM.components, action] }),
+      ctx,
+      await deps({ exitCode: 1, results: [FINDING], panicsOn: ["GitHub Actions"], runsFile, version: "2.7.1" }),
+    );
+
+    const runs = (await readFile(runsFile, "utf8")).trim().split("\n").map((line) => Object.keys(JSON.parse(line) as object).sort());
+    expect(runs).toEqual([["GitHub Actions", "PyPI", "npm"], ["PyPI", "npm"]]);
+    expect(ctx.logs).toContain('osv-scanner 2.7.1 crashed on GitHub Actions ("unsupported ecosystem"); running it again without that database');
+    expect(result.outcome).toBe("vulnerabilities");
+    expect((result.report.results as unknown[])[0]).toEqual(FINDING);
+    expect(result.unchecked).toEqual([
+      { ecosystem: "GitHub Actions", reason: 'osv-scanner 2.7.1 cannot match GitHub Actions packages: it crashes with "unsupported ecosystem GitHub Actions"' },
+    ]);
+    // The result names only the snapshots the run that counted could read.
+    expect(result.databases.map((db) => db.ecosystem)).toEqual(["npm", "PyPI"]);
+    expect(await readdir(join(dbDir, "runs"))).toEqual([]);
+  });
+
+  it("leaves a database out only once, then fails naming the panic rather than the end of its stack", async () => {
+    const runsFile = join(scripts, "runs.jsonl");
+    const stderr = "panic: unsupported ecosystem npm\n\tpanic: runtime error: invalid memory address\n\ngoroutine 1 [running]:\nmain.main()\n\tmain.go:15 +0x8c\n";
+    await expect(runMatchJob(request(), context(jobDir), await deps({ exitCode: 2, stdout: "", stderr, runsFile }))).rejects.toThrow(
+      /^osv-scanner failed \(exit code 2\): panic: unsupported ecosystem npm$/,
+    );
+    expect((await readFile(runsFile, "utf8")).trim().split("\n")).toHaveLength(2);
+    expect(await readdir(join(dbDir, "runs"))).toEqual([]);
+  });
+
   it("reports an SBOM without packages as no-packages", async () => {
     const result = await runMatchJob(request({ bomFormat: "CycloneDX", components: [] }), context(jobDir), await deps({ exitCode: 128, stdout: "" }));
     expect(result).toMatchObject({ outcome: "no-packages", report: { results: [] }, unchecked: [] });
@@ -240,5 +276,21 @@ describe("interpret", () => {
     expect(() => interpret(run(2, '{"results":[]}'))).toThrow(/exit code 2/);
     expect(() => interpret(run(null, '{"results":[]}'))).toThrow(/osv-scanner failed/);
     expect(() => interpret(run(127, '{"results":[]}', "some other error"))).toThrow(/some other error/);
+  });
+
+  it("names a crash by its panic line", () => {
+    const stderr = "Loaded npm local db\npanic: index out of range\n\ngoroutine 1 [running]:\nmain.main()\n\tmain.go:15 +0x8c\n";
+    expect(() => interpret(run(2, "", stderr))).toThrow(/: panic: index out of range$/);
+  });
+});
+
+describe("unsupportedEcosystem", () => {
+  const run = (code: number | null, stderr: string) => ({ code, stderr });
+
+  it("reads the ecosystem OSV-Scanner crashed on for want of version rules", () => {
+    expect(unsupportedEcosystem(run(2, "Loaded x\npanic: unsupported ecosystem GitHub Actions\n\tpanic: runtime error\n"))).toBe("GitHub Actions");
+    expect(unsupportedEcosystem(run(2, "panic: index out of range\n"))).toBeNull();
+    // A run that finished is a result, whatever it printed.
+    expect(unsupportedEcosystem(run(1, "panic: unsupported ecosystem npm\n"))).toBeNull();
   });
 });

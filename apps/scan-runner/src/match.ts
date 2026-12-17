@@ -4,8 +4,13 @@
 // with findings, or 127 with none). The only trace is a line on stderr. The runner downloads the databases an SBOM
 // needs before the run and turns any that are still missing into `unchecked`, so "no findings" is never mistaken for
 // "checked and clean".
+//
+// OSV-Scanner (2.7.1 and 2.8.0) also crashes ("panic: unsupported ecosystem GitHub Actions") when it compares a
+// version against an advisory of an ecosystem it has no version rules for. That happens as soon as an SBOM lists a
+// GitHub Action that has any advisory, and it would fail the whole match, losing every other ecosystem's findings.
+// The runner then runs it again without that ecosystem's database and lists the ecosystem as unchecked, with why.
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord, type MatchJobRequest, type MatchOutcome, type MatchResult, type UncheckedEcosystem } from "./contract.js";
 import { ecosystemsInSbom } from "./ecosystems.js";
@@ -52,28 +57,40 @@ export async function runMatchJob(request: MatchJobRequest, ctx: JobContext, dep
       `Running osv-scanner ${version} against ${pinned.databases.length} snapshot(s): ` +
         pinned.databases.map((db) => `${db.ecosystem}@${db.sha256.slice(0, 12)}`).join(", "),
     );
-    const run = await runTool(
-      deps.osvScanner,
-      ["scan", "source", "-L", sbomPath, "--format", "json", "--offline-vulnerabilities", "--offline"],
-      {
+    const scan = () =>
+      runTool(deps.osvScanner, ["scan", "source", "-L", sbomPath, "--format", "json", "--offline-vulnerabilities", "--offline"], {
         name: "osv-scanner",
         cwd: ctx.jobDir,
         env: toolEnv(deps.baseEnv, { HOME: home, TMPDIR: home, OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: pinned.cacheDir }),
         signal,
         maxOutputBytes: deps.maxOutputBytes,
         ...(deps.killGraceMs !== undefined ? { killGraceMs: deps.killGraceMs } : {}),
-      },
-    );
+      });
+    // Databases left out of this run because OSV-Scanner crashes on them.
+    const withheld = new Map<string, UncheckedEcosystem>();
+    let run = await scan();
+    for (let ecosystem = unsupportedEcosystem(run); ecosystem !== null; ecosystem = unsupportedEcosystem(run)) {
+      // Only a database this run has can be left out, and each only once; otherwise the crash is the result.
+      if (withheld.has(ecosystem) || !pinned.databases.some((db) => db.ecosystem === ecosystem)) break;
+      ctx.log(`osv-scanner ${version} crashed on ${ecosystem} ("unsupported ecosystem"); running it again without that database`);
+      withheld.set(ecosystem, {
+        ecosystem,
+        reason: `osv-scanner ${version} cannot match ${ecosystem} packages: it crashes with "unsupported ecosystem ${ecosystem}"`,
+      });
+      await rm(join(pinned.cacheDir, "osv-scalibr", ecosystem), { recursive: true, force: true });
+      run = await scan();
+    }
     const { outcome, report, loadErrors } = interpret(run);
 
     const unchecked = new Map<string, UncheckedEcosystem>();
     for (const entry of missing) unchecked.set(entry.ecosystem, entry);
+    for (const entry of withheld.values()) if (!unchecked.has(entry.ecosystem)) unchecked.set(entry.ecosystem, entry);
     for (const entry of loadErrors) if (!unchecked.has(entry.ecosystem)) unchecked.set(entry.ecosystem, entry);
     return {
       jobId: request.jobId,
       type: "match",
       tool: { name: "osv-scanner", version },
-      databases: pinned.databases,
+      databases: pinned.databases.filter((db) => !withheld.has(db.ecosystem)),
       unchecked: [...unchecked.values()].sort((a, b) => a.ecosystem.localeCompare(b.ecosystem)),
       outcome,
       report,
@@ -86,6 +103,14 @@ export async function runMatchJob(request: MatchJobRequest, ctx: JobContext, dep
 }
 
 const LOAD_ERROR = /could not load db for (.+?) ecosystem: (.+)$/gm;
+const PANIC = /^panic: .+$/m;
+const UNSUPPORTED_ECOSYSTEM = /^panic: unsupported ecosystem (.+?)\s*$/m;
+
+/** The ecosystem OSV-Scanner crashed on for want of version rules (see the top of this file), or null. */
+export function unsupportedEcosystem(run: Pick<ToolRun, "code" | "stderr">): string | null {
+  if (run.code === 0 || run.code === 1) return null;
+  return UNSUPPORTED_ECOSYSTEM.exec(run.stderr)?.[1] ?? null;
+}
 
 /**
  * OSV-Scanner's exit codes: 0 no findings, 1 findings, 127 an error (also when every database it needed was
@@ -103,7 +128,8 @@ export function interpret(run: ToolRun): {
   }
   const errors = [...loadErrors.values()];
   const text = run.stdout.toString("utf8").trim();
-  const fail = () => new Error(`osv-scanner failed (exit code ${run.code}): ${tail(run.stderr) || "no message"}`);
+  // A Go panic ends with its stack, so the last lines say nothing: name the panic instead.
+  const fail = () => new Error(`osv-scanner failed (exit code ${run.code}): ${PANIC.exec(run.stderr)?.[0] ?? (tail(run.stderr) || "no message")}`);
 
   if (run.code === 128 && text === "") return { outcome: "no-packages", report: { results: [] }, loadErrors: errors };
   if (run.code !== 0 && run.code !== 1 && !(run.code === 127 && errors.length > 0)) throw fail();

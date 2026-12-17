@@ -1,8 +1,16 @@
 import {
+  allIssuesOverview,
   clientActor,
+  copyFindingIssues,
   copyIssues,
+  copySecrets,
+  secretOverview,
+  setRotation,
+  type CopySecrets,
+  type RotationStatus,
+  type RotationWritten,
+  type SecretOverview,
   correctAliases,
-  issueOverview,
   mergeIssue,
   recordStatement,
   splitIssue,
@@ -10,9 +18,11 @@ import {
   unmergeIssue,
   withdrawAliasCorrection,
   withdrawStatement,
+  type AllIssuesOverview,
+  type CopyFindingIssues,
   type CopyIssues,
+  type FindingKind,
   type IdentityContext,
-  type IssueOverview,
   type StatementInput,
   type StatementWritten,
   type VexJustification,
@@ -66,9 +76,26 @@ export function buildCopyIssues(ctx: IdentityContext, copy: string, app: GitLibA
   return issues;
 }
 
-/** Open issues across the watched repositories, for the Security page. */
-export function buildIssueOverview(ctx: IdentityContext, app: GitLibApp = getApp()): IssueOverview {
-  const overview = issueOverview(ctx);
+/** A watched copy's code (or infrastructure) issues, for its Security tab, the same way. */
+export function buildCopyFindingIssues(ctx: IdentityContext, copy: string, kind: FindingKind, app: GitLibApp = getApp()): CopyFindingIssues {
+  const issues = copyFindingIssues(ctx, copy, kind);
+  if (issues.unsorted > 0) sortUnsortedSoon(app);
+  return issues;
+}
+
+/** The secrets committed in a watched copy's history, for its Security tab. */
+export function buildCopySecrets(ctx: IdentityContext, copy: string): CopySecrets {
+  return copySecrets(ctx, copy);
+}
+
+/** Secrets across the watched repositories, for the Security page. */
+export function buildSecretOverview(ctx: IdentityContext): SecretOverview {
+  return secretOverview(ctx);
+}
+
+/** Open issues of every kind across the watched repositories, for the Security page. */
+export function buildIssueOverview(ctx: IdentityContext, app: GitLibApp = getApp()): AllIssuesOverview {
+  const overview = allIssuesOverview(ctx);
   if (overview.unsorted > 0) sortUnsortedSoon(app);
   return overview;
 }
@@ -114,6 +141,19 @@ export function unmergeFromWeb(request: { issue: string; reason: string | null }
 
 export function splitFromWeb(request: { issue: string; advisory: string; reason: string | null }, app: GitLibApp = getApp()) {
   return splitIssue(identityContext(app).db, request.issue, request.advisory, { actor, reason: request.reason });
+}
+
+export interface RotationRequest {
+  issue: string;
+  status: RotationStatus;
+  reason: string | null;
+  /** When it happened, a date or time; empty for now. */
+  at: string | null;
+}
+
+/** Sets a secret's rotation status. */
+export function rotationFromWeb(request: RotationRequest, app: GitLibApp = getApp()): RotationWritten {
+  return setRotation(identityContext(app).db, request.issue, { status: request.status, reason: request.reason, at: request.at }, { actor });
 }
 
 /** Records (or withdraws) a correction to the feed's aliases of two advisories. */

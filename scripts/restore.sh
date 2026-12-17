@@ -36,7 +36,8 @@ gitlib backup verify /restore/backup.tar.gz
 
 if [[ $ASSUME_YES -ne 1 ]]; then
   echo
-  echo "This REPLACES the notes, descriptions, favorites, planning data, appsec data and config.toml in the 'gitlib-data' volume."
+  echo "This REPLACES the notes, descriptions, favorites, planning data, appsec data and config.toml in the 'gitlib-data' volume,"
+  echo "and appsec's secret-hashing key in the 'appsec-key' volume."
   read -r -p "Continue? [y/N] " answer || answer=""
   [[ "$answer" =~ ^[Yy]$ ]] || { echo "Aborted; nothing changed."; exit 1; }
 fi

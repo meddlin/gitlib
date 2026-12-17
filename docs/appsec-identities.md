@@ -2,7 +2,8 @@
 
 Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Repositories,
 copies, refs and releases are built (E3, see "As built"), and so are dependency issues (E5 step 5, see "As built
-(dependency issues)"); secret and code findings are not yet.
+(dependency issues)"), secret issues (E8, see "As built (secrets)"), code issues (E9, see "As built (code issues)")
+and infrastructure issues and base images (E10, see "As built (infrastructure issues and base images)").
 Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec decision
 in `docs/appsec-platform.md`.
 
@@ -159,9 +160,9 @@ Made by the owner on 2026-12-10.
 
 1. **The HMAC key for secrets:** where it lives (the app home, outside `appsec.db`), whether `backup.ts` includes it
    (without it, secrets found after a restore cannot be matched to earlier ones), and how it is rotated.
-2. **The fallback fingerprint for code findings:** how much surrounding code it hashes, and how whitespace and
-   formatting changes are normalised.
-3. **Container images and infrastructure-as-code findings:** their issue keys, once those scanners are chosen.
+2. **The fallback fingerprint for code findings:** answered by E9 (owner, 2026-12-17): see "As built (code issues)".
+3. **Container images and infrastructure-as-code findings:** answered by E10 (owner, 2026-12-17): see "As built
+   (infrastructure issues and base images)".
 4. **Following a local copy across moves:** answered by E3: planning's matching moved into a shared helper,
    `matchMovedRepos` in `@gitlib/core` (`GitLibApp.followMovedRepos`), which both use. See "As built".
 
@@ -226,3 +227,66 @@ in what this note left open:
   dependency: SBOM, component position, advisory, and the matcher's ecosystem, name and version).
 - **Statements attach to the lineage by default** (scope `lineage`), and to one copy when you choose (scope = its copy
   key), which takes precedence there (decision 2).
+
+## As built (secrets: E8)
+
+Secret issues and their occurrences are built in `packages/appsec/src/secrets` (appsec migration 7). Where it fills in
+what this note left open:
+
+- **The issue key** is the issue key of kind `secret` with no lineage, over the Gitleaks rule and the keyed hash
+  (`gitlib-issue-v1`, as every kind). Its parts are `{rule, hash}`; the hash is never shown, and the handle is the key's
+  first 12 characters as for every issue. The rules take the natural key only: there is nothing to group, as aliases
+  group dependency issues. One credential matched by two rules is two issues, which you can merge.
+- **The keyed hash** is HMAC-SHA256 with the secret-hashing key over `gitlib-appsec-secret-v1\n` and the secret's value,
+  made in the scan runner (`packages/appsec/src/scan-runner/secret-hash.ts`, shared by the runner and appsec). The
+  value never leaves the runner.
+- **The key** lives in the app home as `appsec-key/secret-hash.key`, outside `appsec.db`, and backups include it (open
+  question 1, as the plan decided it). How the key itself is rotated is still open: gitlib never replaces it, and a
+  new key makes every secret found from then on a new issue. See `docs/runbook.md`, "Secret scanning".
+- **An occurrence** is lineage + commit + file + line + column + rule + keyed hash (`gitlib-occurrence-v1`). Gitleaks'
+  fingerprint is kept with it as data only. A file path that contains the secret is stored as "path withheld".
+- **Rotation status** (not rotated, in progress, rotated, not a secret) belongs to the issue, as the table above says;
+  merging two secret issues makes the target's status cover both.
+## As built (code issues: E9)
+
+Decided by the owner on 2026-12-17, with the rule source (Opengrep with GitLab's SAST rules, MIT, Apache-2.0 and
+LGPL-3.0 parts only). Built in `packages/appsec/src/findings` and `apps/scan-runner/src/fingerprint.ts`:
+
+- **Issue key:** lineage + rule + file (as first seen) + fingerprint: `SHA-256("gitlib-issue-v1", ["code", lineage,
+  rule, file, fingerprint])`, the parts kept as `{scanner, rule, file, anchor}`. The scanner is data, not part of the
+  key.
+- **The fingerprint** is made by the scan runner from the clean copy of the commit, since Opengrep's own includes the
+  file's path. `lines hash = SHA-256("gitlib-lines-v1\n" + the finding's whole lines, start to end, with every
+  whitespace character removed)`, then `fingerprint = SHA-256("gitlib-fingerprint-v1\n" + lines hash + "\n" + n)`,
+  where n counts the earlier findings (in line and column order) of the same rule with the same lines hash in the same
+  file. No line numbers, no path and no rule: a finding that moves, is reindented or reflowed, or whose file is renamed
+  keeps it; two identical matches in one file differ by n. Two rules matching the same lines share a fingerprint and
+  are told apart by the rule in the key. Checked with the real Opengrep 2.1.0 on a commit that moved a file and added
+  lines above the findings: every fingerprint stayed the same.
+- **Renames** are git's (`diff-tree -r -z --find-renames`, run by the runner through a scratch repository with none of
+  the repository's config) between the copy's previous code scan and this one. An occurrence whose file is a rename
+  target is taken by an issue (or a linked occurrence) at the rename's source.
+- **Rule aliases** join rule ids within one scanner: an occurrence of rule B is taken by an issue keyed by rule A when
+  an alias joins them, recorded by a scan (a stable id shared across rules versions) or by you.
+- **Occurrence key:** `SHA-256("gitlib-occurrence-v1", ["code", lineage, set, position])`, content-keyed like
+  dependency occurrences.
+- **Secrets stay out:** rules about hard-coded secrets (CWE-798, CWE-259, CWE-321) are left out of the image and
+  dropped by the runner if one slips through, so no secret's surrounding lines go into a fingerprint.
+
+## As built (infrastructure issues and base images: E10)
+
+Decided by the owner on 2026-12-17, with the scanner (Trivy by digest, offline, plus gitlib's own Compose rules):
+
+- **Infrastructure issue key:** lineage + file (as first seen) + check + resource: `SHA-256("gitlib-issue-v1",
+  ["infrastructure", lineage, file, rule, anchor])`. The anchor is the resource the scanner names (Trivy's
+  `CauseMetadata.Resource`, a Terraform resource such as `aws_s3_bucket.logs`; the Compose service a gitlib rule
+  matched in), else `lines:` + the fingerprint of the flagged lines (as for code), else "" (a check about the whole
+  file, such as a Dockerfile with no `USER`). Renames and rule aliases are followed as for code.
+- **Kubernetes manifests** have no resource from Trivy (0.77.0 leaves `Resource` empty for them), so their checks are
+  anchored to the container's lines: a change inside the container's block (a new image tag) makes a new issue.
+- **Base images:** a vulnerability in a base image is a dependency issue keyed by lineage + `<Dockerfile> FROM <image
+  without tag or digest>` (the manifest) + package + first advisory, so moving to a newer tag of the same image keeps
+  the issue while the package stays vulnerable. Image names are normalised as Docker does (`node` is
+  `docker.io/library/node`).
+- **An image is identified by its platform manifest digest** (`sha256:…`), as OCI does: one SBOM per digest
+  (`image_sboms`). Which digest a tag means is a recorded, dated fact (`image_resolutions`).

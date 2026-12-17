@@ -141,11 +141,12 @@ set. The design, including the coding-agent hand-off still to come behind the sa
 ## Application security (appsec)
 
 gitlib is growing an application security capability, behind its own switch, **off by default** and independent of
-the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies: a
+the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies and
+base images, for secrets committed in their history and for security flaws in their code and configuration: a
 **Security** link in the top bar opens the `/security` page, and each repository's page has a **Security** tab (see
-[Scanning](#scanning) below). With it off none of these exist (`/security` is not found), appsec server functions
-answer 404, no scan is scheduled and the scan runner is sent nothing. Turn it on in any of these places; the first one
-that is set wins:
+[Scanning](#scanning), [Secrets](#secrets) and [Code scanning](#code-scanning) below). With it off none of these exist
+(`/security` is not found), appsec server functions answer 404, no scan is scheduled and the scan runner is sent
+nothing. Turn it on in any of these places; the first one that is set wins:
 
 1. `GITLIB_APPSEC_ENABLED=true` in the environment (`.env` in Docker). The Settings page then shows the switch locked.
 2. **Settings > Application security** in the web app. Saved on the server, and applied at once, without a restart.
@@ -159,7 +160,7 @@ that is set wins:
 `gitlib appsec status` says whether appsec is on and which of these set it.
 
 **Scan runner.** Scanners run in their own container, `scan-runner` (Syft makes SBOMs, OSV-Scanner matches them
-against OSV's vulnerability databases). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
+against OSV's vulnerability databases, Gitleaks finds committed secrets, Opengrep scans code, Trivy scans configuration). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
 `.env`. With appsec on, **Settings > Application security** shows whether the web app can reach it, the scanner
 versions and how many OSV databases it has downloaded. With the profile on, `scripts/deploy.sh` rebuilds the runner
 with every deploy, and it warns when appsec is on but the runner isn't running. With appsec off the web app sends it
@@ -247,14 +248,77 @@ gitlib appsec rematch                # match every SBOM at a current tip or tag 
 
 In Docker these run in the `web` container (`docker compose exec web gitlib appsec scan`), which reaches the runner.
 
+### Code scanning
+
+The same scans also scan each commit's **code**, with [Opengrep](https://github.com/opengrep/opengrep) (LGPL-2.1) and
+[GitLab's SAST rules](https://gitlab.com/gitlab-org/security-products/sast-rules), from the same clean copy, once per
+commit. The rules cover JavaScript and TypeScript, Python, Go, Java, Kotlin, Scala, C#, C, Swift and Objective-C. The
+runner's image carries a pinned set of them: the parts under licences that let gitlib be published and offered as a
+service (MIT, Apache-2.0 and LGPL-3.0), not the ones under GitLab's paid-edition licence, the Commons Clause or the
+GPL. Rules about hard-coded secrets are left out: secrets are found by secret scanning, and a code finding on a secret
+would keep a hash of the code around it.
+
+- **What is kept:** which rule matched, in which file and on which lines, the rule's description, CWE and severity
+  (the rule's own: critical, high, medium, low or info), and a fingerprint the runner makes of the matched lines. Never
+  the code itself: not in `appsec.db`, the pages, the CLI or the logs. To see the code, open the file at the line.
+- **Which files:** Opengrep's own list of what to skip (tests, `node_modules`, build output, vendored and minified
+  files, files over 1 MB) unless the repository has a `.semgrepignore`, which replaces that list.
+- **Issues:** one per rule, file and matched code. A finding that moves within its file keeps its issue (the
+  fingerprint has no line numbers and ignores whitespace), and so does one whose file is renamed: each code scan is
+  compared with the repository's previous one, and the files git sees as renamed in between are followed. Two
+  identical matches in one file are two issues.
+- **Renamed rules:** when a rules upgrade gives a rule a new id, the scan that first sees it records a **rule alias**
+  (GitLab keeps a stable id for each rule), and its findings keep their issues. You can record one yourself with
+  `gitlib appsec rules alias`.
+- **Triage** is the same as for dependency issues (see below): suppress with an OpenVEX statement, merge, history. Code
+  issues are not split.
+
+```bash
+gitlib appsec issues list <repo> --kind code           # only code issues (default: every kind)
+gitlib appsec rules list [--json]                      # rule aliases, and the rules scans have reported
+gitlib appsec rules alias <scanner> <rule> <old-rule> [--reason TEXT] [--withdraw]
+```
+
+### Infrastructure and base images
+
+The same scans also check each commit's **configuration**: Dockerfiles, Kubernetes manifests, Helm charts, Terraform,
+CloudFormation, Azure ARM templates and Ansible, with [Trivy](https://github.com/aquasecurity/trivy)'s built-in checks
+(offline: they are the ones compiled into the pinned Trivy, and change only when it is upgraded), and **Compose files**,
+with a small set of checks written for gitlib (Trivy has none for Compose): a privileged service, the Docker socket or a
+sensitive host folder mounted, a host namespace shared, a dangerous capability added, seccomp or AppArmor turned off.
+
+- **Issues:** one per file, check and resource. The resource is what the check names (a Terraform resource such as
+  `aws_s3_bucket.logs`, a Compose service such as `web`); without one, the flagged lines (fingerprinted the way code
+  findings are), and for a check about the whole file (a Dockerfile with no `USER`), the file. Renamed files are
+  followed, as for code. Checks about secrets in configuration are left out: secret scanning finds those, and gitlib
+  must not keep a hash of the lines around a secret.
+- **Base images:** every image a Dockerfile's `FROM` names (not `scratch` or an earlier stage; build arguments with
+  defaults are filled in) is looked up on its registry and, unless gitlib already has it, pulled by its digest and
+  given an SBOM, which is matched like a commit's. Their vulnerabilities are **dependency issues** of the repository,
+  under the Dockerfile and the image without its tag (`Dockerfile FROM docker.io/library/node`), so moving to a newer
+  tag that still has the vulnerable package keeps the issue. A repository's Security tab lists each commit's base
+  images, what they resolved to and their SBOMs.
+- **Limits:** a tag is looked up at most once a day; an image digest is pulled once, ever; images over 1 GiB
+  (compressed) are looked up but not pulled; at most 10 lookups per scan. Only public images from public registries,
+  without a login: a private image shows as "needs a login". `GITLIB_SCAN_IMAGE_PLATFORM` (default `linux/amd64`) and
+  `GITLIB_SCAN_MAX_IMAGE_MB` (default 1024) change the platform and the limit. Nothing uses the Docker socket: the
+  runner talks to the registry itself.
+
+```bash
+gitlib appsec issues list <repo> --kind infrastructure   # only infrastructure issues
+gitlib appsec results <repo>                             # each tip and tag, with its base images
+```
+
 ### Issues and triage
 
-What scans find is sorted into **issues**, the things you triage. A dependency issue is one vulnerable package in one
-manifest of one repository, keyed by the first advisory found for it: the same vulnerable package in two lockfiles is
-two issues, each triaged on its own, and upgrading to a version that is still vulnerable stays the same issue. An
-advisory reported later under another id of the same vulnerability (its GHSA, then its CVE) joins the issue it is an
-alias of. Every scan and daily re-match sorts what it found at its end; which issue each finding belongs to is
-recorded, so nothing is re-sorted behind your back.
+What scans find is sorted into **issues**, the things you triage: dependency issues (base images' included), code issues
+and infrastructure issues (see [Code scanning](#code-scanning) and [Infrastructure and base
+images](#infrastructure-and-base-images)). A dependency issue is one vulnerable package in one manifest of one
+repository, keyed by the first advisory found for it: the same vulnerable package in two lockfiles is two issues, each
+triaged on its own, and upgrading to a version that is still vulnerable stays the same issue. An advisory reported later
+under another id of the same vulnerability (its GHSA, then its CVE) joins the issue it is an alias of. Every scan and
+daily re-match sorts what it found at its end; which issue each finding belongs to is recorded, so nothing is re-sorted
+behind your back.
 
 - **Open** means at a watched repository's default-branch tip and not suppressed. An issue only at tags shows as
   **only in tags**; one at none of them any more, as **no longer found**, with its history kept.
@@ -276,7 +340,7 @@ recorded, so nothing is re-sorted behind your back.
   changed or deleted: a new statement replaces the old one in force, and the old one stays in the history.
 
 ```bash
-gitlib appsec issues list <repo> [--all] [--json]     # open and suppressed issues, with age (--all: tags only, gone)
+gitlib appsec issues list <repo> [--all] [--json] [--kind K]  # open and suppressed issues, with age (--all: tags only, gone)
 gitlib appsec issues show <issue> [--json]            # one issue: where it is, statements in force, history
 gitlib appsec issues suppress <issue> [--status not_affected|affected|fixed|under_investigation]
                               [--justification J] [--reason TEXT] [--from TIME] [--until TIME] [--only <repo>]
@@ -290,6 +354,40 @@ gitlib appsec aliases same|different|withdraw <advisory> <advisory> [--reason TE
 
 An issue is named by the first 12 characters of its id, as the pages and `issues list` show it; any unique prefix of
 6 or more works.
+
+### Secrets
+
+Each scan also looks for **secrets committed** in a watched repository's history, with
+[Gitleaks](https://github.com/gitleaks/gitleaks) in the scan runner: the whole history behind the default-branch tip
+and every tag the first time, then only the commits added since. gitlib **never stores or shows a secret's value, or
+the code around it**: the runner hashes each secret with a key of gitlib's (HMAC-SHA256) and sends back only the hash
+and where the secret is (commit, file, line, and the Gitleaks rule that found it). A file whose own name contains the
+secret is shown as "path withheld".
+
+- **One issue per secret,** across every repository: the same token committed in two files of one repository and in a
+  third repository is one secret to rotate, with three places. A secret stays in the history once committed, so it is
+  open until you set its **rotation status**: **not rotated** (until someone looks at it), **rotation in progress**,
+  **rotated** or **not a secret** (a test value, a placeholder; give the reason). Rotated and not a secret close it.
+  You can say when it happened (earlier than now shows as backdated). Every change is in the secret's history, with who
+  made it and when.
+- **Where:** the **Security** page lists the secrets not rotated yet (and counts them in **Open issues**), each with the
+  repositories it was committed in; a repository's **Security** tab lists the secrets in its history, with its own
+  places first, whether its history has been scanned and when, and the rotated ones.
+- **What a commit cannot do:** a `gitleaks:allow` comment, a `.gitleaks.toml` or a `.gitleaksignore` committed in the
+  repository hides nothing, and nothing in the repository's git config runs. Triage happens in gitlib.
+- **The hashing key** is a file in the app home, `appsec-key/secret-hash.key`, made the first time gitlib scans for
+  secrets. Backups include it. If it goes missing after secrets were found, secret scans stop (the pages say so)
+  until you restore it from a backup, because a new key would turn every secret found from then on into a new issue;
+  `gitlib appsec secret-key --new` starts a new key on purpose. See [`docs/runbook.md`](docs/runbook.md), "Secret
+  scanning".
+
+```bash
+gitlib appsec issues list <repo> [--all] [--json]   # also lists the repository's secrets (--all: rotated ones too)
+gitlib appsec issues show <issue> [--json]           # a secret: every place it was committed, its rotation history
+gitlib appsec issues rotation <issue> not_rotated|in_progress|rotated|not_a_secret [--reason TEXT] [--at TIME]
+gitlib appsec secret-key [--json]                    # the key's id, and which key recorded secrets were hashed with
+gitlib appsec secret-key --new                       # start a key when it is missing (secrets become new issues)
+```
 
 ### CVE search
 
@@ -747,7 +845,9 @@ proxy. See [docs/runbook.md](docs/runbook.md#3-homelab-install) if the page stil
   `docker compose up -d` afterwards and press **Rescan**. On Linux that directory must be writable by uid 1000
   (`sudo chown 1000:1000 /srv/git`); see [docs/runbook.md](docs/runbook.md#3-homelab-install).
 - Config, notes, descriptions and planning data live in the `gitlib-data` volume (`GITLIB_HOME=/data`); the
-  search index lives in `meili-data` and is rebuilt automatically, so it is not backed up.
+  search index lives in `meili-data` and is rebuilt automatically, so it is not backed up. Appsec's secret-hashing key
+  has a small volume of its own, `appsec-key`, mounted at `/data/appsec-key` (and read-only into the scan runner); it
+  is part of the app home and of backups.
 - `docker compose down` keeps your data; `docker compose down -v` **deletes it**.
 - The `gitlib` CLI is in the image: `docker compose exec web gitlib scan`.
 
@@ -773,7 +873,8 @@ scripts/restore.sh backups/gitlib-backup-<timestamp>.tar.gz
 ```
 
 A backup holds `config.toml`, `gitlib.db` (notes, descriptions, favorites), `planning.db` and, once appsec has
-stored something, `appsec.db`, with checksums.
+stored something, `appsec.db` and its secret-hashing key (`appsec-key/secret-hash.key`), with checksums. Keep backups
+private: with the key, the hashes in `appsec.db` can be used to check guesses of a secret.
 Archives are verified when written and again before a restore, and a restore first saves what it replaces.
 Restoring a local backup into the homelab instance is the intended way to promote data between them. The full
 procedure, scheduling, off-site copies, disaster recovery and troubleshooting are in

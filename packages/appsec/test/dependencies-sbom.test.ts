@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  APPSEC_LATEST_SCHEMA_VERSION,
   APPSEC_MIGRATIONS,
   AppsecDisabledError,
   documentForMatching,
@@ -188,7 +189,7 @@ describe("the repository's own packages", () => {
         });
       });
       const upgraded = old.open(APPSEC_MIGRATIONS);
-      expect(upgraded.schemaVersion()).toBe(6);
+      expect(upgraded.schemaVersion()).toBe(APPSEC_MIGRATIONS.length);
       expect(getSbom(upgraded, sbom.sha256)).toMatchObject({ normalisation: 1, projectCount: 0 });
       expect(getSbomComponents(upgraded, sbom.sha256)).toEqual([expect.objectContaining({ name: "lodash", project: false })]);
       expect(old.raw((raw) => raw.prepare("SELECT project FROM sbom_components_current").all())).toEqual([{ project: 0 }]);

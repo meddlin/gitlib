@@ -7,16 +7,19 @@ import { RelativeTime } from "#/components/relative-time";
 import { CodeText } from "#/components/watched-repos";
 import { shortCommit, shortDigest, StateBadge, VulnerablePackageList } from "#/components/appsec-findings";
 import { RepoIssues } from "#/components/appsec-issues";
+import { RepoFindingIssues } from "#/components/appsec-finding-issues";
+import { RepoSecrets } from "#/components/appsec-secrets";
 import { getRepoSecurity, getSbomPackages, scanNow, type CommitScanView, type RepoSecurityView, type SbomPackagesView, type ScanAttemptView } from "#/server/appsec-scan";
 import { watchRepositories } from "#/server/appsec-watch";
 
 const POLL_MS = 3_000;
 
 /**
- * A repository's Security tab: its dependency issues (open, suppressed, only in tags, gone) with their history and
- * triage, then for its default-branch tip and each tag the SBOM (packages, and the components that can't be matched),
- * the vulnerable packages with their advisories, and the match run that found them, with the OSV database snapshot it
- * used and when. Scan now scans this repository alone.
+ * A repository's Security tab: its dependency and code issues (open, suppressed, only in tags, gone) with their history
+ * and triage, the secrets committed in its history with their rotation status, then for its default-branch tip and each
+ * tag the code scan, the SBOM (packages, and the components that can't be matched), the vulnerable packages with their
+ * advisories, and the match run that found them, with the OSV database snapshot it used and when. Scan now scans this
+ * repository alone.
  */
 export function RepoSecurity({ relativePath }: { relativePath: string }) {
   const [view, setView] = useState<RepoSecurityView | null>(null);
@@ -35,7 +38,7 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
 
   const busy = view ? view.scanning !== null || view.schedule.scanNow !== null : false;
   // Findings not yet sorted into issues are sorted in the background; look again until they are.
-  const sorting = (view?.issues?.unsorted ?? 0) > 0;
+  const sorting = (view?.issues?.unsorted ?? 0) + (view?.codeIssues?.unsorted ?? 0) + (view?.infrastructureIssues?.unsorted ?? 0) > 0;
   useEffect(() => {
     if (!busy && !sorting) return;
     const timer = setInterval(load, POLL_MS);
@@ -124,7 +127,11 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
         </p>
       ) : null}
 
-      {view.issues ? <RepoIssues view={view.issues} copy={view.copy} onChanged={load} /> : null}
+      {view.issues ? <RepoIssues view={view.issues} copy={view.copy} tipState={tip && tipIsBranch ? tip.state : null} onChanged={load} /> : null}
+      {view.codeIssues ? <RepoFindingIssues view={view.codeIssues} copy={view.copy} onChanged={load} /> : null}
+      {view.infrastructureIssues ? <RepoFindingIssues view={view.infrastructureIssues} copy={view.copy} onChanged={load} /> : null}
+
+      {view.secrets ? <RepoSecrets view={view.secrets} copy={view.copy} onChanged={load} /> : null}
 
       {view.commits.length > 0 ? (
         <h3 className="-mb-3 text-base font-semibold" id="scans-heading">
@@ -253,16 +260,87 @@ function CommitDetails({ commit }: { commit: CommitScanView }) {
         <p role="status" className="inline-flex items-start gap-2 border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-xs" data-testid="unchecked">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span>
-            Not checked: {match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}. The scan runner had no advisory database for
-            these, so their packages were not looked up.
+            Not checked: {match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}. Their packages were not looked up, so this
+            says nothing either way about them.
           </span>
         </p>
       ) : null}
+
+      <FindingScanLine what="Code" scan={commit.code} failure={commit.codeFailure} />
+      <FindingScanLine what="Configuration" scan={commit.infrastructure} failure={commit.infrastructureFailure} />
+      <BaseImages commit={commit} />
 
       {commit.packages.length > 0 ? <VulnerablePackageList packages={commit.packages} /> : null}
       {match && commit.packages.length === 0 && commit.state === "clean" ? (
         <p className="text-xs text-muted-foreground">No known vulnerabilities in any of its packages, as of this match.</p>
       ) : null}
+    </div>
+  );
+}
+
+/** The commit's newest code (or infrastructure) scan: how many findings, by what, or why there is none. */
+function FindingScanLine({ what, scan, failure }: { what: string; scan: CommitScanView["code"]; failure: CommitScanView["codeFailure"] }) {
+  if (!scan && !failure) return <p className="text-xs text-muted-foreground">{what} not scanned yet.</p>;
+  return (
+    <div className="grid gap-0.5 text-xs" data-testid={`${what.toLowerCase()}-scan`}>
+      {scan ? (
+        <p className="text-muted-foreground">
+          {what} scanned <RelativeTime iso={scan.recordedAt} /> by {scan.tools}
+          {scan.rules ? ` with ${scan.rules}` : ""}: {scan.findings ?? "?"} {scan.findings === 1 ? "finding" : "findings"}
+          {scan.errors > 0 ? `; ${scan.errors} ${scan.errors === 1 ? "file" : "files"} it could not read or parse` : ""}
+          {scan.renames ? `; ${scan.renames} renamed ${scan.renames === 1 ? "file" : "files"} followed` : ""}.
+        </p>
+      ) : null}
+      {failure ? (
+        <p className="text-destructive">
+          {scan ? `A later ${what.toLowerCase()} scan failed` : `The ${what.toLowerCase()} scan failed`} <RelativeTime iso={failure.at} />: {failure.error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const IMAGE_STATE_TEXT: Record<string, string> = { ok: "resolved", "too-large": "over the size limit, not pulled", failed: "could not be resolved" };
+
+/** The base images the commit's Dockerfiles name: what each resolved to, and whether it has an SBOM. */
+function BaseImages({ commit }: { commit: CommitScanView }) {
+  if (commit.images.length === 0 && commit.unresolvedImages.length === 0) return null;
+  return (
+    <div className="grid gap-1 text-xs" data-testid="base-images">
+      <p className="font-medium">Base images ({commit.images.length})</p>
+      <ul className="grid gap-1">
+        {commit.images.map((image) => (
+          <li key={`${image.file}:${image.line}`} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-mono break-all">{image.name}</span>
+            <span className="text-muted-foreground">
+              in {image.file}:{image.line}
+              {image.final ? "" : " (build stage)"}
+            </span>
+            <span className={image.state === "failed" ? "text-destructive" : "text-muted-foreground"}>
+              {image.state === null ? "not resolved yet" : IMAGE_STATE_TEXT[image.state]}
+              {image.digest ? (
+                <>
+                  {" "}
+                  to <span className="font-mono">{shortDigest(image.digest.replace(/^sha256:/, ""))}</span> ({image.platform}
+                  {image.sizeBytes !== null ? `, ${Math.round(image.sizeBytes / 1_048_576)} MB` : ""})
+                </>
+              ) : null}
+              {image.error ? `: ${image.error}` : ""}
+              {image.sbom ? (
+                <>
+                  ; SBOM <span className="font-mono">{shortDigest(image.sbom.sha256)}</span>
+                </>
+              ) : null}
+            </span>
+          </li>
+        ))}
+        {commit.unresolvedImages.map((image) => (
+          <li key={`${image.file}:${image.line}`} className="text-muted-foreground">
+            {image.file}:{image.line}: {image.reason}
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted-foreground">Vulnerabilities in base images are listed with the dependency issues, under the Dockerfile and image.</p>
     </div>
   );
 }
@@ -283,7 +361,8 @@ function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
     <div className="grid gap-1" data-testid="sbom">
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         <span>
-          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects} packages
+          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects}{" "}
+          {sbom.components - sbom.unmatchable - sbom.projects === 1 ? "package" : "packages"}
           {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}
           {sbom.projects > 0 ? `, ${sbom.projects} of the repository's own` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
         </span>
@@ -357,6 +436,7 @@ function SbomPackages({ packages }: { packages: SbomPackagesView }) {
 }
 
 const OUTCOME: Record<string, string> = { ok: "scanned", failed: "failed", skipped: "skipped", partial: "partly scanned" };
+const SCANNER_TEXT: Record<string, string> = { sbom: "SBOM", code: "code", infrastructure: "infrastructure" };
 
 function Attempts({ attempts }: { attempts: readonly ScanAttemptView[] }) {
   if (attempts.length === 0) return null;
@@ -368,6 +448,7 @@ function Attempts({ attempts }: { attempts: readonly ScanAttemptView[] }) {
           <li key={index} className="flex flex-wrap items-baseline gap-x-3 py-1.5">
             <RelativeTime iso={attempt.endedAt ?? attempt.startedAt} />
             <Badge variant={attempt.outcome === "failed" ? "destructive" : "outline"}>{attempt.outcome ? (OUTCOME[attempt.outcome] ?? attempt.outcome) : "unfinished"}</Badge>
+            {attempt.commit ? <span className="text-muted-foreground">{SCANNER_TEXT[attempt.scanner] ?? attempt.scanner}</span> : null}
             {attempt.commit ? (
               <span>
                 {attempt.refs.join(", ")} <span className="font-mono text-muted-foreground">{shortCommit(attempt.commit)}</span>

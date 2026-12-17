@@ -449,3 +449,109 @@ written. Where they fill in what "How questions 1–3 read the model" left open:
   keeps advisories whose newest version gitlib holds has `published` at or before the ship time and no `withdrawn`
   before it, grouped among themselves; "learned since" compares "known now" with "gitlib knew" per package by advisory
   ids, so a vulnerability whose group gained aliases since is not counted as new.
+
+## As built (slice 4: secrets)
+
+Secret scanning (E8) is built in `packages/appsec/src/secrets` and the scan runner's `secrets` job, as appsec migration
+7. Where it fills in or adds to the sections above:
+
+- **A secret scan is a job recording of its own kind, `secret_scan`,** not `scan`: SBOM coverage reads every `scan`
+  recording of a copy as an attempt on a commit, and a history scan is not one. Start row when the runner's job is
+  handed over (copy, lineage, how many commits included and excluded, whether it reads the whole history, the key's
+  id); outcome `ok` written with its facts, `failed` with why and whether the scanner (`job`) or the runner (`runner`)
+  failed, or one-shot `skipped` with the reason (no key, a runner built before secret scanning), written again only when
+  the reason changes. A recordings index by copy covers them as `recordings_scans_by_copy` covers SBOM scans.
+- **Three fact tables:** `secret_findings` (one row per occurrence, written once: a scan that covers a commit again adds
+  nothing), `secret_scan_heads` (key: lineage and commit; "the history behind this commit was scanned in this
+  lineage") and `secret_rotations` (key: issue; the newest row is the status in force).
+- **What is scanned is worked out from the heads,** as "has this commit an SBOM?" is from observations: the commits the
+  copy's refs point at that are not heads of its lineage are included, and the lineage's newest heads are excluded
+  (`git log <included> ^<excluded>` in the runner). The first scan of a lineage has no heads, so it reads the whole
+  history behind the tip and every tag. Gitleaks takes both lists as one argument, which Linux limits to 128 KiB, so a
+  job names at most 2,000 commits; heads beyond that are left out of the bound (an older head is almost always behind a
+  newer one) and included commits beyond half of it wait for the next pass. An excluded commit the clone no longer has
+  (rewritten history) is dropped by the runner and reported; its history is scanned again, and occurrences already
+  recorded add nothing.
+- **A secret occurrence is at a commit,** keyed by lineage, commit, file, line, column, rule and keyed hash. Its link
+  in `issue_links` has `commit_sha` set and no lineage: the issue belongs to none. The lineage and the copy it was read
+  through are in `secret_findings`. Findings are sorted into issues in the same transaction that records them, so they
+  are never "not sorted yet"; `syncIssues` also sorts any recorded secret finding without a current link (after a
+  rules change).
+- **Rotation status is a fact about the issue,** with `valid_from` like a statement: the recording's time unless you
+  say it happened earlier, which reads flag as backdated (decision 4). A date later than the recording is refused. It
+  has no scope and no expiry: a secret is rotated everywhere or nowhere. OpenVEX statements are refused on secret
+  issues.
+- **Facts about the key:** each finding and head records the id of the key its hash was made with (`key_id`, an HMAC of
+  a fixed string, 16 hex characters, that says nothing about the key). That is how a missing or changed key is told
+  apart from "no secrets": reads compare the key in the app home with the ids recorded.
+- **Ship time and "as of":** `currentRotations(db, issues, { asOf })` reads the status gitlib knew at a time. The
+  release report does not show secrets yet.
+
+Checked against the runner's pinned Gitleaks 8.30.1 image (2026-12-17): `gitleaks git <scratch repository> --log-opts
+"--full-history --diff-filter=tuxdb <included> ^<excluded>" --report-path -` reads history through a bare repository
+that only borrows the clone's objects, as a non-root user, with every capability dropped and a read-only root
+filesystem; its JSON carries `Secret` and `Match` but no `Line` or `Fragment` (both are `json:"-"` or empty in git
+mode); `Fingerprint` is `commit:file:rule:line`; a bad revision is logged as `ERR [git] fatal: …` and the exit code is
+still 0 with an empty report.
+## As built (code findings: E9)
+
+Code scanning is built in `packages/appsec/src/findings` (the module is shared with infrastructure findings, E10) and
+`apps/scan-runner/src/code.ts`, as appsec migration 8. Where it adds to the sections above:
+
+- **Findings are stored once per content, like SBOMs.** A code scan's findings are normalised (sorted, every stored
+  field in a fixed form) and hashed: `finding_sets` (one row per content; key `sha256`, with the kind and the
+  normalisation version) and `finding_set_items` (the findings in hashed order: scanner, rule, file, lines and columns,
+  fingerprint, severity, the rule's title, and as JSON the rule's stable ids, CWE and OWASP ids and links). A tip that
+  moves without changing what is found adds an observation and nothing else. Never code: the runner sends where a rule
+  matched and a fingerprint of the matched lines, and drops Opengrep's matched text, its message (which can quote the
+  code), its metavariable values and the text of its errors before anything reaches `web`.
+- **Observations tie sets to commits:** `finding_observations` (key: copy, commit, kind) names the set, the scanners and
+  rules as they reported themselves, Opengrep's errors counted by kind, and the base commit with the files renamed
+  since it. The base is the copy's previous observation of the same kind (`newestFindingObservation`), then each
+  commit scanned in the pass. "Has commit X a code scan?" is asked across copies, as for SBOMs.
+- **A code scan is a `scan` recording** like an SBOM scan, with `scanner: "code"` in its detail and source
+  `opengrep <version> (<rules> <version>)` once it ends; its observation, set (when new) and rules are written in the
+  outcome's transaction. A failed one ends `failed` with `failure: "job" | "runner"` and the same retry rules as SBOM
+  scans. A runner that refuses the job type (built before code scanning) stops code scans for the rest of the pass
+  only.
+- **Rules are facts:** `scan_rules` (key: scanner, rule) records a rule the first time a scan reports it, with its
+  title, the rules version it came with and its stable ids (GitLab's mapping `primary_id`s). `rule_aliases` (key:
+  scanner, rule, alias_of; `retracted` withdraws one) says a rule is an older rule under a new id. A scan writes one
+  when a rule new to gitlib shares a stable id with a known rule first seen under rules of another version: a rename
+  by an upgrade, not a sibling. A person writes one with `gitlib appsec rules alias` (a `user` recording, source
+  `gitlib rules`). A pair ever recorded is never written again by a scan, so withdrawing one sticks.
+- **Code occurrences are content-keyed too:** (lineage, set, position), so a link is written once per finding of a
+  set, not per commit. `issue_links.commit_sha` holds the commit it was sorted at (the tip's, when it is there); its
+  parts hold the set, position, scanner, rule, file, anchor and line.
+- **The sorting rules** (`findings/sorting.ts`, version 1) take an occurrence's own issue when it is recorded;
+  otherwise the oldest issue whose own parts, or any of whose linked occurrences' parts, have a rule of the same alias
+  group, the same anchor (the fingerprint) and the same file or the file it was renamed from at its base. Occurrences
+  are sorted in the order their commits' scans were recorded, so a chain of renames (or a rename then a rule rename)
+  is followed through the links in between. `syncIssues` sorts dependency, secret, code and infrastructure occurrences
+  in one `job:issues` recording.
+
+## As built (infrastructure and base images: E10)
+
+Infrastructure scanning uses the code-findings tables (kind `infrastructure`); base images add appsec migration 9
+(`packages/appsec/src/images`). Where they add to the sections above:
+
+- **An infrastructure scan is a `scan` recording** with `scanner: "infrastructure"`, source `trivy <version>, opengrep
+  <version> (gitlib-compose-rules <version>)`. Its observation, set and rules are written as for code. Trivy's check
+  ids are the rules; their `Namespace` (`builtin.dockerfile.DS002`) is the stable id that joins a renamed check
+  through a rule alias. Trivy's checks have no version of their own: `scan_rules.rules_version` is Trivy's.
+- **`dockerfile_images`** (key: copy, commit) is written in the same transaction: the base images the commit's
+  Dockerfiles name, as JSON (file, line, stage, alias, normalised image, tag, digest, platform, final), and the FROMs
+  that need a build argument with no default. A commit's images are read across copies, newest scan first.
+- **`image_resolutions`** (key: image, reference, platform): what a lookup found, `ok` (the platform's manifest digest,
+  the index digest, the size) or `too-large`, or `failed` with the registry's reason. Reads take the newest good row and
+  report a newer failure beside it, so a registry that is down for a moment does not make an image's issues go away.
+- **`image_sboms`** (key: the platform manifest digest): an image's SBOM, stored in `sboms` once per content like a
+  commit's, with Syft's version and the runner's times. A digest's content never changes, so it is made once.
+- **Each lookup is a `scan` recording with `scanner: "image"`**, not tied to a copy: start row, then `ok` (detail: the
+  digest, outcome `sbom` | `known` | `too-large`, size, SBOM) or `failed` (`failure: "job"` with the reason, which is
+  also written to `image_resolutions`, or `"runner"`). A pass's outcome row counts them (`images`).
+- **Base images' vulnerabilities are dependency occurrences** of every followed commit whose Dockerfile names the
+  image: content-keyed by `["image", file, image, sbom, position, advisory, …]` (so two Dockerfiles naming one image are
+  two issues, and a commit's own occurrences keep their old keys), with the manifest `<file> FROM <image>`. The
+  dependency sorting rules apply as they are. `sbomsAtCurrentRefs` includes image SBOMs, so the daily re-match takes
+  them.

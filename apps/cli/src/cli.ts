@@ -294,14 +294,19 @@ function buildProgram(
     .command("rematch")
     .description("Match every SBOM at a watched tip or tag again, against the scan runner's newest advisory databases")
     .action(() => onInvoke({ name: "appsec-rematch" }));
-  const issues = appsec.command("issues").description("Dependency issues and their triage (who suppressed what, when and why)");
+  const issues = appsec
+    .command("issues")
+    .description("Dependency, secret, code and infrastructure issues and their triage (who suppressed or rotated what, when and why)");
   issues
     .command("list")
-    .description("List a watched repository's open and suppressed issues, with their age")
+    .description("List a watched repository's open and suppressed issues and the secrets committed in it, with their age")
     .argument("<repo>", "a watched repository's path or name")
     .option("--all", "also issues only in tags and those no longer found")
+    .option("--kind <kind>", "only dependency, secret, code or infrastructure issues (default: all)")
     .option("--json", "machine-readable output")
-    .action((repo: string, options: { all?: boolean; json?: boolean }) => onInvoke({ name: "appsec-issues-list", repo, all: options.all, json: options.json }));
+    .action((repo: string, options: { all?: boolean; json?: boolean; kind?: string }) =>
+      onInvoke({ name: "appsec-issues-list", repo, all: options.all, json: options.json, ...(options.kind ? { kind: options.kind } : {}) }),
+    );
   issues
     .command("show")
     .description("Show one issue: where it is, the statements in force and its history")
@@ -324,6 +329,14 @@ function buildProgram(
     .action((issue: string, options: { status: string; justification?: string; reason?: string; from?: string; until?: string; only?: string }) =>
       onInvoke({ name: "appsec-issues-suppress", issue, ...options }),
     );
+  issues
+    .command("rotation")
+    .description("Set a secret's rotation status: not_rotated, in_progress, rotated or not_a_secret")
+    .argument("<issue>", "the secret issue's id, or its first 6 or more characters")
+    .argument("<status>", "not_rotated, in_progress, rotated or not_a_secret")
+    .option("--reason <text>", "what was rotated and where, or why it is not a secret (required for not_a_secret)")
+    .option("--at <time>", "when it happened (default now; earlier is shown as backdated)")
+    .action((issue: string, status: string, options: { reason?: string; at?: string }) => onInvoke({ name: "appsec-issues-rotation", issue, status, ...options }));
   issues
     .command("unsuppress")
     .description("Withdraw the statement on an issue, so it is open again")
@@ -356,6 +369,12 @@ function buildProgram(
     .description("Sort findings at watched tips and tags into issues now (scans and re-matches do this at their end)")
     .action(() => onInvoke({ name: "appsec-issues-sync" }));
   appsec
+    .command("secret-key")
+    .description("Show the secret-hashing key's id and whether recorded secrets were hashed with it; --new starts a key when there is none")
+    .option("--new", "make a new key when there is none, even though secrets were hashed with a lost one (they become new issues)")
+    .option("--json", "machine-readable output")
+    .action((options: { new?: boolean; json?: boolean }) => onInvoke({ name: "appsec-secret-key", new: options.new, json: options.json }));
+  appsec
     .command("aliases")
     .description("Correct the advisory feed's aliases: say two advisories are the same vulnerability, are different, or withdraw that")
     .argument("<same|different|withdraw>", "the correction")
@@ -363,6 +382,23 @@ function buildProgram(
     .argument("<other>", "the other advisory id")
     .option("--reason <text>", "why")
     .action((kind: string, a: string, b: string, options: { reason?: string }) => onInvoke({ name: "appsec-aliases", kind, a, b, ...options }));
+  const rules = appsec.command("rules").description("The rules code and infrastructure scans report, and which ids are one rule renamed");
+  rules
+    .command("list")
+    .description("List rule aliases, and the rules scans have reported with their stable ids")
+    .option("--json", "machine-readable output")
+    .action((options: { json?: boolean }) => onInvoke({ name: "appsec-rules-list", json: options.json }));
+  rules
+    .command("alias")
+    .description("Say a rule is an older rule under a new id, so its findings keep their issues (scans record most of these themselves)")
+    .argument("<scanner>", "the scanner, e.g. opengrep or trivy")
+    .argument("<rule>", "the rule's id now")
+    .argument("<old-rule>", "the id it had")
+    .option("--reason <text>", "why")
+    .option("--withdraw", "withdraw the alias instead")
+    .action((scanner: string, rule: string, aliasOf: string, options: { reason?: string; withdraw?: boolean }) =>
+      onInvoke({ name: "appsec-rules-alias", scanner, rule, aliasOf, ...options }),
+    );
   appsec
     .command("cve")
     .description("Which watched repositories, at which commits and refs, include a package affected by a vulnerability, and since when")

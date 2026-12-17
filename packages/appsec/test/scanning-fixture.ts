@@ -1,7 +1,26 @@
-import { clientActor, isRecord, watchRepos, type JobRequest, type LocalCopyKey, type ScanContext, type UncheckedEcosystem } from "../src/index.js";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  clientActor,
+  isRecord,
+  readSecretKey,
+  secretHash,
+  watchRepos,
+  type BaseImage,
+  type CodeFinding,
+  type InfrastructureFinding,
+  type JobRequest,
+  type LocalCopyKey,
+  type Rename,
+  type RulesInfo,
+  type ScanContext,
+  type SecretFinding,
+  type UncheckedEcosystem,
+} from "../src/index.js";
 import { GHSA_BABEL, GHSA_LODASH, GHSA_LODASH_REDOS, matchResult, osvReport, syftDocument, type FixtureComponent, type ReportPackage } from "./dependencies-fixtures.js";
 import { IdentityFixture } from "./identities-fixture.js";
-import { FakeScanRunner, SBOM_RESULT } from "./scan-runner-fixtures.js";
+import { CODE_RESULT, FakeScanRunner, IMAGE_RESULT, INFRA_RESULT, SBOM_RESULT, secretsResult } from "./scan-runner-fixtures.js";
 
 /** The npm packages of a small project: lodash 4.17.20 has two advisories, @babel/core 7.0.0 one. */
 export const VULNERABLE: FixtureComponent[] = [
@@ -43,13 +62,131 @@ export class ScanFixture extends IdentityFixture {
   unchecked: UncheckedEcosystem[] = [];
   /** Commits whose sbom job fails, with the runner's reason. */
   readonly failing = new Map<string, string>();
+  /** What the fake Opengrep finds in each commit (nothing by default). */
+  readonly code = new Map<string, CodeFinding[]>();
+  /** Commits whose code job fails, with the runner's reason. */
+  readonly failingCode = new Map<string, string>();
+  /** The rules the fake Opengrep says it ran with. */
+  codeRules: RulesInfo = CODE_RESULT.rules;
+  /** What the fake infrastructure job finds in each commit, and the base images its Dockerfiles name. */
+  readonly infra = new Map<string, { findings?: InfrastructureFinding[]; baseImages?: BaseImage[] }>();
+  /** Commits whose infrastructure job fails, with the runner's reason. */
+  readonly failingInfra = new Map<string, string>();
+  /** What the fake registry and Syft make of each image reference (`image:reference`), or the job's error. */
+  readonly images = new Map<string, { digest: string; sizeBytes?: number; components?: FixtureComponent[] } | { error: string }>();
   /** What the fake OSV-Scanner knows, by `name@version` (ADVISORIES by default); its ecosystem by package name. */
   readonly advisories = new Map<string, Record<string, unknown>[]>(Object.entries(ADVISORIES));
   readonly ecosystems = new Map<string, string>();
 
+  /** What the fake Gitleaks finds in each commit's diff (see `commitSecret`). */
+  readonly secretsAt = new Map<string, { file: string; line: number; secret: string; rule: string }[]>();
+  /** When set, every secrets job fails with this reason. */
+  secretsFailure: string | null = null;
+
   constructor() {
     super();
     this.runner.scriptFor = (request) => {
+      const failed = (error: string) => ({
+        streams: [[{ type: "done" as const, state: "failed" as const, error }]],
+        status: { jobId: request.jobId, type: request.type, state: "failed" as const, queuedAt: "2026-12-14T12:00:00.000Z", error },
+        result: null,
+      });
+      if (request.type === "infrastructure") {
+        const failure = this.failingInfra.get(request.commit);
+        if (failure !== undefined) return failed(failure);
+        const renames = request.base ? this.renamesIn(request.repo.path, request.base, request.commit) : null;
+        const found = this.infra.get(request.commit) ?? {};
+        return {
+          result: {
+            ...INFRA_RESULT,
+            jobId: request.jobId,
+            repo: request.repo,
+            commit: request.commit,
+            findings: found.findings ?? [],
+            baseImages: found.baseImages ?? [],
+            base: renames === null ? null : request.base!,
+            renames,
+          },
+        };
+      }
+      if (request.type === "image") {
+        const image = this.images.get(`${request.image}:${request.reference}`);
+        if (!image) return failed(`${request.image}:${request.reference} was not found`);
+        if ("error" in image) return failed(image.error);
+        const sizeBytes = image.sizeBytes ?? 50_000_000;
+        const outcome = request.knownDigests.includes(image.digest) ? "known" : sizeBytes > request.maxBytes ? "too-large" : "sbom";
+        return {
+          result: {
+            ...IMAGE_RESULT,
+            jobId: request.jobId,
+            image: request.image,
+            reference: request.reference,
+            platform: request.platform,
+            digest: image.digest,
+            indexDigest: null,
+            sizeBytes,
+            outcome,
+            tool: outcome === "sbom" ? { name: "syft", version: "1.57.2" } : null,
+            sbom: outcome === "sbom" ? syftDocument(image.components ?? []) : null,
+          },
+        };
+      }
+      if (request.type === "code") {
+        const failure = this.failingCode.get(request.commit);
+        if (failure !== undefined) {
+          return {
+            streams: [[{ type: "done", state: "failed", error: failure }]],
+            status: { jobId: request.jobId, type: "code", state: "failed", queuedAt: "2026-12-14T12:00:00.000Z", error: failure },
+            result: null,
+          };
+        }
+        const renames = request.base ? this.renamesIn(request.repo.path, request.base, request.commit) : null;
+        return {
+          result: {
+            ...CODE_RESULT,
+            rules: this.codeRules,
+            jobId: request.jobId,
+            repo: request.repo,
+            commit: request.commit,
+            findings: this.code.get(request.commit) ?? [],
+            base: renames === null ? null : request.base!,
+            renames,
+          },
+        };
+      }
+      if (request.type === "secrets") {
+        const failure = this.secretsFailure ?? this.keyMismatch(request.keyId);
+        if (failure !== null) {
+          return {
+            streams: [[{ type: "done", state: "failed", error: failure }]],
+            status: { jobId: request.jobId, type: "secrets", state: "failed", queuedAt: "2026-12-14T12:00:00.000Z", error: failure },
+            result: null,
+          };
+        }
+        // Like the runner: the commits in range, read with real git, and the secrets each one added, hashed with the key.
+        const repo = path.join(this.gitRoot, request.repo.path);
+        const range = this.git(repo, "rev-list", ...request.include, ...request.exclude.map((commit) => `^${commit}`));
+        const commits = range === "" ? [] : range.split("\n");
+        const key = readSecretKey(this.appHome)!.key;
+        const findings: SecretFinding[] = commits.flatMap((commit) =>
+          (this.secretsAt.get(commit) ?? []).map((found) => ({
+            rule: found.rule,
+            description: `A ${found.rule} token`,
+            secretHash: secretHash(key, found.secret),
+            commit,
+            file: found.file,
+            startLine: found.line,
+            endLine: found.line,
+            startColumn: 1,
+            endColumn: found.secret.length,
+            entropy: 4.5,
+            commitDate: "2026-12-14T11:00:00Z",
+            tags: [],
+            fingerprint: `${commit}:${found.file}:${found.rule}:${found.line}`,
+          })),
+        );
+        return { result: secretsResult(request, findings, commits.length) };
+      }
       if (request.type === "sbom") {
         const failure = this.failing.get(request.commit);
         if (failure !== undefined) {
@@ -62,12 +199,37 @@ export class ScanFixture extends IdentityFixture {
         const sbom = syftDocument(this.dependencies.get(request.commit) ?? VULNERABLE);
         return { result: { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, sbom } };
       }
+      if (request.type !== "match") return undefined;
       const packages: ReportPackage[] = componentsOf(request).flatMap(({ name, version }) => {
         const vulnerabilities = this.advisories.get(`${name}@${version}`);
         return vulnerabilities ? [{ name, version, ecosystem: this.ecosystems.get(name) ?? "npm", vulnerabilities }] : [];
       });
       return { result: matchResult(osvReport(packages), { jobId: request.jobId, unchecked: this.unchecked }) };
     };
+  }
+
+  /** What the runner's rename detection says about a repository under the git root (real git, as the runner runs it). */
+  renamesIn(repoPath: string, base: string, commit: string): Rename[] | null {
+    const cwd = path.join(this.gitRoot, repoPath);
+    try {
+      execFileSync("git", ["cat-file", "-e", `${base}^{commit}`], { cwd, stdio: "ignore" });
+    } catch {
+      return null;
+    }
+    const out = execFileSync("git", ["diff-tree", "-r", "-z", "--find-renames", "--name-status", base, commit], { cwd, encoding: "utf8" });
+    const fields = out.split("\0");
+    const renames: Rename[] = [];
+    for (let i = 0; i < fields.length; ) {
+      const status = fields[i] ?? "";
+      if (status === "") {
+        i++;
+        continue;
+      }
+      const two = status.startsWith("R") || status.startsWith("C");
+      if (status.startsWith("R")) renames.push({ from: fields[i + 1]!, to: fields[i + 2]! });
+      i += two ? 3 : 2;
+    }
+    return renames;
   }
 
   scanCtx(reposDir: string = this.gitRoot): ScanContext {
@@ -80,8 +242,46 @@ export class ScanFixture extends IdentityFixture {
     return result.added.map((entry) => entry.copy);
   }
 
-  /** The jobs the runner was given, as `type commit-or-sbom`. */
-  jobs(): string[] {
-    return this.runner.submitted.map((request) => (request.type === "sbom" ? `sbom ${request.repo.path} ${request.commit.slice(0, 7)}` : "match"));
+  /** The jobs the runner was given, as `type commit-or-sbom`; secrets jobs only when `withSecrets`. */
+  jobs(options: { withSecrets?: boolean } = {}): string[] {
+    return this.runner.submitted.flatMap((request) =>
+      request.type === "sbom"
+        ? [`sbom ${request.repo.path} ${request.commit.slice(0, 7)}`]
+        : request.type === "secrets"
+          ? options.withSecrets
+            ? [`secrets ${request.repo.path} ${request.include.length}/${request.exclude.length}`]
+            : []
+          : request.type === "match"
+            ? ["match"]
+            : [],
+    );
+  }
+
+  /** The code jobs the runner was given, as `code <path> <commit> [base]`. */
+  codeJobs(): string[] {
+    return this.runner.submitted.flatMap((request) =>
+      request.type === "code" ? [`code ${request.repo.path} ${request.commit.slice(0, 7)}${request.base ? ` since ${request.base.slice(0, 7)}` : ""}`] : [],
+    );
+  }
+
+  /** Why a secrets job fails for a request hashed with `keyId`: the app home's key is another, or there is none. */
+  private keyMismatch(keyId: string): string | null {
+    const key = readSecretKey(this.appHome);
+    return key === null ? "no key" : key.id === keyId ? null : `key ${key.id} is not ${keyId}`;
+  }
+
+  /**
+   * Commits `file` with `line` lines, the last holding `secret`, and tells the fake Gitleaks it finds `secret` there.
+   * Returns the commit.
+   */
+  commitSecret(repo: string, file: string, secret: string, options: { rule?: string; before?: string[] } = {}): string {
+    const lines = [...(options.before ?? []), `TOKEN = "${secret}"`];
+    fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    fs.writeFileSync(path.join(repo, file), `${lines.join("\n")}\n`);
+    this.git(repo, "add", file);
+    this.git(repo, "commit", "--quiet", "-m", `add ${file}`);
+    const commit = this.git(repo, "rev-parse", "HEAD");
+    this.secretsAt.set(commit, [...(this.secretsAt.get(commit) ?? []), { file, line: lines.length, secret, rule: options.rule ?? "github-pat" }]);
+    return commit;
   }
 }

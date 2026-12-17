@@ -1,20 +1,54 @@
 # syntax=docker/dockerfile:1
 # The scan-runner container: runs the appsec feature's scanners (apps/scan-runner). Syft makes an SBOM of a clean copy
-# of one commit; OSV-Scanner matches SBOMs against OSV database snapshots the runner keeps. It sees the repos folder
-# read-only, holds no tokens, has no Docker socket and publishes no port; only `web` reaches it. See docs/runbook.md,
-# "Appsec scan runner".
+# of one commit, or of a base image pulled from its registry (Syft's own registry client: no Docker daemon); OSV-Scanner
+# matches SBOMs against OSV database snapshots the runner keeps; Gitleaks looks for committed secrets in a repository's
+# history, which the runner hashes with the secret-hashing key before anything leaves it; Opengrep scans code with
+# GitLab's SAST rules; Trivy (and Opengrep, with gitlib's own Compose rules) scans infrastructure configuration. It sees
+# the repos folder and the key read-only, holds no tokens, has no Docker socket and publishes no port; only `web`
+# reaches it. See docs/runbook.md, "Appsec scan runner" and "Secret scanning".
 #
 # Every image is pinned by digest, resolved from the tool's own registry. Docker uses the digest; the tag in front of
 # it says which release that is, for people and for Dependabot (a Dockerfile line cannot end in a comment). To move to
 # a new release, take the digest of its tag from the official registry, never from a mirror or fork:
 #   docker buildx imagetools inspect ghcr.io/anchore/syft:v1.57.2
-# and replace tag and digest together.
+# and replace tag and digest together. Downloads that are not images (Opengrep's binary, the rules) are pinned by the
+# SHA-256 their project publishes or by commit; see each one.
+
+# The platform being built for (amd64, arm64), set by BuildKit; picks the Opengrep binary below.
+ARG TARGETARCH
 
 # ---- scanner binaries, copied out of their official images (nothing runs from these images) ----
 # Syft v1.57.2, https://github.com/anchore/syft
 FROM ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
 # OSV-Scanner v2.7.1, https://github.com/google/osv-scanner
 FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde AS osv-scanner
+# Trivy v0.77.0, https://github.com/aquasecurity/trivy (Apache-2.0; its built-in checks, compiled into the binary, are
+# MIT). Releases v0.69.4 to v0.69.6 were malicious (CVE-2026-33634, March 2026): only ever move this pin to a digest
+# read from ghcr.io/aquasecurity/trivy or docker.io/aquasec/trivy, and check the release notes and advisories first.
+FROM ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 AS trivy
+# Gitleaks v8.30.1, https://github.com/gitleaks/gitleaks (the current release on 2026-12-17)
+FROM ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f AS gitleaks
+
+# Opengrep v2.1.0, https://github.com/opengrep/opengrep (LGPL-2.1). It publishes no image: the release binary for the
+# platform is downloaded and checked against the SHA-256 GitHub records for that release asset. To upgrade, change the
+# version and both digests:
+#   gh api repos/opengrep/opengrep/releases/tags/<version> --jq '.assets[] | .name + " " + .digest'
+# Prefer a release that has been out a couple of weeks: a bad release is usually caught by then.
+FROM scratch AS opengrep-amd64
+ADD --chmod=0755 --checksum=sha256:d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974 https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86 /opengrep
+FROM scratch AS opengrep-arm64
+ADD --chmod=0755 --checksum=sha256:3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092 https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_aarch64 /opengrep
+FROM opengrep-${TARGETARCH} AS opengrep-binary
+
+# ---- rules, picked at build time (apps/scan-runner/rules/select-rules.mjs) ----
+# GitLab's SAST rules v2.10.3, https://gitlab.com/gitlab-org/security-products/sast-rules, fetched at that tag's commit
+# (a commit id cannot be moved the way a tag can). Only the MIT and LGPL-3.0 parts are kept; see select-rules.mjs. To
+# upgrade, put the new tag and its commit here and in the RUN line.
+# Node 24.24.0
+FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS rules
+ADD --keep-git-dir=false https://gitlab.com/gitlab-org/security-products/sast-rules.git#0b2d308160562fa28e2c6326f44bf03d3995c6e7 /src/sast-rules
+COPY apps/scan-runner/rules /src/gitlib-rules
+RUN node /src/gitlib-rules/select-rules.mjs /src/sast-rules /src/gitlib-rules /opt/scan-rules v2.10.3 0b2d308160562fa28e2c6326f44bf03d3995c6e7
 
 # ---- build ----
 # Node 24.24.0
@@ -22,13 +56,14 @@ FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2ee
 WORKDIR /app
 # Only the root, runner and appsec manifests: npm ci then skips the other workspaces' dependencies. The runner has no
 # runtime dependencies; the build bundles it into one file. From @gitlib/appsec it takes only the HTTP contract it
-# shares with web (one file that imports nothing), so only that file is copied in.
+# shares with web (one file that imports nothing) and the secret-hashing functions (one file that imports only
+# node:crypto), so only those files are copied in.
 COPY package.json package-lock.json ./
 COPY apps/scan-runner/package.json apps/scan-runner/
 COPY packages/appsec/package.json packages/appsec/
 RUN npm ci
 COPY tsconfig.base.json tsconfig.json ./
-COPY packages/appsec/src/scan-runner/contract.ts packages/appsec/src/scan-runner/
+COPY packages/appsec/src/scan-runner/contract.ts packages/appsec/src/scan-runner/secret-hash.ts packages/appsec/src/scan-runner/
 COPY apps/scan-runner apps/scan-runner
 RUN npm run build -w @gitlib/scan-runner
 
@@ -39,24 +74,36 @@ ENV NODE_ENV=production \
     GITLIB_SCAN_RUNNER_PORT=4200 \
     GITLIB_SCAN_REPOS=/repos \
     GITLIB_SCAN_SCRATCH=/scratch \
-    GITLIB_SCAN_OSV_DB=/osv-db
+    GITLIB_SCAN_OSV_DB=/osv-db \
+    GITLIB_SCAN_RULES=/opt/scan-rules
 
-# git reads the commits; tar (to unpack them) is already in the base image.
+# git reads the commits; tar (to unpack them) is already in the base image. ca-certificates: Syft pulls base images
+# from their registries over TLS with Go's client, which trusts only the system's certificates (Node brings its own).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
+    && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=osv-scanner /osv-scanner /usr/local/bin/osv-scanner
-RUN SYFT_CHECK_FOR_APP_UPDATE=false syft version && osv-scanner --version && git --version && tar --version | head -1
+COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+COPY --from=opengrep-binary /opengrep /usr/local/bin/opengrep
+# The rules, read-only to the runner.
+COPY --from=rules /opt/scan-rules /opt/scan-rules
+COPY --from=gitleaks /usr/bin/gitleaks /usr/local/bin/gitleaks
+RUN SYFT_CHECK_FOR_APP_UPDATE=false syft version && osv-scanner --version && gitleaks version && git --version && tar --version | head -1 \
+    && trivy --version && opengrep --version
 
 # The runner's own unprivileged user. Not uid 1000, which owns the repos on a Linux host (the web container writes
 # them as 1000): the runner reads the repos but is never their owner.
+# /appsec-key is where the appsec-key volume is mounted read-only. Made here exactly as the web image makes
+# /data/appsec-key (owner 1000, group 10001 = scanner, setgid, 2750), so the volume's folder is the same whichever
+# container creates the volume: web (uid 1000) writes the key there as 0640, and the runner's group may read it.
 RUN groupadd --gid 10001 scanner \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
          --no-log-init scanner \
     && install -d -o scanner -g scanner -m 0700 /scratch /osv-db \
-    && install -d -m 0755 /repos
+    && install -d -m 0755 /repos \
+    && install -d -o 1000 -g 10001 -m 2750 /appsec-key
 
 # Owned by root and read-only to the runner.
 WORKDIR /app
