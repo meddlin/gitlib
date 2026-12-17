@@ -60,7 +60,11 @@ RUN ln -s /app/apps/cli/dist/bin.js /usr/local/bin/gitlib
 # which is the default scan root (~/git) for the node user and where "Clone locally" writes. Nothing is
 # cloned into the image or a container layer: with no mount, clones would vanish with the container.
 # /backups is where `gitlib backup` writes.
-RUN mkdir -p /data /backups /home/node/git && chown node:node /data /backups /home/node/git
+# /data/appsec-key is where the appsec-key volume is mounted: the folder of appsec's secret-hashing key, shared
+# read-only with the scan runner. Owner node (1000), group 10001 (the runner's group), setgid and 2750, as the runner
+# image makes it, so the key web writes there is 0640 with the runner's group (docs/runbook.md, "Secret scanning").
+RUN mkdir -p /data /backups /home/node/git && chown node:node /data /backups /home/node/git \
+    && install -d -o node -g 10001 -m 2750 /data/appsec-key
 USER node
 WORKDIR /app/apps/web
 

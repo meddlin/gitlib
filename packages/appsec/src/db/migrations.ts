@@ -5,6 +5,7 @@ import { FINDINGS_SCHEMA_SQL } from "../findings/schema.js";
 import { IMAGES_SCHEMA_SQL } from "../images/schema.js";
 import { ISSUES_SCHEMA_SQL } from "../issues/schema.js";
 import { SCANNING_SCHEMA_SQL } from "../scanning/schema.js";
+import { SECRETS_SCHEMA_SQL } from "../secrets/schema.js";
 import {
   COPY_LINEAGES,
   COPY_REMOTES,
@@ -265,15 +266,21 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
     name: "the repository's own packages in SBOMs",
     sql: PROJECT_COMPONENTS_SQL,
   },
-  // Slice 5 (E9, E10): code and infrastructure findings. Slice 4 (secrets) adds a migration in parallel: whichever
-  // branch merges second renumbers its own to the end.
+  // ---- E8 (secrets): Gitleaks findings by keyed hash, the history scanned, and rotation status. Slice 5 (code,
+  // infrastructure and containers) may add a migration in parallel: whichever merges second renumbers.
   {
     version: 7,
+    name: "secret findings, scanned history and rotation status (E8)",
+    sql: SECRETS_SCHEMA_SQL,
+  },
+  // Slice 5 (E9, E10): code and infrastructure findings, after slice 4's secrets.
+  {
+    version: 8,
     name: "code and infrastructure findings, rules and rule aliases (E9, E10)",
     sql: FINDINGS_SCHEMA_SQL,
   },
   {
-    version: 8,
+    version: 9,
     name: "base images: Dockerfile FROMs, registry resolutions and image SBOMs (E10)",
     sql: IMAGES_SCHEMA_SQL,
   },

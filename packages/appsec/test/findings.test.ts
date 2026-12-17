@@ -268,9 +268,9 @@ describe("code findings", () => {
     })(fx.runner.scriptFor);
     const refusing = fx.runner as unknown as { submit: (request: { type: string; jobId: string }) => Promise<unknown> };
     const submit = refusing.submit.bind(fx.runner);
-    const { ScanRunnerRefusedError } = await import("../src/index.js");
+    const { ScanRunnerRejectedError } = await import("../src/index.js");
     refusing.submit = async (request) => {
-      if (request.type === "code") throw new ScanRunnerRefusedError(`The scan runner refused job ${request.jobId} (400): type must be one of sbom, match.`);
+      if (request.type === "code") throw new ScanRunnerRejectedError(`The scan runner refused job ${request.jobId} (400): type must be one of sbom, match.`, true);
       return submit(request);
     };
     fx.commit(repo, "next");

@@ -16,6 +16,8 @@ import {
   type MatchResult,
   type SbomJobRequest,
   type SbomResult,
+  type SecretsJobRequest,
+  type SecretsResult,
 } from "./contract.js";
 import { ScanJobFailedError, ScanRunnerError, type ScanRunner } from "./client.js";
 
@@ -63,6 +65,7 @@ export async function runScanJob(runner: ScanRunner, request: MatchJobRequest, o
 export async function runScanJob(runner: ScanRunner, request: CodeJobRequest, options?: RunScanJobOptions): Promise<CodeResult>;
 export async function runScanJob(runner: ScanRunner, request: InfrastructureJobRequest, options?: RunScanJobOptions): Promise<InfrastructureResult>;
 export async function runScanJob(runner: ScanRunner, request: ImageJobRequest, options?: RunScanJobOptions): Promise<ImageResult>;
+export async function runScanJob(runner: ScanRunner, request: SecretsJobRequest, options?: RunScanJobOptions): Promise<SecretsResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options?: RunScanJobOptions): Promise<JobResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options: RunScanJobOptions = {}): Promise<JobResult> {
   const { signal, onLog } = options;

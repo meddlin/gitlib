@@ -22,6 +22,8 @@ import type {
   MatchResult,
   SbomJobRequest,
   SbomResult,
+  SecretsJobRequest,
+  SecretsResult,
 } from "./contract.js";
 import { Stopped } from "./exec.js";
 
@@ -40,6 +42,7 @@ export interface JobHandlers {
   code(request: CodeJobRequest, ctx: JobContext): Promise<CodeResult>;
   infrastructure(request: InfrastructureJobRequest, ctx: JobContext): Promise<InfrastructureResult>;
   image(request: ImageJobRequest, ctx: JobContext): Promise<ImageResult>;
+  secrets(request: SecretsJobRequest, ctx: JobContext): Promise<SecretsResult>;
 }
 
 export interface JobQueueOptions {
@@ -254,6 +257,8 @@ export class JobQueue {
         return handlers.infrastructure(request, ctx);
       case "image":
         return handlers.image(request, ctx);
+      case "secrets":
+        return handlers.secrets(request, ctx);
     }
   }
 

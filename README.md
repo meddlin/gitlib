@@ -139,12 +139,13 @@ set. The design, including the coding-agent hand-off still to come behind the sa
 
 ## Application security (appsec)
 
-gitlib is growing an application security capability, behind its own switch, **off by default** and independent of the
-AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies and base
-images, and for security flaws in their code and configuration: a **Security** link in the top bar opens the `/security`
-page, and each repository's page has a **Security** tab (see [Scanning](#scanning) and [Code scanning](#code-scanning)
-below). With it off none of these exist (`/security` is not found), appsec server functions answer 404, no scan is
-scheduled and the scan runner is sent nothing. Turn it on in any of these places; the first one that is set wins:
+gitlib is growing an application security capability, behind its own switch, **off by default** and independent of
+the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies and
+base images, for secrets committed in their history and for security flaws in their code and configuration: a
+**Security** link in the top bar opens the `/security` page, and each repository's page has a **Security** tab (see
+[Scanning](#scanning), [Secrets](#secrets) and [Code scanning](#code-scanning) below). With it off none of these exist
+(`/security` is not found), appsec server functions answer 404, no scan is scheduled and the scan runner is sent
+nothing. Turn it on in any of these places; the first one that is set wins:
 
 1. `GITLIB_APPSEC_ENABLED=true` in the environment (`.env` in Docker). The Settings page then shows the switch locked.
 2. **Settings > Application security** in the web app. Saved on the server, and applied at once, without a restart.
@@ -158,7 +159,7 @@ scheduled and the scan runner is sent nothing. Turn it on in any of these places
 `gitlib appsec status` says whether appsec is on and which of these set it.
 
 **Scan runner.** Scanners run in their own container, `scan-runner` (Syft makes SBOMs, OSV-Scanner matches them
-against OSV's vulnerability databases, Opengrep scans code, Trivy scans configuration). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
+against OSV's vulnerability databases, Gitleaks finds committed secrets, Opengrep scans code, Trivy scans configuration). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
 `.env`. With appsec on, **Settings > Application security** shows whether the web app can reach it, the scanner
 versions and how many OSV databases it has downloaded. With the profile on, `scripts/deploy.sh` rebuilds the runner
 with every deploy, and it warns when appsec is on but the runner isn't running. With appsec off the web app sends it
@@ -352,6 +353,40 @@ gitlib appsec aliases same|different|withdraw <advisory> <advisory> [--reason TE
 
 An issue is named by the first 12 characters of its id, as the pages and `issues list` show it; any unique prefix of
 6 or more works.
+
+### Secrets
+
+Each scan also looks for **secrets committed** in a watched repository's history, with
+[Gitleaks](https://github.com/gitleaks/gitleaks) in the scan runner: the whole history behind the default-branch tip
+and every tag the first time, then only the commits added since. gitlib **never stores or shows a secret's value, or
+the code around it**: the runner hashes each secret with a key of gitlib's (HMAC-SHA256) and sends back only the hash
+and where the secret is (commit, file, line, and the Gitleaks rule that found it). A file whose own name contains the
+secret is shown as "path withheld".
+
+- **One issue per secret,** across every repository: the same token committed in two files of one repository and in a
+  third repository is one secret to rotate, with three places. A secret stays in the history once committed, so it is
+  open until you set its **rotation status**: **not rotated** (until someone looks at it), **rotation in progress**,
+  **rotated** or **not a secret** (a test value, a placeholder; give the reason). Rotated and not a secret close it.
+  You can say when it happened (earlier than now shows as backdated). Every change is in the secret's history, with who
+  made it and when.
+- **Where:** the **Security** page lists the secrets not rotated yet (and counts them in **Open issues**), each with the
+  repositories it was committed in; a repository's **Security** tab lists the secrets in its history, with its own
+  places first, whether its history has been scanned and when, and the rotated ones.
+- **What a commit cannot do:** a `gitleaks:allow` comment, a `.gitleaks.toml` or a `.gitleaksignore` committed in the
+  repository hides nothing, and nothing in the repository's git config runs. Triage happens in gitlib.
+- **The hashing key** is a file in the app home, `appsec-key/secret-hash.key`, made the first time gitlib scans for
+  secrets. Backups include it. If it goes missing after secrets were found, secret scans stop (the pages say so)
+  until you restore it from a backup, because a new key would turn every secret found from then on into a new issue;
+  `gitlib appsec secret-key --new` starts a new key on purpose. See [`docs/runbook.md`](docs/runbook.md), "Secret
+  scanning".
+
+```bash
+gitlib appsec issues list <repo> [--all] [--json]   # also lists the repository's secrets (--all: rotated ones too)
+gitlib appsec issues show <issue> [--json]           # a secret: every place it was committed, its rotation history
+gitlib appsec issues rotation <issue> not_rotated|in_progress|rotated|not_a_secret [--reason TEXT] [--at TIME]
+gitlib appsec secret-key [--json]                    # the key's id, and which key recorded secrets were hashed with
+gitlib appsec secret-key --new                       # start a key when it is missing (secrets become new issues)
+```
 
 ### CVE search
 
@@ -809,7 +844,9 @@ proxy. See [docs/runbook.md](docs/runbook.md#3-homelab-install) if the page stil
   `docker compose up -d` afterwards and press **Rescan**. On Linux that directory must be writable by uid 1000
   (`sudo chown 1000:1000 /srv/git`); see [docs/runbook.md](docs/runbook.md#3-homelab-install).
 - Config, notes, descriptions and planning data live in the `gitlib-data` volume (`GITLIB_HOME=/data`); the
-  search index lives in `meili-data` and is rebuilt automatically, so it is not backed up.
+  search index lives in `meili-data` and is rebuilt automatically, so it is not backed up. Appsec's secret-hashing key
+  has a small volume of its own, `appsec-key`, mounted at `/data/appsec-key` (and read-only into the scan runner); it
+  is part of the app home and of backups.
 - `docker compose down` keeps your data; `docker compose down -v` **deletes it**.
 - The `gitlib` CLI is in the image: `docker compose exec web gitlib scan`.
 
@@ -835,7 +872,8 @@ scripts/restore.sh backups/gitlib-backup-<timestamp>.tar.gz
 ```
 
 A backup holds `config.toml`, `gitlib.db` (notes, descriptions, favorites), `planning.db` and, once appsec has
-stored something, `appsec.db`, with checksums.
+stored something, `appsec.db` and its secret-hashing key (`appsec-key/secret-hash.key`), with checksums. Keep backups
+private: with the key, the hashes in `appsec.db` can be used to check guesses of a secret.
 Archives are verified when written and again before a restore, and a restore first saves what it replaces.
 Restoring a local backup into the homelab instance is the intended way to promote data between them. The full
 procedure, scheduling, off-site copies, disaster recovery and troubleshooting are in

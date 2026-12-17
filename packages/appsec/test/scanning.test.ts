@@ -86,7 +86,7 @@ describe("a scan pass", () => {
     expect(passRun.outcomeDetail).toEqual({
       trigger: "schedule",
       copies: [
-        { copy, path: "acme/widget", status: "scanned", scanned: 2, failed: 0, matched: 2, matchFailed: 0, code: 2, codeFailed: 0, infrastructure: 2, infrastructureFailed: 0 },
+        { copy, path: "acme/widget", status: "scanned", scanned: 2, failed: 0, matched: 2, matchFailed: 0, code: 2, codeFailed: 0, infrastructure: 2, infrastructureFailed: 0, secrets: "scanned" },
       ],
     });
 
@@ -117,7 +117,7 @@ describe("a scan pass", () => {
     const recordings = fx.db.listRuns().length;
 
     const again = await runScanPass(fx.scanCtx(), { trigger: "schedule" });
-    expect(again.copies[0]).toMatchObject({ status: "up-to-date", scanned: [] });
+    expect(again.copies[0]).toMatchObject({ status: "up-to-date", scanned: [], secrets: null });
     expect(fx.runner.submitted).toHaveLength(submitted);
     // The pass and its identity sync are recorded; nothing per copy.
     expect(fx.db.listRuns()).toHaveLength(recordings + 2);
@@ -213,10 +213,12 @@ describe("a scan pass", () => {
 
     const first = await runScanPass(fx.scanCtx(), { trigger: "schedule" });
     expect(first.outcome).toBe("partial");
+    // Its history was scanned for secrets all the same, so the copy counts as scanned.
     expect(first.copies[0]).toMatchObject({
-      status: "failed",
+      status: "scanned",
       failed: [{ commit: tip, failure: "job", error: expect.stringContaining("syft failed") }],
       codeFailed: [{ commit: tip, failure: "job", error: expect.stringContaining("opengrep failed") }],
+      secrets: { status: "scanned" },
     });
     expect(scanAttemptsOf(fx.db, copy!).find((attempt) => attempt.scanner === "sbom")).toMatchObject({
       outcome: "failed",

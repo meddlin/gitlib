@@ -1,5 +1,5 @@
 // Base images (E10 step 2): which images each scanned commit's Dockerfiles name, what each image reference resolved
-// to on its registry, and the SBOM of each image, stored once per image digest. Applied as appsec migration 8.
+// to on its registry, and the SBOM of each image, stored once per image digest. Applied as appsec migration 9.
 //
 // The SQL below is applied by that migration (../db/migrations.ts). Once it has shipped, never change this SQL: change
 // the schema with a new migration, as for every appsec migration.

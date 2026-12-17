@@ -1,6 +1,7 @@
 // The runner's settings, from its environment (docker-compose.yml passes them through from .env).
 
 import { isEcosystemName } from "./osv-db.js";
+import { DEFAULT_SECRET_KEY_PATH } from "./secrets.js";
 
 export interface RunnerConfig {
   port: number;
@@ -12,6 +13,8 @@ export interface RunnerConfig {
   osvDbDir: string;
   /** The rules in the image: index.json, code/ and compose/ (Dockerfile.scan-runner, stage `rules`). */
   rulesDir: string;
+  /** The secret-hashing key, mounted read-only from the app home. */
+  secretKeyPath: string;
   /** Ecosystems whose databases are downloaded at start and kept up to date. */
   ecosystems: string[];
   /** Hours between change-feed checks per ecosystem; 0 = only download missing ones. */
@@ -70,6 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): { config: RunnerConfig; warn
       scratchDir: env.GITLIB_SCAN_SCRATCH?.trim() || "/scratch",
       osvDbDir: env.GITLIB_SCAN_OSV_DB?.trim() || "/osv-db",
       rulesDir: env.GITLIB_SCAN_RULES?.trim() || "/opt/scan-rules",
+      secretKeyPath: env.GITLIB_SCAN_SECRET_KEY?.trim() || DEFAULT_SECRET_KEY_PATH,
       ecosystems,
       refreshHours,
       jobTimeoutSeconds: int("GITLIB_SCAN_JOB_TIMEOUT_SECONDS", 900, 1, 3600),

@@ -2,8 +2,8 @@
 
 Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Repositories,
 copies, refs and releases are built (E3, see "As built"), and so are dependency issues (E5 step 5, see "As built
-(dependency issues)"), code issues (E9, see "As built (code issues)") and infrastructure issues and base images (E10,
-see "As built (infrastructure issues and base images)"); secrets are not yet.
+(dependency issues)"), secret issues (E8, see "As built (secrets)"), code issues (E9, see "As built (code issues)")
+and infrastructure issues and base images (E10, see "As built (infrastructure issues and base images)").
 Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec decision
 in `docs/appsec-platform.md`.
 
@@ -228,6 +228,25 @@ in what this note left open:
 - **Statements attach to the lineage by default** (scope `lineage`), and to one copy when you choose (scope = its copy
   key), which takes precedence there (decision 2).
 
+## As built (secrets: E8)
+
+Secret issues and their occurrences are built in `packages/appsec/src/secrets` (appsec migration 7). Where it fills in
+what this note left open:
+
+- **The issue key** is the issue key of kind `secret` with no lineage, over the Gitleaks rule and the keyed hash
+  (`gitlib-issue-v1`, as every kind). Its parts are `{rule, hash}`; the hash is never shown, and the handle is the key's
+  first 12 characters as for every issue. The rules take the natural key only: there is nothing to group, as aliases
+  group dependency issues. One credential matched by two rules is two issues, which you can merge.
+- **The keyed hash** is HMAC-SHA256 with the secret-hashing key over `gitlib-appsec-secret-v1\n` and the secret's value,
+  made in the scan runner (`packages/appsec/src/scan-runner/secret-hash.ts`, shared by the runner and appsec). The
+  value never leaves the runner.
+- **The key** lives in the app home as `appsec-key/secret-hash.key`, outside `appsec.db`, and backups include it (open
+  question 1, as the plan decided it). How the key itself is rotated is still open: gitlib never replaces it, and a
+  new key makes every secret found from then on a new issue. See `docs/runbook.md`, "Secret scanning".
+- **An occurrence** is lineage + commit + file + line + column + rule + keyed hash (`gitlib-occurrence-v1`). Gitleaks'
+  fingerprint is kept with it as data only. A file path that contains the secret is stored as "path withheld".
+- **Rotation status** (not rotated, in progress, rotated, not a secret) belongs to the issue, as the table above says;
+  merging two secret issues makes the target's status cover both.
 ## As built (code issues: E9)
 
 Decided by the owner on 2026-12-17, with the rule source (Opengrep with GitLab's SAST rules, MIT, Apache-2.0 and

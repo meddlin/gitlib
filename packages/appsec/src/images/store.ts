@@ -1,4 +1,4 @@
-// Reading and writing base-image facts (migration 8): which images a commit names, what a reference resolved to, and
+// Reading and writing base-image facts (migration 9): which images a commit names, what a reference resolved to, and
 // each image's SBOM.
 
 import type { SQLInputValue } from "node:sqlite";

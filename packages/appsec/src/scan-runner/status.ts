@@ -38,10 +38,22 @@ export type ScanRunnerCheck =
     }
   | { reachable: false; error: string };
 
-const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner", opengrep: "Opengrep", trivy: "Trivy" };
+const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner", gitleaks: "Gitleaks", opengrep: "Opengrep", trivy: "Trivy" };
+
+/** The words for a runner built before secret scanning. */
+export const RUNNER_WITHOUT_SECRETS =
+  "This scan runner was built before secret scanning, so repositories are not scanned for secrets: rebuild it with `docker compose up -d --build scan-runner`.";
+
+export interface HealthProblemOptions {
+  /**
+   * The id of the secret-hashing key in gitlib's app home, or null when there is none yet. Given, the runner's key is
+   * checked against it.
+   */
+  secretKeyId?: string | null;
+}
 
 /** What in a health report keeps some scans from working. */
-export function healthProblems(health: HealthResponse): string[] {
+export function healthProblems(health: HealthResponse, options: HealthProblemOptions = {}): string[] {
   const problems: string[] = [];
   for (const [key, name] of Object.entries(TOOL_NAMES) as [keyof HealthResponse["tools"], string][]) {
     if (health.tools[key] === null) problems.push(`${name} could not be run in the scan runner.`);
@@ -53,6 +65,16 @@ export function healthProblems(health: HealthResponse): string[] {
   }
   if (health.tools.opengrep !== undefined && health.tools.trivy === undefined) {
     problems.push("The scan runner was built before infrastructure scanning: rebuild it (scripts/deploy.sh does) to scan configuration and base images.");
+  }
+  if (health.tools.gitleaks === undefined || !health.secretKey) {
+    problems.push(RUNNER_WITHOUT_SECRETS);
+  } else if (options.secretKeyId !== undefined && options.secretKeyId !== null) {
+    if (health.secretKey.id === null) problems.push(`Secret scans will fail: ${health.secretKey.error ?? "the scan runner cannot read the secret-hashing key."}`);
+    else if (health.secretKey.id !== options.secretKeyId) {
+      problems.push(
+        `Secret scans will fail: the scan runner reads a secret-hashing key (id ${health.secretKey.id}) that is not gitlib's (id ${options.secretKeyId}). It must mount the appsec-key volume web writes.`,
+      );
+    }
   }
   const failed = health.osv.ecosystems.filter((item) => item.lastError);
   for (const item of failed) {
@@ -74,10 +96,10 @@ export function healthProblems(health: HealthResponse): string[] {
 }
 
 /** Asks the runner for its health. Never throws for an unreachable or confused runner: that is the answer. */
-export async function checkScanRunner(runner: ScanRunner, signal?: AbortSignal): Promise<ScanRunnerCheck> {
+export async function checkScanRunner(runner: ScanRunner, signal?: AbortSignal, options: HealthProblemOptions = {}): Promise<ScanRunnerCheck> {
   try {
     const health = await runner.health(signal);
-    return { reachable: true, health, problems: healthProblems(health) };
+    return { reachable: true, health, problems: healthProblems(health, options) };
   } catch (error) {
     if (signal?.aborted) throw error;
     if (isGitLibError(error)) return { reachable: false, error: error.message };

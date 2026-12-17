@@ -22,6 +22,8 @@ import {
   type CommitState,
   type CopyFindingIssues,
   type CopyIssues,
+  type CopySecrets,
+  type SecretOverview,
   type CoverageEntry,
   type CoverageStatus,
   type Lease,
@@ -37,7 +39,7 @@ import {
   type VulnerablePackage,
 } from "@gitlib/appsec";
 import { isGitLibError, type GitLibApp } from "@gitlib/core";
-import { buildCopyFindingIssues, buildCopyIssues, buildIssueOverview } from "./appsec-issues.server";
+import { buildCopyFindingIssues, buildCopyIssues, buildCopySecrets, buildIssueOverview, buildSecretOverview } from "./appsec-issues.server";
 import { identityContext, syncBeforeScan } from "./appsec-watch.server";
 import { getApp } from "./gitlib.server";
 import { scanRunnerFromEnv } from "./scan-runner.server";
@@ -233,6 +235,11 @@ export interface RepoSecurityView {
   codeIssues: CopyFindingIssues | null;
   /** Its infrastructure issues, the same way. */
   infrastructureIssues: CopyFindingIssues | null;
+  /**
+   * The secrets committed in its history (hashes and places, never values), its secret scans and the key's state; null
+   * when it is not watched.
+   */
+  secrets: CopySecrets | null;
 }
 
 export interface CoverageRowView {
@@ -256,6 +263,8 @@ export interface SecurityOverviewView {
   schedule: ScheduleView;
   /** Open issues across the watched repositories, by kind and severity. */
   issues: AllIssuesOverview;
+  /** Committed secrets across the watched repositories, one per secret, and the secret-hashing key's state. */
+  secrets: SecretOverview;
 }
 
 const attemptView = (attempt: ScanAttempt): ScanAttemptView => ({
@@ -409,6 +418,7 @@ export function buildSecurityOverview(app: GitLibApp = getApp()): SecurityOvervi
     unchecked: overview.unchecked,
     schedule: scheduleView(ctx),
     issues: buildIssueOverview(ctx, app),
+    secrets: buildSecretOverview(ctx),
   };
 }
 
@@ -435,6 +445,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
       issues: null,
       codeIssues: null,
       infrastructureIssues: null,
+      secrets: null,
     };
   }
   return {
@@ -450,6 +461,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
     issues: buildCopyIssues(ctx, results.repo.copy, app),
     codeIssues: buildCopyFindingIssues(ctx, results.repo.copy, "code", app),
     infrastructureIssues: buildCopyFindingIssues(ctx, results.repo.copy, "infrastructure", app),
+    secrets: buildCopySecrets(ctx, results.repo.copy),
   };
 }
 

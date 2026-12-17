@@ -16,7 +16,7 @@ import { AppsecDisabledError, type Actor, type AppsecDatabase } from "../db/data
 import { matchSbom } from "../dependencies/matching.js";
 import { normaliseSbom, writeSbom } from "../dependencies/sbom.js";
 import { copyLineages, readerOf, watchedCopies } from "../identities/read.js";
-import { ScanJobFailedError, ScanRunnerRefusedError, type ScanRunner } from "../scan-runner/client.js";
+import { ScanJobFailedError, ScanRunnerRejectedError, type ScanRunner } from "../scan-runner/client.js";
 import type { ImageResult } from "../scan-runner/contract.js";
 import { runScanJob } from "../scan-runner/run.js";
 import { refTargets } from "../scanning/scan.js";
@@ -174,7 +174,7 @@ async function scanOne(ctx: ImageScanContext, item: DueImage, summary: ImageScan
   } catch (error) {
     if (error instanceof AppsecDisabledError) throw error;
     const text = message(error);
-    const forJob = error instanceof ScanJobFailedError || error instanceof ScanRunnerRefusedError;
+    const forJob = error instanceof ScanJobFailedError || error instanceof ScanRunnerRejectedError;
     db.finish(start, "failed", {
       detail: { ...detail, error: text, failure: forJob ? "job" : "runner" },
       // What the registry said (not found, needs a login) is remembered, so the reference waits a day.
@@ -199,7 +199,7 @@ async function scanOne(ctx: ImageScanContext, item: DueImage, summary: ImageScan
     summary.resolved.push(entry);
     ctx.onEvent?.(entry);
     if (ctx.signal?.aborted) throw error;
-    if (error instanceof ScanRunnerRefusedError) return "The scan runner cannot scan base images: rebuild it.";
+    if (error instanceof ScanRunnerRejectedError && error.unknownType) return "The scan runner cannot scan base images: rebuild it.";
     return forJob ? null : `The scan runner could not be reached: ${text}`;
   }
 

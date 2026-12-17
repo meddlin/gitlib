@@ -8,6 +8,7 @@ import { CodeText } from "#/components/watched-repos";
 import { shortCommit, shortDigest, StateBadge, VulnerablePackageList } from "#/components/appsec-findings";
 import { RepoIssues } from "#/components/appsec-issues";
 import { RepoFindingIssues } from "#/components/appsec-finding-issues";
+import { RepoSecrets } from "#/components/appsec-secrets";
 import { getRepoSecurity, getSbomPackages, scanNow, type CommitScanView, type RepoSecurityView, type SbomPackagesView, type ScanAttemptView } from "#/server/appsec-scan";
 import { watchRepositories } from "#/server/appsec-watch";
 
@@ -15,9 +16,10 @@ const POLL_MS = 3_000;
 
 /**
  * A repository's Security tab: its dependency and code issues (open, suppressed, only in tags, gone) with their history
- * and triage, then for its default-branch tip and each tag the code scan, the SBOM (packages, and the components that can't be matched),
- * the vulnerable packages with their advisories, and the match run that found them, with the OSV database snapshot it
- * used and when. Scan now scans this repository alone.
+ * and triage, the secrets committed in its history with their rotation status, then for its default-branch tip and each
+ * tag the code scan, the SBOM (packages, and the components that can't be matched), the vulnerable packages with their
+ * advisories, and the match run that found them, with the OSV database snapshot it used and when. Scan now scans this
+ * repository alone.
  */
 export function RepoSecurity({ relativePath }: { relativePath: string }) {
   const [view, setView] = useState<RepoSecurityView | null>(null);
@@ -125,9 +127,11 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
         </p>
       ) : null}
 
-      {view.issues ? <RepoIssues view={view.issues} copy={view.copy} onChanged={load} /> : null}
+      {view.issues ? <RepoIssues view={view.issues} copy={view.copy} tipState={tip && tipIsBranch ? tip.state : null} onChanged={load} /> : null}
       {view.codeIssues ? <RepoFindingIssues view={view.codeIssues} copy={view.copy} onChanged={load} /> : null}
       {view.infrastructureIssues ? <RepoFindingIssues view={view.infrastructureIssues} copy={view.copy} onChanged={load} /> : null}
+
+      {view.secrets ? <RepoSecrets view={view.secrets} copy={view.copy} onChanged={load} /> : null}
 
       {view.commits.length > 0 ? (
         <h3 className="-mb-3 text-base font-semibold" id="scans-heading">
@@ -256,8 +260,8 @@ function CommitDetails({ commit }: { commit: CommitScanView }) {
         <p role="status" className="inline-flex items-start gap-2 border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-xs" data-testid="unchecked">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span>
-            Not checked: {match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}. The scan runner had no advisory database for
-            these, so their packages were not looked up.
+            Not checked: {match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}. Their packages were not looked up, so this
+            says nothing either way about them.
           </span>
         </p>
       ) : null}
@@ -357,7 +361,8 @@ function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
     <div className="grid gap-1" data-testid="sbom">
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         <span>
-          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects} packages
+          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects}{" "}
+          {sbom.components - sbom.unmatchable - sbom.projects === 1 ? "package" : "packages"}
           {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}
           {sbom.projects > 0 ? `, ${sbom.projects} of the repository's own` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
         </span>

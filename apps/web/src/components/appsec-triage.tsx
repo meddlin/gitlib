@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { IssueStatement, TriageEvent, VexJustification, VexStatus } from "@gitlib/appsec";
+import type { IssueStatement, RotationStatus, TriageEvent, VexJustification, VexStatus } from "@gitlib/appsec";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "#/components/ui/dialog";
@@ -28,6 +28,14 @@ export const JUSTIFICATION_TEXT: Record<VexJustification, string> = {
   inline_mitigations_already_exist: "Inline mitigations already exist",
 };
 
+/** Where a committed secret stands, in words (rotation status). */
+export const ROTATION_TEXT: Record<RotationStatus, string> = {
+  not_rotated: "Not rotated",
+  in_progress: "Rotation in progress",
+  rotated: "Rotated",
+  not_a_secret: "Not a secret",
+};
+
 export const handle = (issue: string) => issue.slice(0, 12);
 
 /** Who did something, in words. There is no login yet, so a person is the client they used. */
@@ -51,7 +59,7 @@ export function ageText(iso: string, now: number): string {
   return `${Math.floor(days / 365)} years`;
 }
 
-function useNow(): number | null {
+export function useNow(): number | null {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     setNow(Date.now());
@@ -156,6 +164,24 @@ export function EventText({ event, copy }: { event: TriageEvent; copy: string | 
           {who} {event.withdrawn ? "withdrew the correction that" : "recorded that"} <span className="font-mono">{event.advisories[0]}</span> and{" "}
           <span className="font-mono">{event.advisories[1]}</span> {event.kind === "same" ? "are the same vulnerability" : "are different vulnerabilities"}
           {event.reason ? <>: “{event.reason}”</> : "."}
+        </>
+      );
+    case "rotation":
+      return (
+        <>
+          {who} set it to <span className="font-medium">{ROTATION_TEXT[event.rotation.status].toLowerCase()}</span>
+          {event.rotation.reason ? <>: “{event.rotation.reason}”</> : ""}
+          {event.rotation.backdated ? (
+            <>
+              {" "}
+              (as of <RelativeTime iso={event.rotation.validFrom} />)
+              <Badge variant="outline" className="ml-1 border-amber-500/50 text-amber-800 dark:text-amber-300" title="It says it happened before it was entered">
+                backdated
+              </Badge>
+            </>
+          ) : (
+            "."
+          )}
         </>
       );
   }

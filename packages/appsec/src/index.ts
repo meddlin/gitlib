@@ -7,8 +7,9 @@
  *
  * Slice 2 ("first scan, end to end") is built: the watched list, scans of each watched repo's default-branch tip and
  * tags through the scan runner, SBOMs, match runs and the reads the Security pages show. Slice 3 is too: dependency
- * issues and triage, the CVE exposure search with "since when" (read from git history) and the release report. And
- * slice 5: code scanning (Opengrep), infrastructure scanning (Trivy, Compose rules) and base images' SBOMs.
+ * issues and triage, the CVE exposure search with "since when" (read from git history) and the release report. Slice 4
+ * adds secrets: committed secrets found by Gitleaks, named by a keyed hash, never stored or shown. Slice 5 adds code
+ * scanning (Opengrep), infrastructure scanning (Trivy, Compose rules) and base images' SBOMs.
  */
 export const APPSEC_PACKAGE_NAME = "@gitlib/appsec";
 
@@ -43,3 +44,7 @@ export * from "./images/index.js";
 // ---- the three questions, slice 3 (E5 step 6, E7 steps 3–4): "since when" from git history, the CVE exposure search
 // and the release report ----
 export * from "./reports/index.js";
+
+// ---- secrets, slice 4 (E8): the secret-hashing key, Gitleaks scans of watched history through the runner, one issue
+// per secret across every repository, and its rotation status ----
+export * from "./secrets/index.js";

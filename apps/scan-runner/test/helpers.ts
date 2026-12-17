@@ -15,6 +15,7 @@ export const FAKE_GIT = fileURLToPath(new URL("./fixtures/fake-git.mjs", import.
 export const FAKE_TAR = fileURLToPath(new URL("./fixtures/fake-tar.mjs", import.meta.url));
 export const FAKE_OPENGREP = fileURLToPath(new URL("./fixtures/fake-opengrep.mjs", import.meta.url));
 export const FAKE_TRIVY = fileURLToPath(new URL("./fixtures/fake-trivy.mjs", import.meta.url));
+export const FAKE_GITLEAKS = fileURLToPath(new URL("./fixtures/fake-gitleaks.mjs", import.meta.url));
 
 /** The base environment the runner passes on (allowlisted); SECRET must never reach a tool. */
 export const BASE_ENV: NodeJS.ProcessEnv = {

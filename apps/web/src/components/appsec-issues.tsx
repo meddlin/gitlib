@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { GitPullRequestArrow, TriangleAlert } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import type { AllIssuesOverview, CopyIssues, DependencyIssue, OverviewIssue, SeverityLevel } from "@gitlib/appsec";
+import type { AllIssuesOverview, CommitState, CopyIssues, DependencyIssue, OverviewIssue, SeverityLevel } from "@gitlib/appsec";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "#/components/ui/dialog";
@@ -358,9 +358,33 @@ function AliasCorrection({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+/**
+ * Why the open issues are not known, when the default-branch tip has no match run: "no open issues" would claim a
+ * commit nobody matched is clean.
+ */
+const TIP_NOT_KNOWN: Partial<Record<CommitState, string>> = {
+  "not-scanned": "the default-branch tip has not been scanned yet",
+  scanning: "the default-branch tip is being scanned",
+  "scan-failed": "scanning the default-branch tip failed",
+  "not-matched": "the default-branch tip has not been matched against advisories yet",
+  "match-failed": "matching the default-branch tip against advisories failed",
+};
+
 /** A repository's issues on its Security tab: open, suppressed, tags only and gone, with history and triage. */
-export function RepoIssues({ view, copy, onChanged }: { view: CopyIssues; copy: string | null; onChanged: () => void }) {
+export function RepoIssues({
+  view,
+  copy,
+  tipState = null,
+  onChanged,
+}: {
+  view: CopyIssues;
+  copy: string | null;
+  /** The default-branch tip's state, when the repository has one. */
+  tipState?: CommitState | null;
+  onChanged: () => void;
+}) {
   const open = view.issues.filter((issue) => issue.state === "open");
+  const notKnown = tipState ? TIP_NOT_KNOWN[tipState] : undefined;
   const suppressed = view.issues.filter((issue) => issue.state === "suppressed");
   const tagsOnly = view.issues.filter((issue) => issue.state === "tags-only");
   const siblings = view.issues;
@@ -381,7 +405,15 @@ export function RepoIssues({ view, copy, onChanged }: { view: CopyIssues; copy: 
           {view.unsorted} {view.unsorted === 1 ? "finding is" : "findings are"} not sorted into issues yet. They will be in a moment; reload to see them.
         </p>
       ) : null}
-      <IssueGroup title="Open" issues={open} copy={copy} siblings={siblings} onChanged={onChanged} open empty="No open dependency issues at the default-branch tip." />
+      <IssueGroup
+        title="Open"
+        issues={open}
+        copy={copy}
+        siblings={siblings}
+        onChanged={onChanged}
+        open
+        empty={notKnown ? `Not known: ${notKnown}. See Scans below.` : "No open dependency issues at the default-branch tip."}
+      />
       <IssueGroup title="Suppressed" issues={suppressed} copy={copy} siblings={siblings} onChanged={onChanged} />
       <IssueGroup title="Only in tags" issues={tagsOnly} copy={copy} siblings={siblings} onChanged={onChanged} />
       <IssueGroup title="No longer found" issues={view.gone} copy={copy} siblings={siblings} onChanged={onChanged} />
@@ -421,6 +453,7 @@ export function OpenIssues({ overview }: { overview: AllIssuesOverview }) {
         </h2>
         <p className="text-sm text-muted-foreground">
           At each watched repository's default-branch tip, not suppressed. Triage them on each repository's Security tab.
+          {overview.kinds.some((kind) => kind.kind === "secret") ? " Secrets count anywhere in a watched repository's history until rotated, and are listed under Committed secrets." : ""}
           {overview.suppressed > 0 || overview.tagsOnly > 0
             ? ` ${[overview.suppressed > 0 ? `${overview.suppressed} suppressed` : null, overview.tagsOnly > 0 ? `${overview.tagsOnly} only in tags` : null].filter(Boolean).join(", ")}.`
             : ""}
@@ -462,7 +495,7 @@ export function OpenIssues({ overview }: { overview: AllIssuesOverview }) {
         </table>
       ) : null}
       {entries.length === 0 ? (
-        <p className="border-y py-6 text-center text-sm text-muted-foreground">No open issues at any watched default-branch tip.</p>
+        <p className="border-y py-6 text-center text-sm text-muted-foreground">No open dependency, code or infrastructure issues at any watched default-branch tip.</p>
       ) : (
         <ul className="divide-y border-y" aria-label="Open issues">
           {entries.map(({ kind, issue }) => (

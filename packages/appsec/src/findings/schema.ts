@@ -1,6 +1,6 @@
 // Code and infrastructure findings (E9, E10): what a scan of a commit found, stored once per content like SBOMs; which
 // commit each scan read; the rules scanners reported; and which rules are the same rule under a new id. Applied as
-// appsec migration 7.
+// appsec migration 8.
 //
 // The SQL below is applied by that migration (../db/migrations.ts). Once it has shipped, never change this SQL: change
 // the schema with a new migration, as for every appsec migration.

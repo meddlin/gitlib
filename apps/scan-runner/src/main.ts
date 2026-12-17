@@ -12,6 +12,7 @@ import { SnapshotStore } from "./osv-db.js";
 import { Git } from "./repo.js";
 import { loadRuleIndex } from "./rules.js";
 import { runSbomJob } from "./sbom.js";
+import { runSecretsJob, secretKeyStatus } from "./secrets.js";
 import { createRunnerServer } from "./server.js";
 import { ToolVersions } from "./tools.js";
 
@@ -29,7 +30,7 @@ async function main(): Promise<void> {
   await mkdir(config.scratchDir, { recursive: true });
 
   const git = new Git();
-  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"], opengrep: ["opengrep"], trivy: ["trivy"] };
+  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"], gitleaks: ["gitleaks"], opengrep: ["opengrep"], trivy: ["trivy"] };
   const registry = new RegistryClient();
   const rules = await loadRuleIndex(config.rulesDir);
   if (rules.error) console.warn(`scan-runner: ${rules.error}; code scans will fail`);
@@ -87,6 +88,16 @@ async function main(): Promise<void> {
           baseEnv: process.env,
         }),
       image: (request, ctx) => runImageJob(request, ctx, { registry, syft: commands.syft, versions, maxOutputBytes: config.maxOutputBytes, baseEnv: process.env }),
+      secrets: (request, ctx) =>
+        runSecretsJob(request, ctx, {
+          git,
+          gitleaks: commands.gitleaks,
+          versions,
+          reposDir: config.reposDir,
+          keyPath: config.secretKeyPath,
+          maxOutputBytes: config.maxOutputBytes,
+          baseEnv: process.env,
+        }),
     },
   });
   await jobs.init();
@@ -102,6 +113,7 @@ async function main(): Promise<void> {
     osv: { status: () => store.status(), refresh },
     tools: () => versions.all(),
     rules: () => ({ code: rules.index.info("code"), compose: rules.index.info("compose") }),
+    secretKey: () => secretKeyStatus(config.secretKeyPath),
     maxRequestBytes: config.maxRequestBytes,
   });
   server.listen(config.port, "0.0.0.0", () => {

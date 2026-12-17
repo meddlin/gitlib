@@ -94,7 +94,7 @@ async function deps(trivyScript: Record<string, unknown>, opengrepScript: Record
     git: g,
     trivy,
     opengrep,
-    versions: new ToolVersions({ syft: [], osvScanner: [], opengrep, trivy }, g, BASE_ENV),
+    versions: new ToolVersions({ syft: [], osvScanner: [], gitleaks: [], opengrep, trivy }, g, BASE_ENV),
     rules: (await loadRuleIndex(rulesDir)).index,
     reposDir: mount,
     maxOutputBytes: 1024 * 1024,

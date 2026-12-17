@@ -110,4 +110,29 @@ describe("gitlib appsec cve and release-report", () => {
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain("gitlib has no release v9 of alpha");
   });
+
+  it("says what is not known, rather than nothing, when the tip's SBOM could not be matched", async () => {
+    const { lodashAt } = alpha();
+    const runner = runnerFor(lodashAt);
+    const sboms = runner.scriptFor!;
+    runner.scriptFor = (request) =>
+      request.type === "match"
+        ? { streams: [[{ type: "done", state: "failed", error: "osv-scanner failed (exit code 2): panic: unsupported ecosystem GitHub Actions" }]] }
+        : sboms(request);
+    expect((await fx.runCli(["appsec", "watch", "add", "alpha"], { env: ON })).code).toBe(0);
+    const scan = await fx.runCli(["appsec", "scan"], { env: { ...ON, GITLIB_SCAN_REPOS_DIR: fx.gitRoot }, scanRunner: runner });
+    expect(scan.code).toBe(1);
+
+    const report = await fx.runCli(["appsec", "release-report", "alpha", "v1.0"], { env: ON });
+    expect(report.code, report.stderr).toBe(0);
+    expect(report.stdout).toContain("Known now (");
+    expect(report.stdout).toContain("Learned since shipping: not known: the commit has not been matched against advisories yet");
+    expect(report.stdout).not.toContain("Learned since shipping: nothing");
+
+    const issues = await fx.runCli(["appsec", "issues", "list", "alpha"], { env: ON });
+    expect(issues.code, issues.stderr).toBe(0);
+    expect(issues.stdout).toContain("Open (0)\n  Not known: matching the default-branch tip against advisories failed (see `gitlib appsec results alpha`).");
+    const json = JSON.parse((await fx.runCli(["appsec", "issues", "list", "alpha", "--json"], { env: ON })).stdout) as Record<string, unknown>;
+    expect(json).toMatchObject({ tip_state: "match-failed", issues: [] });
+  });
 });

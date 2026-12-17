@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  APPSEC_SECRET_KEY_FILE,
   BackupError,
   backupFileName,
   createApplication,
@@ -147,6 +148,59 @@ describe("appsec.db in backups", () => {
     expect(result.kept).toEqual(["appsec.db"]);
     expect(appsecActors(fx.appHome)).toHaveLength(3);
     expect(verifyBackup(result.safetyBackup!).files.map((file) => file.name)).toContain("appsec.db");
+  });
+});
+
+/** Stands in for the secret-hashing key that @gitlib/appsec writes: 64 hex characters in its own folder. */
+function writeSecretKey(home: string, fill: string, folderMode = 0o700): string {
+  const file = path.join(home, APPSEC_SECRET_KEY_FILE);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: folderMode });
+  fs.chmodSync(path.dirname(file), folderMode);
+  fs.writeFileSync(file, `${fill.repeat(64)}\n`, { mode: 0o600 });
+  return file;
+}
+
+describe("the secret-hashing key in backups", () => {
+  it("is included whenever it exists, in its folder", () => {
+    seed();
+    writeSecretKey(fx.appHome, "a");
+    const result = createBackup(fx.appHome, archivePath());
+    expect(result.manifest.files.map((file) => file.name).sort()).toEqual(["appsec-key/secret-hash.key", "config.toml", "gitlib.db", "planning.db"]);
+    const members = execFileSync("tar", ["-tzf", result.path], { encoding: "utf8" }).trim().split("\n").sort();
+    expect(members).toEqual(["appsec-key/secret-hash.key", "config.toml", "gitlib.db", "manifest.json", "planning.db"]);
+    expect(verifyBackup(result.path).files.map((file) => file.name)).toContain(APPSEC_SECRET_KEY_FILE);
+  });
+
+  it("is restored private (0600), or readable by the folder's group (0640) when that folder is shared with setgid", () => {
+    seed();
+    writeSecretKey(fx.appHome, "a");
+    const { path: archive } = createBackup(fx.appHome, archivePath());
+
+    // A fresh home: the folder is made private.
+    const target = path.join(fx.base, "fresh-home");
+    expect(restoreBackup(archive, target).restored).toContain(APPSEC_SECRET_KEY_FILE);
+    const restored = path.join(target, APPSEC_SECRET_KEY_FILE);
+    expect(fs.readFileSync(restored, "utf8")).toBe(`${"a".repeat(64)}\n`);
+    expect(fs.statSync(restored).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.dirname(restored)).mode & 0o777).toBe(0o700);
+
+    // A home whose key folder is shared with the scan runner's group (the appsec-key volume): the key replaces the one
+    // there, readable by the group, and the one it replaced is in the safety copy.
+    writeSecretKey(fx.appHome, "b", 0o2750);
+    const result = restoreBackup(archive, fx.appHome);
+    const key = path.join(fx.appHome, APPSEC_SECRET_KEY_FILE);
+    expect(fs.readFileSync(key, "utf8")).toBe(`${"a".repeat(64)}\n`);
+    expect(fs.statSync(key).mode & 0o777).toBe(0o640);
+    expect(fs.readdirSync(path.dirname(key))).toEqual(["secret-hash.key"]);
+    expect(verifyBackup(result.safetyBackup!).files.map((file) => file.name)).toContain(APPSEC_SECRET_KEY_FILE);
+  });
+
+  it("is kept, and reported, when the backup being restored has none", () => {
+    seed();
+    const { path: archive } = createBackup(fx.appHome, archivePath());
+    writeSecretKey(fx.appHome, "c");
+    expect(restoreBackup(archive, fx.appHome).kept).toEqual([APPSEC_SECRET_KEY_FILE]);
+    expect(fs.readFileSync(path.join(fx.appHome, APPSEC_SECRET_KEY_FILE), "utf8")).toBe(`${"c".repeat(64)}\n`);
   });
 });
 

@@ -19,6 +19,8 @@ import { pendingFindings, sortFindings } from "../findings/sorting.js";
 import { compareText, linksOf, needsSorting, sortOccurrences, type SortableOccurrence, type SortingRules } from "./pipeline.js";
 
 export { linksOf, sortOccurrences, type SortableOccurrence, type SortedIssue, type SortingRules, type SortResult } from "./pipeline.js";
+import type { SortResult } from "./pipeline.js";
+import { secretRules, sortableSecret, unsortedSecretOccurrences } from "../secrets/findings.js";
 
 /** The version of the rules below. Links sorted by older rules are sorted again. */
 export const ISSUE_RULES_VERSION = 1;
@@ -99,16 +101,18 @@ export function unsortedOccurrences(db: AppsecDatabase, current: ReadonlyMap<str
 
 /**
  * Sorts the occurrences at every watched copy's default-branch tip and tags into issues: dependencies, and code and
- * infrastructure findings (../findings/sorting.ts). One `job` recording by `job:issues` when anything needs sorting;
- * nothing at all otherwise.
+ * infrastructure findings (../findings/sorting.ts); and any recorded secret occurrence that is not sorted (a secret scan
+ * sorts what it finds as it records it, so these are left only by older rules). One `job` recording by `job:issues`
+ * when anything needs sorting; nothing at all otherwise.
  */
 export function syncIssues(db: AppsecDatabase, options: { trigger: IssueSyncTrigger }): IssueSyncSummary {
   const current = currentDependencyOccurrences(db);
   const pending = unsortedOccurrences(db, current);
   const findings = pendingFindings(db);
   const findingsPending = findings.reduce((sum, kind) => sum + kind.pending.length, 0);
+  const secrets = unsortedSecretOccurrences(db);
   const occurrences = current.size + findings.reduce((sum, kind) => sum + kind.total, 0);
-  if (pending.length === 0 && findingsPending === 0) return { recordingId: null, occurrences, linked: 0, issues: 0 };
+  if (pending.length === 0 && findingsPending === 0 && secrets.length === 0) return { recordingId: null, occurrences, linked: 0, issues: 0 };
   const rules = pending.length > 0 ? dependencyRules(groupsWithCorrections(db)) : null;
   const byKind = Object.fromEntries(findings.filter((kind) => kind.pending.length > 0).map((kind) => [kind.kind, kind.pending.length]));
   const { recording, result } = db.record(
@@ -116,11 +120,17 @@ export function syncIssues(db: AppsecDatabase, options: { trigger: IssueSyncTrig
       kind: "job",
       actor: ISSUES_ACTOR,
       source: ISSUES_SOURCE,
-      detail: { trigger: options.trigger, pending: pending.length, ...(findingsPending > 0 ? { findings: byKind } : {}) },
+      detail: {
+        trigger: options.trigger,
+        pending: pending.length,
+        ...(findingsPending > 0 ? { findings: byKind } : {}),
+        ...(secrets.length > 0 ? { secrets: secrets.length } : {}),
+      },
     },
     (facts) => {
-      const results = [
+      const results: SortResult[] = [
         ...(rules ? [sortOccurrences(facts, pending.map(sortableDependency), rules)] : []),
+        ...(secrets.length > 0 ? [sortOccurrences(facts, secrets.map(sortableSecret), secretRules)] : []),
         ...findings.map((kind) => sortFindings(facts, kind)),
       ];
       return { linked: results.reduce((sum, item) => sum + item.linked, 0), issues: results.reduce((sum, item) => sum + item.issues.length, 0) };

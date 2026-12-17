@@ -203,7 +203,7 @@ describe("runImageJob", () => {
   async function deps(script: Record<string, unknown>) {
     const scripts = await tempDir("scripts");
     const syft = await fake(FAKE_SYFT, scripts, script);
-    return { registry, syft, versions: new ToolVersions({ syft, osvScanner: [], opengrep: [], trivy: [] }, new Git({ baseEnv: BASE_ENV }), BASE_ENV), maxOutputBytes: 1024 * 1024, baseEnv: BASE_ENV };
+    return { registry, syft, versions: new ToolVersions({ syft, osvScanner: [], gitleaks: [], opengrep: [], trivy: [] }, new Git({ baseEnv: BASE_ENV }), BASE_ENV), maxOutputBytes: 1024 * 1024, baseEnv: BASE_ENV };
   }
 
   it("pulls an image gitlib has no SBOM of, by digest, with Syft's own registry client", async () => {
