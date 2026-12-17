@@ -15,10 +15,16 @@ export type ScanTrigger = "schedule" | "web" | "cli";
  */
 export type ScanFailure = "job" | "runner";
 
+/** What a scan of a commit made: an SBOM (Syft), code findings (Opengrep) or infrastructure findings. */
+export type ScanKind = "sbom" | "code" | "infrastructure";
+const SCAN_KINDS: readonly string[] = ["sbom", "code", "infrastructure"];
+
 /** One `scan` recording: an attempt to scan one commit of a copy, or a copy skipped because it can't be scanned. */
 export interface ScanAttempt {
   /** The start row (or the one-shot row of a skip). */
   id: number;
+  /** What the scan was for; `sbom` for a skipped copy and for scans recorded before code scanning. */
+  scanner: ScanKind;
   copy: string;
   /** Where the clone was when it was scanned. */
   path: string | null;
@@ -39,6 +45,9 @@ export interface ScanAttempt {
   failure: ScanFailure | null;
   /** The SBOM it made (its content hash). */
   sbom: string | null;
+  /** Code and infrastructure scans: the set of findings it made (its content hash), and how many. */
+  findingSet: string | null;
+  findings: number | null;
   /** The scan pass it was part of (that pass's start row). */
   passId: number | null;
 }
@@ -73,8 +82,10 @@ function toAttempt(row: RunRow): ScanAttempt {
   const trigger = text(detail["trigger"]);
   const failure = text(detail["failure"]);
   const pass = detail["pass"];
+  const scanner = text(detail["scanner"]);
   return {
     id: Number(row.id),
+    scanner: scanner !== null && SCAN_KINDS.includes(scanner) ? (scanner as ScanKind) : "sbom",
     copy: String(detail["copy"] ?? ""),
     path: text(detail["path"]),
     commit: text(detail["commit"]),
@@ -88,6 +99,8 @@ function toAttempt(row: RunRow): ScanAttempt {
     reason: text(detail["reason"]) ?? text(detail["error"]),
     failure: failure === "job" || failure === "runner" ? failure : null,
     sbom: text(detail["sbom"]),
+    findingSet: text(detail["set"]),
+    findings: typeof detail["findings"] === "number" ? (detail["findings"] as number) : null,
     passId: typeof pass === "number" ? pass : null,
   };
 }

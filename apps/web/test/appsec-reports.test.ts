@@ -49,6 +49,21 @@ class FakeRunner implements ScanRunner {
         skippedSymlinks: 0,
         ...times,
       });
+    } else if (request.type === "code") {
+      this.results.set(request.jobId, {
+        jobId: request.jobId,
+        type: "code",
+        repo: request.repo,
+        commit: request.commit,
+        tool: { name: "opengrep", version: "2.1.0" },
+        rules: { name: "gitlab-sast-rules", version: "v2.10.3", commit: null, count: 400 },
+        findings: [],
+        errors: {},
+        base: null,
+        renames: null,
+        skippedSymlinks: 0,
+        ...times,
+      });
     } else {
       const components = (request.sbom.components ?? []) as { version?: string }[];
       const affected = components.some((component) => component.version === "4.17.20");

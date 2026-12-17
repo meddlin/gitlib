@@ -294,7 +294,7 @@ leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -
 The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
 Compose profile, and it does nothing until `web` sends it a job. `web` only sends it anything while the appsec switch
 is on (README, "Application security"), through the client in `@gitlib/appsec`: scheduled scans, **Scan now**, and
-`gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does two jobs:
+`gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does three jobs:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
   clean copy of that commit (never the working folder: uncommitted files and build output are not in it). The
@@ -305,6 +305,30 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
   the runner keeps. Every result names the snapshot of each ecosystem it was matched against (SHA-256 of OSV's
   `all.zip` and when it was downloaded), and lists any ecosystem it had no database for as *unchecked*, so "no
   findings" is never confused with "not looked at".
+- **Code**: [Opengrep](https://github.com/opengrep/opengrep) over a clean copy of one commit, with the code rules in
+  the image (GitLab's SAST rules, see below). It sends back where each rule matched and a fingerprint of the matched
+  lines, never the code, Opengrep's message about the match (which can quote it) or the text of Opengrep's errors; and,
+  when `web` names the repository's previous code scan, the files renamed since then.
+
+**What the image carries.** `Dockerfile.scan-runner` pins every scanner and the rules:
+
+| What | Pinned by | Licence |
+| ---- | --------- | ------- |
+| Syft, OSV-Scanner | image digest | Apache-2.0 |
+| Opengrep v2.1.0 | the SHA-256 GitHub records for the release binary (about 160 MB, downloaded from GitHub when the image is built) | LGPL-2.1 |
+| GitLab's SAST rules v2.10.3 | the tag's commit, fetched from gitlab.com when the image is built | MIT, Apache-2.0 (rules ported from gosec), LGPL-3.0 (`rules/lgpl`); licence texts in `/opt/scan-rules/code` |
+
+`apps/scan-runner/rules/select-rules.mjs` picks the rules at build time: only files whose own licence line is MIT,
+Apache-2.0 or LGPL-3.0, never `rules/lgpl-cc` (the Commons Clause), `rules/gitlab` (GitLab's paid-edition licence) or
+the GPL-2.0 rules ported from flawfinder, and never a rule about hard-coded secrets (CWE-798, CWE-259, CWE-321). It
+writes `/opt/scan-rules/index.json`, which maps each rule id to its file, licence and the stable ids GitLab's mapping
+files give it. The build log says how many it kept (`Rules: 413 code rules …`).
+
+To **upgrade Opengrep**, change the version and both digests in the Dockerfile (the command is in the comment above
+them); prefer a release that has been out for a couple of weeks. To **upgrade the rules**, put the new tag and its
+commit in the `ADD` and `RUN` lines of the `rules` stage. A rules upgrade that renames rules is handled by rule aliases
+([Appsec issues and triage](#appsec-issues-and-triage)). If GitHub downloads are slow from the build machine (they have
+been from the GitLab runners' network), the build waits on the Opengrep binary; nothing else needs GitHub.
 
 **1. Turn on the profile.** Add this to `.env`:
 
@@ -340,7 +364,8 @@ switch. It asks the runner when the page opens, and again on **Check again**:
 
 | It says | Meaning and fix |
 | ------- | --------------- |
-| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner and git versions | Ready. Below it: how many ecosystems have an OSV database, and the job running, if any |
+| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner, Opengrep and git versions | Ready. Below it: how many ecosystems have an OSV database, the job running, if any, and the code rules (`gitlab-sast-rules v2.10.3 (413 rules)`) |
+| **The scan runner was built before code scanning** | The runner image is older than this gitlib. Rebuild it (`scripts/deploy.sh`, or `docker compose up -d --build scan-runner`). Until then SBOM scans work and code scans are recorded as failed |
 | A yellow list under **Reachable** | Something keeps some scans from working: a tool that does not run (rebuild the image), an ecosystem whose database could not be downloaded (the runner needs outbound HTTPS to `osv-vulnerabilities.storage.googleapis.com`; it retries hourly), or ecosystems still downloading after the first start. Packages of an ecosystem without a database are reported as *unchecked*, never as clean |
 | **Not reachable** … `(ENOTFOUND)` or `(EAI_AGAIN)` | The runner is not running, so its name does not resolve. Set `COMPOSE_PROFILES=appsec` in `.env` and run `docker compose up -d --build scan-runner` |
 | **Not reachable** … `(ECONNREFUSED)` or `no answer within 10 seconds` | The container exists but does not answer: it is starting, or crashing. `docker compose ps scan-runner`, then `docker compose logs --tail 50 scan-runner` |
@@ -788,8 +813,9 @@ it, turning it off stops it). It looks at the clock every minute:
 | After the runner could not be reached                    | 30 minutes later                                                                         |
 
 Each pass first syncs the watched list (as **Sync now** does, never at the same time as one), then for each repository
-scans the commits its tip and tags point at that have no SBOM yet, at most 20 per pass (tip first, then the newest
-tags), and matches each new SBOM. Whether something is due is read from `appsec.db`, so a restart neither repeats nor
+scans the commits its tip and tags point at that have no SBOM or no code scan yet, at most 20 per pass (tip first, then
+the newest tags): the SBOM job, then the code job, and matches each new SBOM. Each code job is compared with the
+repository's previous code scan, so files renamed in between are followed. Whether something is due is read from `appsec.db`, so a restart neither repeats nor
 skips a pass. A pass started by the schedule is recorded as `job:scan`; one started with **Scan now** or the CLI as
 `user:web` or `user:cli`.
 
@@ -809,10 +835,13 @@ stops renewing it, so a crashed scan blocks nobody for long). The second one say
 repository alone.
 
 **What is recorded** (in `appsec.db`, never changed afterwards): every pass (a `job` recording); every attempt to scan
-a commit (a `scan` recording: `ok` with its SBOM, or `failed` with why); a repository that can't be scanned (`skipped`,
-with the reason, once until the reason changes); each SBOM once per content, and which commit has it
-(`sbom_observations`); and every match run with the OSV snapshots it used. See `docs/appsec-time-model.md`, "As built
-(E5b)".
+a commit (a `scan` recording: `ok` with its SBOM, or `failed` with why; a code scan says `scanner: "code"` in its
+detail); a repository that can't be scanned (`skipped`, with the reason, once until the reason changes); each SBOM once
+per content, and which commit has it (`sbom_observations`); every match run with the OSV snapshots it used; and each
+code scan's findings once per content (`finding_sets`, `finding_set_items`: rule, file, lines, fingerprint, never
+code), which commit has them and the renames since the previous scan (`finding_observations`), and each rule the first
+time a scan reports it (`scan_rules`). See `docs/appsec-time-model.md`, "As built (E5b)" and "As built (code
+findings)".
 
 **What the pages can say**, and what to do:
 
@@ -828,6 +857,10 @@ with the reason, once until the reason changes); each SBOM once per content, and
 | **None found in the ecosystems checked**                       | Clean only for what was checked: see **Not checked** |
 | **No known vulnerabilities**                                   | The matcher checked every ecosystem in the SBOM and found nothing, as of the snapshot shown |
 | ***user:cli* is scanning it**                                 | Someone else holds its lease; it is scanned when they finish |
+| **Code not scanned yet**                                       | No code scan has reached that commit. **Scan now**, or wait for the next pass |
+| **The code scan failed:** `opengrep failed: …`                  | Opengrep failed on that commit. Like a failed SBOM scan, the schedule tries again a day later; **Scan now** at once |
+| **The code scan failed:** `The scan runner cannot scan code …` | The runner was built before code scanning: rebuild it. SBOM scans go on meanwhile |
+| **N files it could not read or parse**                         | Opengrep could not parse some files (a language version it does not know, a generated file); the rest were scanned. Which files is not recorded, since Opengrep's messages can quote the code |
 
 ### Appsec issues and triage
 
@@ -851,11 +884,23 @@ docker compose exec web gitlib appsec issues unsuppress <issue>
 docker compose exec web gitlib appsec issues merge <issue> <into>
 docker compose exec web gitlib appsec issues split <issue> <advisory>
 docker compose exec web gitlib appsec aliases different <advisory> <advisory> --reason "…"
+docker compose exec web gitlib appsec issues list <repo> --kind code   # only code issues
+docker compose exec web gitlib appsec rules list                        # rule aliases, and the rules scans have reported
+docker compose exec web gitlib appsec rules alias opengrep <rule> <old-rule> --reason "…"
 ```
 
+**Code issues** are keyed by rule, file (as first found) and the fingerprint of the matched lines. A finding keeps its
+issue when it moves within its file, when its file is renamed (git's rename detection between the repository's code
+scans), and when a rules upgrade renames its rule: the scan that first sees the new rule id records a **rule alias**
+when GitLab's mapping gives it a stable id an older rule had under rules of another version (`job:scan`, with the reason
+in `rule_aliases`). `gitlib appsec rules alias` records one by hand (source `gitlib rules`, `user:cli`), and
+`--withdraw` takes it back. An alias applies to findings sorted after it is recorded; issues the rename already split
+can be merged.
+
 **What is recorded** (in `appsec.db`, never changed afterwards): `issues` (one row per issue), `issue_links` (which
-issue each finding belongs to), `issue_merges`, `issue_statements` (OpenVEX statements, with when they are in force)
-and `advisory_alias_corrections`. See `docs/appsec-time-model.md`, "As built (issues and triage)".
+issue each finding belongs to), `issue_merges`, `issue_statements` (OpenVEX statements, with when they are in force),
+`advisory_alias_corrections` and `rule_aliases`. See `docs/appsec-time-model.md`, "As built (issues and triage)" and
+"As built (code findings)".
 
 | It says                                                          | Meaning and fix |
 | ---------------------------------------------------------------- | --------------- |

@@ -14,6 +14,12 @@ export class ScanRunnerError extends GitLibError {}
 /** The runner refused a job: it already has one with that id (409), or its queue is full (503). */
 export class ScanRunnerBusyError extends ScanRunnerError {}
 
+/**
+ * The runner refused a job as one it cannot do (400): a runner built before that job type existed, say. Trying again
+ * will not help until the runner is rebuilt.
+ */
+export class ScanRunnerRefusedError extends ScanRunnerError {}
+
 /** A job ended without a result. `reason` is the runner's explanation, when it gave one. */
 export class ScanJobFailedError extends ScanRunnerError {
   constructor(
@@ -87,6 +93,9 @@ export class ScanRunnerClient implements ScanRunner {
     const response = await this.request("POST", "/jobs", { body: request, signal, timeoutMs: this.transferTimeoutMs });
     if (response.status === 409 || response.status === 503) {
       throw new ScanRunnerBusyError(`The scan runner refused job ${request.jobId}${await this.errorDetail(response)}.`);
+    }
+    if (response.status === 400) {
+      throw new ScanRunnerRefusedError(`The scan runner refused job ${request.jobId} (400)${await this.errorDetail(response)}.`);
     }
     await this.requireOk(response, `refused job ${request.jobId}`);
     const body = await this.json(response);

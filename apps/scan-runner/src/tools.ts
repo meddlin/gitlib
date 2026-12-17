@@ -9,6 +9,7 @@ export interface ToolCommands {
   /** argv prefixes; tests put fakes here. */
   syft: string[];
   osvScanner: string[];
+  opengrep: string[];
 }
 
 export class ToolVersions {
@@ -40,6 +41,16 @@ export class ToolVersions {
     });
   }
 
+  /** "2.1.0", from `opengrep --version`. */
+  opengrep(signal: AbortSignal): Promise<string> {
+    return this.cached("opengrep", async () => {
+      const out = await this.run("opengrep", this.commands.opengrep, ["--version"], signal);
+      const version = /(\d+\.\d+\.\d+\S*)/.exec(out.trim())?.[1];
+      if (!version) throw new Error(`opengrep --version printed no version: ${out.slice(0, 200)}`);
+      return version;
+    });
+  }
+
   gitVersion(signal: AbortSignal): Promise<string> {
     return this.cached("git", () => this.git.version(signal));
   }
@@ -47,12 +58,13 @@ export class ToolVersions {
   /** For /health: each version, or null for a tool that cannot be run. */
   async all(): Promise<HealthResponse["tools"]> {
     const signal = AbortSignal.timeout(30_000);
-    const [git, syft, osvScanner] = await Promise.all([
+    const [git, syft, osvScanner, opengrep] = await Promise.all([
       this.gitVersion(signal).catch(() => null),
       this.syft(signal).catch(() => null),
       this.osvScanner(signal).catch(() => null),
+      this.opengrep(signal).catch(() => null),
     ]);
-    return { git, syft, osvScanner };
+    return { git, syft, osvScanner, opengrep };
   }
 
   /** The binaries do not change while the container runs; a failed lookup is retried next time. */

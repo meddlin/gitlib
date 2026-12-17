@@ -1,11 +1,13 @@
 // Entry point of the scan-runner container.
 
 import { mkdir } from "node:fs/promises";
+import { runCodeJob } from "./code.js";
 import { loadConfig } from "./config.js";
 import { JobQueue } from "./jobs.js";
 import { runMatchJob } from "./match.js";
 import { SnapshotStore } from "./osv-db.js";
 import { Git } from "./repo.js";
+import { loadRuleIndex } from "./rules.js";
 import { runSbomJob } from "./sbom.js";
 import { createRunnerServer } from "./server.js";
 import { ToolVersions } from "./tools.js";
@@ -24,7 +26,9 @@ async function main(): Promise<void> {
   await mkdir(config.scratchDir, { recursive: true });
 
   const git = new Git();
-  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"] };
+  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"], opengrep: ["opengrep"] };
+  const rules = await loadRuleIndex(config.rulesDir);
+  if (rules.error) console.warn(`scan-runner: ${rules.error}; code scans will fail`);
   const versions = new ToolVersions(commands, git);
   const store = await SnapshotStore.open({
     dir: config.osvDbDir,
@@ -55,6 +59,17 @@ async function main(): Promise<void> {
           maxOutputBytes: config.maxOutputBytes,
           baseEnv: process.env,
         }),
+      code: (request, ctx) =>
+        runCodeJob(request, ctx, {
+          git,
+          opengrep: commands.opengrep,
+          versions,
+          rules: rules.index,
+          reposDir: config.reposDir,
+          maxOutputBytes: config.maxOutputBytes,
+          maxCopyBytes: config.maxCopyBytes,
+          baseEnv: process.env,
+        }),
     },
   });
   await jobs.init();
@@ -69,6 +84,7 @@ async function main(): Promise<void> {
     jobs,
     osv: { status: () => store.status(), refresh },
     tools: () => versions.all(),
+    rules: () => ({ code: rules.index.info("code") }),
     maxRequestBytes: config.maxRequestBytes,
   });
   server.listen(config.port, "0.0.0.0", () => {

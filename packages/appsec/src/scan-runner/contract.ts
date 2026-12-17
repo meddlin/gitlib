@@ -3,11 +3,11 @@
 // imports nothing, so the runner's bundle takes in this file and none of the rest of @gitlib/appsec. All times are
 // ISO 8601 strings.
 //
-// A job is one scanner run. Each job type has its own request and result shape. Later types (secrets, code,
-// infrastructure) are added as new members of JOB_TYPES, JobRequest and JobResult; the existing shapes stay as they
-// are, so a web side built against this file keeps working.
+// A job is one scanner run. Each job type has its own request and result shape. Later types (secrets, infrastructure)
+// are added as new members of JOB_TYPES, JobRequest and JobResult; the existing shapes stay as they are, so a web side
+// built against this file keeps working. A runner built before a type existed answers its requests with 400.
 
-export const JOB_TYPES = ["sbom", "match"] as const;
+export const JOB_TYPES = ["sbom", "match", "code"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -38,7 +38,25 @@ export interface MatchJobRequest extends JobRequestBase {
   sbom: CycloneDxDocument;
 }
 
-export type JobRequest = SbomJobRequest | MatchJobRequest;
+/**
+ * Scan the code of one commit of a repository in the repos folder with Opengrep and the rules in the runner's image,
+ * from a clean copy of the commit. The runner sends back where each finding is and a fingerprint of the code it
+ * matched, never the code itself.
+ */
+export interface CodeJobRequest extends JobRequestBase {
+  type: "code";
+  /** The repository's path relative to the repos folder, as for an sbom job. */
+  repo: { path: string };
+  commit: string;
+  /**
+   * A commit of the same repository scanned before (the copy's previous code scan). The files renamed between it and
+   * `commit` come back as `renames`, so a finding in a renamed file keeps its issue. One the repository no longer has
+   * is ignored (`renames` is then null).
+   */
+  base?: string;
+}
+
+export type JobRequest = SbomJobRequest | MatchJobRequest | CodeJobRequest;
 
 /** A CycloneDX JSON document. Only `bomFormat` is checked; the rest is passed to the scanner as it is. */
 export type CycloneDxDocument = { bomFormat: "CycloneDX" } & Record<string, unknown>;
@@ -129,7 +147,86 @@ export interface MatchResult {
   finishedAt: string;
 }
 
-export type JobResult = SbomResult | MatchResult;
+/** How severe a scanner says a code or infrastructure finding is, on one scale. */
+export const FINDING_SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
+
+/** The rules a scanner ran with, as the runner's image carries them. */
+export interface RulesInfo {
+  /** e.g. "gitlab-sast-rules". */
+  name: string;
+  /** e.g. "v2.10.3". */
+  version: string;
+  /** The commit of the rules' repository they were taken from, or null for rules written for gitlib. */
+  commit: string | null;
+  /** How many rules ran. */
+  count: number;
+}
+
+/** A file renamed between a job's `base` and its commit (git's rename detection). */
+export interface Rename {
+  from: string;
+  to: string;
+}
+
+/**
+ * Where a rule matched in one commit, and a fingerprint of the code it matched. Never the code, the matched text, the
+ * scanner's message about this match (it can quote the code) or anything else read from the file.
+ */
+export interface CodeFinding {
+  /** The rule's own id, e.g. "javascript_eval_rule-eval-with-expression" (without the folder Opengrep puts in front). */
+  rule: string;
+  /** Other ids the rules give the same rule (GitLab's `primary_id`s), which stay the same when a rule is renamed. */
+  ruleAliases: string[];
+  /** What the rule finds, from its metadata (the same for every match): e.g. "Improper neutralization of … ('Eval Injection')". */
+  title: string;
+  severity: FindingSeverity;
+  /** As a path in the repository, no leading slash. */
+  file: string;
+  /** 1-based, as the scanner reports them. */
+  startLine: number;
+  endLine: number;
+  startColumn: number;
+  endColumn: number;
+  /**
+   * SHA-256 (hex) over the matched lines with every whitespace character removed, and over the number of earlier
+   * matches of the same rule on the same text in the same file (so two identical matches differ). No line numbers: a
+   * finding that only moves keeps its fingerprint.
+   */
+  fingerprint: string;
+  /** CWE ids from the rule, e.g. ["CWE-95"]. */
+  cwe: string[];
+  /** OWASP Top 10 categories from the rule. */
+  owasp: string[];
+  /** Links the rule gives for reading more. */
+  references: string[];
+}
+
+export interface CodeResult {
+  jobId: string;
+  type: "code";
+  repo: { path: string };
+  commit: string;
+  /** `{ name: "opengrep", version: "2.1.0" }`. */
+  tool: ToolInfo;
+  rules: RulesInfo;
+  findings: CodeFinding[];
+  /**
+   * Files the scanner could not read or parse, and other errors it reported, by kind: e.g. `{ "Syntax error": 3 }`.
+   * The files and the scanner's messages are left out, since a message can quote the code.
+   */
+  errors: Record<string, number>;
+  /** The base the request named, when the repository had it. */
+  base: string | null;
+  /** Files renamed between `base` and `commit`; null without a base. */
+  renames: Rename[] | null;
+  /** Symbolic links in the commit that pointed outside it: left out of the scanned copy. */
+  skippedSymlinks: number;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export type JobResult = SbomResult | MatchResult | CodeResult;
 
 export interface JobStatus {
   jobId: string;
@@ -174,8 +271,13 @@ export interface HealthResponse {
   /** The running job's id, or null. Jobs run one at a time. */
   running: string | null;
   queued: number;
-  /** Each tool's version, or null if it could not be run. */
-  tools: { git: string | null; syft: string | null; osvScanner: string | null };
+  /**
+   * Each tool's version, or null if it could not be run. `opengrep` is missing from runners built before code
+   * scanning.
+   */
+  tools: { git: string | null; syft: string | null; osvScanner: string | null; opengrep?: string | null };
+  /** The rules each scanner runs with. Missing from runners built before code scanning. */
+  rules?: { code: RulesInfo | null };
   osv: OsvStatus;
 }
 
@@ -228,6 +330,16 @@ export function parseJobRequest(input: unknown): Parsed<JobRequest> {
     timeout = timeoutSeconds;
   }
   const base = timeout === undefined ? { jobId } : { jobId, timeoutSeconds: timeout };
+
+  if (type === "code") {
+    const { repo, commit, base: since } = input;
+    if (!isRecord(repo) || !isSafeRepoPath(repo.path)) {
+      return fail('repo.path must be a path inside the repos folder, like "owner/name" (no "..", no leading "/")');
+    }
+    if (!isCommitId(commit)) return fail("commit must be a full commit id: 40 or 64 lowercase hex characters");
+    if (since !== undefined && since !== null && !isCommitId(since)) return fail("base must be a full commit id");
+    return { ok: true, value: { ...base, type, repo: { path: repo.path }, commit, ...(isCommitId(since) && since !== commit ? { base: since } : {}) } };
+  }
 
   if (type === "sbom") {
     const { repo, commit } = input;

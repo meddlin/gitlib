@@ -154,24 +154,54 @@ export class Git {
     const gitDir = join(workDir, "git");
     const dest = join(workDir, "src");
 
-    await this.git(["init", "--quiet", "--bare", `--object-format=${repo.objectFormat}`, gitDir], { signal, cwd: workDir });
-    await writeFile(join(gitDir, "objects", "info", "alternates"), `${join(repo.commonDir, "objects")}\n`);
-    await mkdir(join(gitDir, "info"), { recursive: true });
-    await writeFile(join(gitDir, "info", "attributes"), SCRATCH_ATTRIBUTES);
-
-    let kind = "";
-    try {
-      kind = (await this.git([`--git-dir=${gitDir}`, "cat-file", "-t", commit], { signal, cwd: workDir })).trim();
-    } catch (error) {
-      if (error instanceof Stopped) throw error;
-    }
-    if (kind !== "commit") throw new RepoError(`Commit ${commit} is not in ${repo.path}`);
+    await this.scratchRepo(repo, gitDir, workDir, signal);
+    if (!(await this.hasCommit(gitDir, commit, workDir, signal))) throw new RepoError(`Commit ${commit} is not in ${repo.path}`);
 
     await mkdir(dest, { mode: 0o700 });
     const bytes = await this.archiveInto(gitDir, commit, dest, workDir, opts);
     await rm(gitDir, { recursive: true, force: true });
     const skippedSymlinks = await removeEscapingLinks(dest);
     return { dir: dest, bytes, skippedSymlinks };
+  }
+
+  /**
+   * The files renamed between `base` and `commit` (git's rename detection, as `git diff -M` does it), read through a
+   * scratch repository of the runner's own under `workDir` like `copyCommit`'s, so no config of the repository applies.
+   * Null when the repository does not have `base` (its history was rewritten, say). Throws RepoError when it does not
+   * have `commit`.
+   */
+  async renames(repo: RepoRef, base: string, commit: string, workDir: string, signal: AbortSignal): Promise<{ from: string; to: string }[] | null> {
+    const gitDir = join(workDir, "git-renames");
+    try {
+      await this.scratchRepo(repo, gitDir, workDir, signal);
+      if (!(await this.hasCommit(gitDir, commit, workDir, signal))) throw new RepoError(`Commit ${commit} is not in ${repo.path}`);
+      if (!(await this.hasCommit(gitDir, base, workDir, signal))) return null;
+      // Plumbing: no external diff drivers or text conversion run, whatever the commits' attributes say.
+      const out = await this.git([`--git-dir=${gitDir}`, "diff-tree", "-r", "-z", "--find-renames", "--name-status", "--no-ext-diff", "--no-textconv", base, commit], {
+        signal,
+        cwd: workDir,
+      });
+      return parseRenames(out);
+    } finally {
+      await rm(gitDir, { recursive: true, force: true });
+    }
+  }
+
+  /** A bare repository at `gitDir` that borrows `repo`'s objects and has none of its config (see the top of this file). */
+  private async scratchRepo(repo: RepoRef, gitDir: string, cwd: string, signal: AbortSignal): Promise<void> {
+    await this.git(["init", "--quiet", "--bare", `--object-format=${repo.objectFormat}`, gitDir], { signal, cwd });
+    await writeFile(join(gitDir, "objects", "info", "alternates"), `${join(repo.commonDir, "objects")}\n`);
+    await mkdir(join(gitDir, "info"), { recursive: true });
+    await writeFile(join(gitDir, "info", "attributes"), SCRATCH_ATTRIBUTES);
+  }
+
+  private async hasCommit(gitDir: string, commit: string, cwd: string, signal: AbortSignal): Promise<boolean> {
+    try {
+      return (await this.git([`--git-dir=${gitDir}`, "cat-file", "-t", commit], { signal, cwd })).trim() === "commit";
+    } catch (error) {
+      if (error instanceof Stopped) throw error;
+      return false;
+    }
   }
 
   /** `git archive --format=tar <commit> | tar -x -C <dest>`, counting the bytes in between. */
@@ -287,6 +317,24 @@ export class Git {
     this.homeDir ??= mkdtemp(join(tmpdir(), "scan-runner-git-home-"));
     return this.homeDir;
   }
+}
+
+/** The renames in `git diff-tree -z --name-status` output: `R<score>\0<from>\0<to>\0`, other entries skipped. */
+export function parseRenames(out: string): { from: string; to: string }[] {
+  const fields = out.split("\0");
+  const renames: { from: string; to: string }[] = [];
+  for (let i = 0; i < fields.length; ) {
+    const status = fields[i] ?? "";
+    if (status === "") {
+      i++;
+      continue;
+    }
+    // Renames and copies name two paths; every other status names one.
+    const paths = status.startsWith("R") || status.startsWith("C") ? 2 : 1;
+    if (status.startsWith("R") && fields[i + 1] && fields[i + 2]) renames.push({ from: fields[i + 1]!, to: fields[i + 2]! });
+    i += 1 + paths;
+  }
+  return renames;
 }
 
 export function isInside(parent: string, child: string): boolean {

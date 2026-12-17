@@ -38,13 +38,18 @@ export type ScanRunnerCheck =
     }
   | { reachable: false; error: string };
 
-const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner" };
+const TOOL_NAMES: Record<keyof HealthResponse["tools"], string> = { git: "git", syft: "Syft", osvScanner: "OSV-Scanner", opengrep: "Opengrep" };
 
 /** What in a health report keeps some scans from working. */
 export function healthProblems(health: HealthResponse): string[] {
   const problems: string[] = [];
   for (const [key, name] of Object.entries(TOOL_NAMES) as [keyof HealthResponse["tools"], string][]) {
     if (health.tools[key] === null) problems.push(`${name} could not be run in the scan runner.`);
+  }
+  if (health.tools.opengrep === undefined) {
+    problems.push("The scan runner was built before code scanning: rebuild it (scripts/deploy.sh does) to scan code.");
+  } else if (health.rules?.code === null) {
+    problems.push("The scan runner's image has no code rules, so code scans fail: rebuild it.");
   }
   const failed = health.osv.ecosystems.filter((item) => item.lastError);
   for (const item of failed) {

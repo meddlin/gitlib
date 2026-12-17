@@ -49,6 +49,7 @@ function runnerFor(lodashAt: Map<string, string>): FakeScanRunner {
       const sbom = syftDocument([{ name: "lodash", version, purl: `pkg:npm/lodash@${version}`, locations: ["/package-lock.json"] }]);
       return { result: { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, sbom } };
     }
+    if (request.type !== "match") return undefined;
     const affected = Array.isArray(request.sbom.components) && request.sbom.components.some((c) => isRecord(c) && c.version === "4.17.20");
     return { result: matchResult(osvReport(affected ? [{ name: "lodash", version: "4.17.20", ecosystem: "npm", vulnerabilities: [GHSA_LODASH] }] : []), { jobId: request.jobId }) };
   };

@@ -16,10 +16,11 @@ import {
   ScanScheduler,
   securityOverview,
   watchedCopies,
+  type AllIssuesOverview,
   type CommitScan,
   type CommitState,
+  type CopyFindingIssues,
   type CopyIssues,
-  type IssueOverview,
   type CoverageEntry,
   type CoverageStatus,
   type Lease,
@@ -35,7 +36,7 @@ import {
   type VulnerablePackage,
 } from "@gitlib/appsec";
 import { isGitLibError, type GitLibApp } from "@gitlib/core";
-import { buildCopyIssues, buildIssueOverview } from "./appsec-issues.server";
+import { buildCopyFindingIssues, buildCopyIssues, buildIssueOverview } from "./appsec-issues.server";
 import { identityContext, syncBeforeScan } from "./appsec-watch.server";
 import { getApp } from "./gitlib.server";
 import { scanRunnerFromEnv } from "./scan-runner.server";
@@ -127,6 +128,8 @@ export function startScanNow(copy: string | null, app: GitLibApp = getApp()): st
 // ---- what the pages show ----
 
 export interface ScanAttemptView {
+  /** What the scan was for: the SBOM, code or infrastructure. */
+  scanner: string;
   startedAt: string;
   endedAt: string | null;
   outcome: string | null;
@@ -174,6 +177,10 @@ export interface CommitScanView {
   matchFailure: { at: string; error: string | null } | null;
   lastAttempt: ScanAttemptView | null;
   packages: VulnerablePackage[];
+  /** Its newest code scan: how many findings, by what, and the files followed across renames. */
+  code: { findings: number | null; tools: string; rules: string; recordedAt: string; errors: number; renames: number | null } | null;
+  /** The newest code scan attempt on this copy, when it failed after `code` (or there is none). */
+  codeFailure: { at: string; error: string | null } | null;
 }
 
 export interface RepoSecurityView {
@@ -189,6 +196,8 @@ export interface RepoSecurityView {
   schedule: ScheduleView;
   /** Its dependency issues (open, suppressed, tags only, gone) and their history; null when it is not watched. */
   issues: CopyIssues | null;
+  /** Its code issues, the same way. */
+  codeIssues: CopyFindingIssues | null;
 }
 
 export interface CoverageRowView {
@@ -211,10 +220,11 @@ export interface SecurityOverviewView {
   unchecked: UncheckedEcosystemExposure[];
   schedule: ScheduleView;
   /** Open issues across the watched repositories, by kind and severity. */
-  issues: IssueOverview;
+  issues: AllIssuesOverview;
 }
 
 const attemptView = (attempt: ScanAttempt): ScanAttemptView => ({
+  scanner: attempt.scanner,
   startedAt: attempt.startedAt,
   endedAt: attempt.endedAt,
   outcome: attempt.outcome,
@@ -259,6 +269,20 @@ function commitView(commit: CommitScan): CommitScanView {
     matchFailure: commit.matchFailure ? { at: commit.matchFailure.endedAt ?? commit.matchFailure.startedAt, error: commit.matchFailure.error } : null,
     lastAttempt: commit.lastAttempt ? attemptView(commit.lastAttempt) : null,
     packages: commit.packages,
+    code: commit.code.observation
+      ? {
+          findings: commit.code.findings,
+          tools: commit.code.observation.tools.map((tool) => `${tool.name} ${tool.version}`).join(", "),
+          rules: commit.code.observation.rules.map((rules) => `${rules.name} ${rules.version}`).join(", "),
+          recordedAt: commit.code.observation.recordedAt,
+          errors: Object.values(commit.code.observation.errors).reduce((sum, count) => sum + count, 0),
+          renames: commit.code.observation.renames?.length ?? null,
+        }
+      : null,
+    codeFailure:
+      commit.code.lastAttempt?.outcome === "failed" && (!commit.code.observation || (commit.code.lastAttempt.endedAt ?? "") > commit.code.observation.recordedAt)
+        ? { at: commit.code.lastAttempt.endedAt ?? commit.code.lastAttempt.startedAt, error: commit.code.lastAttempt.reason }
+        : null,
   };
 }
 
@@ -339,7 +363,19 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
   const copy = [...watchedCopies(read).keys()].find((key) => known.get(key)?.path === relativePath);
   const results = copy ? copyScanResults(ctx, copy) : null;
   if (!results) {
-    return { watched: false, copy: null, path: relativePath, canScan: false, problem: null, scanning: null, commits: [], attempts: [], schedule, issues: null };
+    return {
+      watched: false,
+      copy: null,
+      path: relativePath,
+      canScan: false,
+      problem: null,
+      scanning: null,
+      commits: [],
+      attempts: [],
+      schedule,
+      issues: null,
+      codeIssues: null,
+    };
   }
   return {
     watched: true,
@@ -352,6 +388,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
     attempts: results.attempts.map(attemptView),
     schedule,
     issues: buildCopyIssues(ctx, results.repo.copy, app),
+    codeIssues: buildCopyFindingIssues(ctx, results.repo.copy, "code", app),
   };
 }
 

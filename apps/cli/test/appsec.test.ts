@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApplication } from "@gitlib/core";
-import { isRecord, openAppsecDatabase, ScanRunnerError, type JobRequest } from "@gitlib/appsec";
+import { isRecord, openAppsecDatabase, ScanRunnerError, type CodeFinding, type JobRequest } from "@gitlib/appsec";
 import { GHSA_LODASH, matchResult, osvReport, syftDocument } from "../../../packages/appsec/test/dependencies-fixtures.js";
-import { FakeScanRunner, SBOM_RESULT } from "../../../packages/appsec/test/scan-runner-fixtures.js";
+import { CODE_RESULT, FakeScanRunner, SBOM_RESULT } from "../../../packages/appsec/test/scan-runner-fixtures.js";
 import { Fixture } from "./fixture.js";
 
 let fx: Fixture;
@@ -50,6 +50,8 @@ describe("appsec commands while appsec is off", () => {
     [["issues", "split", "abcdef", "GHSA-1"], "appsec issues split"],
     [["issues", "sync"], "appsec issues sync"],
     [["aliases", "same", "GHSA-1", "CVE-1"], "appsec aliases"],
+    [["rules", "list"], "appsec rules list"],
+    [["rules", "alias", "opengrep", "new", "old"], "appsec rules alias"],
   ])("gitlib appsec %j says appsec is off and how to turn it on, and touches nothing", async (args, words) => {
     committedRepo("alpha");
     const result = await fx.runCli(["appsec", ...args], { env: OFF });
@@ -142,6 +144,7 @@ function lodashRunner(): FakeScanRunner {
       const sbom = syftDocument([{ name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", locations: ["/package-lock.json"] }]);
       return { result: { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, sbom } };
     }
+    if (request.type !== "match") return undefined;
     const listed = Array.isArray(request.sbom.components) && request.sbom.components.some((c) => isRecord(c) && c.name === "lodash");
     const report = osvReport(listed ? [{ name: "lodash", version: "4.17.20", ecosystem: "npm", vulnerabilities: [GHSA_LODASH] }] : []);
     return { result: matchResult(report, { jobId: request.jobId }) };
@@ -162,11 +165,16 @@ describe("gitlib appsec scan, results and rematch", () => {
 
     const scan = await fx.runCli(["appsec", "scan"], { env: SCAN(), scanRunner: runner });
     expect(scan.code, scan.stderr).toBe(0);
-    expect(scan.stdout).toMatch(new RegExp(`^alpha: scanning 1 commit$\n^  main, v1.0 @ ${tip.slice(0, 12)}: SBOM sha256:[0-9a-f]{12}$\n^  matched sha256:[0-9a-f]{12}: 1 finding$`, "m"));
-    expect(runner.submitted.map((request) => request.type)).toEqual(["sbom", "match"]);
+    expect(scan.stdout).toMatch(
+      new RegExp(
+        `^alpha: scanning 1 commit$\n^  main, v1.0 @ ${tip.slice(0, 12)}: SBOM sha256:[0-9a-f]{12}$\n^  main, v1.0 @ ${tip.slice(0, 12)}: code scan: 0 findings$\n^  matched sha256:[0-9a-f]{12}: 1 finding$`,
+        "m",
+      ),
+    );
+    expect(runner.submitted.map((request) => request.type)).toEqual(["sbom", "code", "match"]);
 
     const again = await fx.runCli(["appsec", "scan", "alpha"], { env: SCAN(), scanRunner: runner });
-    expect(again.stdout.trim()).toBe("alpha: up to date (every ref's commit has an SBOM)");
+    expect(again.stdout.trim()).toBe("alpha: up to date (every ref's commit has been scanned)");
 
     const results = await fx.runCli(["appsec", "results", "alpha"], { env: ON });
     expect(results.code, results.stderr).toBe(0);
@@ -285,5 +293,66 @@ describe("gitlib appsec issues and aliases", () => {
     const unknown = await fx.runCli(["appsec", "issues", "show", "0000000"], { env: ON });
     expect(unknown.code).toBe(1);
     expect(unknown.stderr).toContain("There is no issue 0000000.");
+  });
+});
+
+describe("gitlib appsec code issues and rules", () => {
+  const SCAN = () => ({ ...ON, GITLIB_SCAN_REPOS_DIR: fx.gitRoot });
+  const finding = (overrides: Partial<CodeFinding> = {}): CodeFinding => ({
+    rule: "javascript_eval_rule-eval-with-expression",
+    ruleAliases: ["eslint.detect-eval-with-expression"],
+    title: "Eval injection",
+    severity: "high",
+    file: "src/app.js",
+    startLine: 4,
+    endLine: 4,
+    startColumn: 1,
+    endColumn: 20,
+    fingerprint: "a".repeat(64),
+    cwe: ["CWE-95"],
+    owasp: [],
+    references: [],
+    ...overrides,
+  });
+
+  it("lists code issues beside dependency issues, shows one, and records and lists rule aliases", async () => {
+    const alpha = committedRepo("alpha");
+    const tip = git(alpha, "rev-parse", "HEAD");
+    expect((await fx.runCli(["appsec", "watch", "add", "alpha"], { env: ON })).code).toBe(0);
+    const runner = lodashRunner();
+    const lodash = runner.scriptFor!;
+    runner.scriptFor = (request: JobRequest) =>
+      request.type === "code" ? { result: { ...CODE_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, findings: [finding()] } } : lodash(request);
+    const scan = await fx.runCli(["appsec", "scan"], { env: SCAN(), scanRunner: runner });
+    expect(scan.code, scan.stderr).toBe(0);
+    expect(scan.stdout).toContain(`main @ ${tip.slice(0, 12)}: code scan: 1 finding`);
+
+    const listed = await fx.runCli(["appsec", "issues", "list", "alpha"], { env: ON });
+    expect(listed.code, listed.stderr).toBe(0);
+    expect(listed.stdout).toMatch(/^Code issues$\n^Open \(1\)$/m);
+    const line = listed.stdout.split("\n").find((text) => text.includes("Eval injection"))!;
+    expect(line).toMatch(/^ {2}[0-9a-f]{12} {2}high {6}Eval injection {2}src\/app\.js:4 {2}javascript_eval_rule-eval-with-expression {2}open less than a day$/);
+    const handle = line.trim().slice(0, 12);
+
+    const onlyCode = await fx.runCli(["appsec", "issues", "list", "alpha", "--kind", "code", "--json"], { env: ON });
+    const json = JSON.parse(onlyCode.stdout) as { issues: Record<string, unknown>[] };
+    expect(json.issues).toEqual([expect.objectContaining({ kind: "code", rule: "javascript_eval_rule-eval-with-expression", file: "src/app.js", state: "open" })]);
+    expect((await fx.runCli(["appsec", "issues", "list", "alpha", "--kind", "secrets"], { env: ON })).code).toBe(1);
+
+    const shown = await fx.runCli(["appsec", "issues", "show", handle], { env: ON });
+    expect(shown.code, shown.stderr).toBe(0);
+    expect(shown.stdout).toContain("rule javascript_eval_rule-eval-with-expression (opengrep), first found in src/app.js");
+    expect(shown.stdout).toMatch(/^ {2}alpha: open \(high\), at the default-branch tip; src\/app\.js:4$/m);
+
+    expect((await fx.runCli(["appsec", "issues", "suppress", handle, "--status", "fixed", "--reason", "escaped now"], { env: ON })).code).toBe(0);
+    expect((await fx.runCli(["appsec", "issues", "list", "alpha", "--kind", "code"], { env: ON })).stdout).toMatch(/^Suppressed \(1\)$/m);
+
+    const alias = await fx.runCli(["appsec", "rules", "alias", "opengrep", "javascript_eval_rule-new", "javascript_eval_rule-eval-with-expression", "--reason", "renamed"], { env: ON });
+    expect(alias.code, alias.stderr).toBe(0);
+    const rules = await fx.runCli(["appsec", "rules", "list"], { env: ON });
+    expect(rules.stdout).toMatch(/^ {2}opengrep: javascript_eval_rule-new is javascript_eval_rule-eval-with-expression {2}\(user:cli, .*\) {2}renamed$/m);
+    expect(rules.stdout).toMatch(/^ {2}opengrep {2}javascript_eval_rule-eval-with-expression {2}gitlab-sast-rules v2\.10\.3 {2}stable ids: eslint\.detect-eval-with-expression$/m);
+    expect((await fx.runCli(["appsec", "rules", "alias", "opengrep", "javascript_eval_rule-new", "javascript_eval_rule-eval-with-expression", "--withdraw"], { env: ON })).code).toBe(0);
+    expect((await fx.runCli(["appsec", "rules", "list"], { env: ON })).stdout).toMatch(/^Rule aliases \(0\)/m);
   });
 });

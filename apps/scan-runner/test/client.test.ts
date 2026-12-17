@@ -13,7 +13,7 @@ import { Git } from "../src/repo.js";
 import { runSbomJob } from "../src/sbom.js";
 import { createRunnerServer } from "../src/server.js";
 import { ToolVersions } from "../src/tools.js";
-import { BASE_ENV, cleanTemps, fake, FAKE_OSV, FAKE_SYFT, git, tempDir } from "./helpers.js";
+import { BASE_ENV, cleanTemps, fake, FAKE_OPENGREP, FAKE_OSV, FAKE_SYFT, git, tempDir } from "./helpers.js";
 
 const DB = {
   ecosystem: "npm",
@@ -41,8 +41,9 @@ beforeEach(async () => {
   const scripts = await tempDir("scripts");
   const syft = await fake(FAKE_SYFT, scripts, { version: "1.57.2" });
   const osvScanner = await fake(FAKE_OSV, scripts, {});
+  const opengrep = await fake(FAKE_OPENGREP, scripts, { version: "2.1.0" });
   const g = new Git({ baseEnv: BASE_ENV, killGraceMs: 200 });
-  const versions = new ToolVersions({ syft, osvScanner }, g, BASE_ENV);
+  const versions = new ToolVersions({ syft, osvScanner, opengrep }, g, BASE_ENV);
   const jobs = new JobQueue({
     scratchDir: await tempDir("scratch"),
     defaultTimeoutSeconds: 60,
@@ -65,6 +66,9 @@ beforeEach(async () => {
           finishedAt: "2026-12-14T12:00:01.000Z",
         };
       },
+      code: async (request) => {
+        throw new Error(`no rules for ${request.jobId}`);
+      },
     },
   });
   await jobs.init();
@@ -72,6 +76,7 @@ beforeEach(async () => {
     jobs,
     osv: { status: () => ({ refreshHours: 24, refreshing: false, ecosystems: [{ ecosystem: "npm", database: DB, checkedAt: null, lastError: null }] }), refresh: () => {} },
     tools: () => versions.all(),
+    rules: () => ({ code: { name: "gitlab-sast-rules", version: "v2.10.3", commit: null, count: 1 } }),
     maxRequestBytes: 1024 * 1024,
   });
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));

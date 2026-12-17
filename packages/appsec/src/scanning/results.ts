@@ -16,6 +16,7 @@ import { readerOf } from "../identities/read.js";
 import type { IdentityContext } from "../identities/sync.js";
 import { listWatched, type WatchedRepo } from "../identities/watch.js";
 import { latestMatchAttempts, sbomsOfCommits, scanAttemptsOf, type MatchAttempt, type SbomObservation, type ScanAttempt } from "./attempts.js";
+import { findingsOfCommits, type FindingObservation } from "../findings/store.js";
 import { lastRematchPass, newestJob } from "./rematch.js";
 import { refTargets, SCAN_PASS_SOURCE } from "./scan.js";
 
@@ -177,9 +178,20 @@ export interface CommitScan {
   match: Omit<SbomMatch, "findings"> | null;
   /** The newest match attempt, when it failed after the newest match run (or there is none). */
   matchFailure: MatchAttempt | null;
-  /** The newest attempt to scan this commit on this copy. */
+  /** The newest attempt to make this commit's SBOM on this copy. */
   lastAttempt: ScanAttempt | null;
   packages: VulnerablePackage[];
+  /** Its newest code scan (from any copy), and the newest attempt at one on this copy. */
+  code: FindingScan;
+}
+
+/** A commit's newest code (or infrastructure) scan: what it found and with what, or why there is none. */
+export interface FindingScan {
+  observation: FindingObservation | null;
+  /** How many findings that scan made. */
+  findings: number | null;
+  /** The newest attempt on this copy; when it failed after `observation` (or there is none), why. */
+  lastAttempt: ScanAttempt | null;
 }
 
 const refName = (ref: string): RefName =>
@@ -207,7 +219,13 @@ function commitScans(ctx: IdentityContext, copy: string, attempts: readonly Scan
   const sboms = new Map(sbomIds.map((sbom) => [sbom, getSbom(db, sbom)] as const));
   const matchAttempts = latestMatchAttempts(db, sbomIds);
   const lastAttempt = new Map<string, ScanAttempt>();
-  for (const attempt of attempts) if (attempt.commit && !lastAttempt.has(attempt.commit)) lastAttempt.set(attempt.commit, attempt);
+  const lastCode = new Map<string, ScanAttempt>();
+  for (const attempt of attempts) {
+    const map = attempt.scanner === "code" ? lastCode : attempt.scanner === "sbom" ? lastAttempt : null;
+    if (map && attempt.commit && !map.has(attempt.commit)) map.set(attempt.commit, attempt);
+  }
+  const code = findingsOfCommits(db, "code", targets.map((target) => target.commit));
+  const counts = findingCounts(db, [...new Set([...code.values()].map((observation) => observation.set))]);
   const scanning = read.leases.has(copy);
 
   return targets.map((target) => {
@@ -227,8 +245,27 @@ function commitScans(ctx: IdentityContext, copy: string, attempts: readonly Scan
       matchFailure,
       lastAttempt: attempt,
       packages: vulnerablePackages(findings, read.groups),
+      code: {
+        observation: code.get(target.commit) ?? null,
+        findings: code.has(target.commit) ? (counts.get(code.get(target.commit)!.set) ?? null) : null,
+        lastAttempt: lastCode.get(target.commit) ?? null,
+      },
     };
   });
+}
+
+/** How many findings each set holds. */
+function findingCounts(db: IdentityContext["db"], sets: readonly string[]): Map<string, number> {
+  if (sets.length === 0) return new Map();
+  return db.read(
+    (conn) =>
+      new Map(
+        (conn.prepare("SELECT sha256, finding_count FROM finding_sets WHERE sha256 IN (SELECT value FROM json_each(?))").all(JSON.stringify(sets)) as {
+          sha256: string;
+          finding_count: number;
+        }[]).map((row) => [row.sha256, Number(row.finding_count)]),
+      ),
+  );
 }
 
 /** One watched repository's scans: its commits (tip and tags) and its recent attempts. */

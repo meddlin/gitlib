@@ -74,7 +74,7 @@ async function deps(script: Record<string, unknown>): Promise<MatchDeps> {
   const syft = await fake(FAKE_SYFT, scripts, {});
   return {
     osvScanner: osv,
-    versions: new ToolVersions({ syft, osvScanner: osv }, new Git({ baseEnv: BASE_ENV }), BASE_ENV),
+    versions: new ToolVersions({ syft, osvScanner: osv, opengrep: [] }, new Git({ baseEnv: BASE_ENV }), BASE_ENV),
     store,
     maxOutputBytes: 1024 * 1024,
     baseEnv: BASE_ENV,

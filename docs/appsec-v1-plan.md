@@ -207,9 +207,12 @@ stored or returned.
 
 ### E9. Code scanning
 
+Built in slice 5 (2026-12-17); see "Slice 5 decisions" below.
+
 1. **Semgrep** (Community Edition) in the runner; JSON or SARIF parsed. Decide the rule source first: Semgrep's
    official rules are under the Semgrep Rules License (internal business use only, no redistribution, not offered as
    a service), so they must not be baked into an image that is published, and they would rule out a hosted product.
+   *Built with Opengrep instead, the LGPL fork of Semgrep CE, and GitLab's SAST rules (owner's decision).*
 2. **Fingerprints:** without a Semgrep login its output has no fingerprint and no code lines, so gitlib computes the
    fingerprint from the clean copy of the commit (its design is decided in this step); file renames followed between
    scanned commits.
@@ -241,6 +244,7 @@ Checked 2026-12-14 against each project's source and docs.
 | Gitleaks (v8.30.1) | `gitleaks dir <path>` for files, `gitleaks git <repo>` with `--log-opts` for history. JSON has `Secret`, `Match`, `Fingerprint` (`commit:file:rule:line`, so it changes when a line moves). `--redact` replaces the secret, leaving nothing to hash. Images `zricethezav/gitleaks`, `ghcr.io/gitleaks/gitleaks` |
 | Trivy (v0.77.0) | `trivy sbom <file>` works, but there is no aliases field (CVE first, other IDs in `VendorIDs`). Malicious releases v0.69.4–v0.69.6 were published in March 2026; digest-pinned images were not affected |
 | Semgrep CE (v1.189.0) | No `partialFingerprints`; without a login the fingerprint and code lines read `"requires login"`. Engine is LGPL-2.1; official rules are under the Semgrep Rules License (internal use only, no redistribution, not as a service). Image `semgrep/semgrep` |
+| Opengrep (v2.1.0), checked 2026-12-17 | LGPL-2.1, no image: release binaries with SHA-256 digests and cosign signatures. `opengrep scan --config <dir> --json`: `check_id` is the rule's file path, dotted, then its id; `extra.lines` holds the matched code and `extra.message` can quote it; `extra.fingerprint` is a SHA-512 that includes the path. Without a `.semgrepignore` it skips tests, `node_modules`, build output, vendored and minified files; a repository's own `.semgrepignore` replaces that list. It exits at once when `XDG_CONFIG_HOME` names a folder that is not there. GitLab's SAST rules load and run under it (413 after selection) |
 
 ## Not in v1.0
 
@@ -249,10 +253,23 @@ Checked 2026-12-14 against each project's source and docs.
 - Push-to-deploy, fix generation and the purple-team lab (later milestones).
 - A login (needed before any internet exposure, not for the LAN beta).
 
+## Slice 5 decisions
+
+Made by the owner on 2026-12-17, from the research in the slice 5 session (licences read from each project's own
+repository that day):
+
+| Question | Decision |
+|---|---|
+| Code-scanning engine and rules (E9 step 1) | **Opengrep** (LGPL-2.1, release binary pinned by SHA-256) with **GitLab's SAST rules** (gitlab-org/security-products/sast-rules, pinned at a tag's commit), built into the runner image. Only the files whose own licence line is MIT, Apache-2.0 (rules ported from gosec) or LGPL-3.0 (`rules/lgpl`): publishable and usable in a hosted product. Left out: `rules/lgpl-cc` (Commons Clause), `rules/gitlab` (GitLab's paid-edition licence), the GPL-2.0 rules ported from flawfinder, and rules about hard-coded secrets. Not chosen: the `opengrep-rules` that CI uses (LGPL-2.1 plus Commons Clause, so no paid hosted product; archived 2025-11-28), and Semgrep's own rules (internal use only) |
+| Infrastructure scanner (E4 step 1) | **Trivy** v0.77.0 by image digest, offline with its built-in checks (Apache-2.0, checks MIT), plus a small set of **Compose rules written for gitlib**, run with Opengrep: Trivy and Checkov have no Compose checks. Not chosen: KICS (covers Compose, but its official images were poisoned in April 2026 and recent releases ship no binaries) and Checkov |
+| Code issue key (E9 step 2) | Lineage + rule + file (renames followed between scanned commits) + a fingerprint of the matched lines from the clean copy, whitespace-insensitive, with a counter for identical matches. No code leaves the runner |
+| Infrastructure issue key (E10 step 1) | Lineage + file + rule + resource; without a resource, a fingerprint of the flagged lines; without lines, the file alone |
+| Base images (E10 step 2) | Every registry image in a Dockerfile `FROM`; images over 1 GiB compressed skipped; tags re-resolved at most daily; one SBOM per image digest. Their vulnerabilities are dependency issues keyed by Dockerfile path + image name (no tag) |
+
 ## Open items, decided in their step
 
-- The Semgrep rule source and its licence (E9 step 1).
-- The fallback fingerprint for code findings (E9 step 2).
+- ~~The Semgrep rule source and its licence (E9 step 1).~~ Decided: see "Slice 5 decisions".
+- ~~The fallback fingerprint for code findings (E9 step 2).~~ Decided: see "Slice 5 decisions".
 - Issue keys for infrastructure and container findings (E10 step 1).
 - Which tools pass the tool check (E4 step 1).
 - How long old observations are kept (after v1.0).
