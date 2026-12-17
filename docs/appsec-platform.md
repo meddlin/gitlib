@@ -10,7 +10,8 @@ is switched on and off, and what stays possible for a hosted product later.
 
 gitlib was built partly as a **foundational data layer for appsec**. The long-term aim of gitlib plus appsec is a
 **queryable SDLC**: one dataset, kept locally, that can answer questions across repositories, technologies,
-dependencies, planning, pull requests and security findings.
+dependencies, planning, pull requests and security findings. Why that needs gitlib and not just a forge:
+[`why-gitlib.md`](why-gitlib.md).
 
 The appsec capability has two parts:
 

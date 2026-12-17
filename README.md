@@ -4,7 +4,8 @@
 
 Gitlib is a local-first tool for managing Git repositories stored under `~/git`.
 It scans your local repos, tracks detected technologies, and lets you store notes
-for each project without depending on GitHub.
+for each project without depending on GitHub. Why run it next to GitHub, GitLab or another forge:
+[`docs/why-gitlib.md`](docs/why-gitlib.md).
 
 On first run, Gitlib bootstraps its local app data in `~/.git-library/`.
 
