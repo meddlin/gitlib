@@ -3,23 +3,30 @@
 //
 // Syft writes a new `serialNumber` and `metadata.timestamp` on every run, so the key is not a hash of the document
 // but of its normalised component list: each package component as its normalised purl, name, version, hashes,
-// locations and licences, sorted, so neither run-to-run noise nor component order changes it. The first document
-// seen with a given content is kept for export. Linking an SBOM to the commits it was made from is a scan
-// observation (E5b); `writeSbom` is what that scan calls inside its own recording.
+// locations, licences and whether it is the repository's own, sorted, so neither run-to-run noise nor component order
+// changes it. The first document seen with a given content is kept for export. Linking an SBOM to the commits it was
+// made from is a scan observation (E5b); `writeSbom` is what that scan calls inside its own recording.
+//
+// The repository's own packages (a lockfile's root project, workspace members, packages built from a directory of the
+// tree) are marked by the scan runner with `PROJECT_PROPERTY`. They stay in the SBOM, but `documentForMatching` leaves
+// them out of what OSV-Scanner sees: an advisory names a public package, and one that shares a name and version with
+// the repository's own code is not about it.
 
 import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import type { Actor, AppsecDatabase, FactWriter } from "../db/database.js";
 import { asOfSql, type AsOfQuery } from "../db/facts.js";
-import { isRecord, type CycloneDxDocument, type SbomResult, type ToolInfo } from "../scan-runner/contract.js";
+import { isRecord, PROJECT_PROPERTY, type CycloneDxDocument, type SbomResult, type ToolInfo } from "../scan-runner/contract.js";
 import { parsePurl, redactUrlCredentials } from "./purl.js";
 import { SBOM_COMPONENTS, SBOMS } from "./schema.js";
 
 /**
  * The version of the normalisation below. Hashes made by different versions differ for the same content, so a change
  * to what is hashed must bump this; SBOMs already stored keep the hash they were stored under.
+ *
+ * 1: type, purl, name, version, hashes, locations, licences. 2: and whether the component is the repository's own.
  */
-export const SBOM_NORMALISATION = 1;
+export const SBOM_NORMALISATION = 2;
 
 /** CycloneDX component types Syft emits that are not packages: the scanned system, and files it hashed. */
 export const NON_PACKAGE_COMPONENT_TYPES: readonly string[] = ["operating-system", "file"];
@@ -54,6 +61,11 @@ export interface SbomComponent {
   locations: string[];
   /** Licence ids, names or expressions. */
   licenses: string[];
+  /**
+   * True for the repository's own packages, which the scan runner marks (`PROJECT_PROPERTY`): a lockfile's root project,
+   * a workspace member, a package built from a directory of the tree. Not matched, and not counted as unmatchable.
+   */
+  project: boolean;
 }
 
 export interface NormalisedSbom {
@@ -61,9 +73,12 @@ export interface NormalisedSbom {
   sha256: string;
   normalisation: number;
   specVersion: string | null;
-  /** Package components, sorted; unmatchable ones included. */
+  /** Package components, sorted; unmatchable ones and the repository's own included. */
   components: SbomComponent[];
+  /** Components with no readable purl that are not the repository's own: packages gitlib cannot match. */
   unmatchableCount: number;
+  /** The repository's own packages, which are not matched. */
+  projectCount: number;
   /** Operating-system and file components, left out. */
   skippedCount: number;
   /** The document as it will be stored: unchanged but for credentials taken out of its URLs. */
@@ -107,6 +122,11 @@ function locationsOf(component: Record<string, unknown>): string[] {
   return sortedUnique(paths);
 }
 
+/** True when the scan runner marked the component as one of the repository's own packages. */
+export function isProjectComponent(component: Record<string, unknown>): boolean {
+  return Array.isArray(component.properties) && component.properties.some((property) => isRecord(property) && property.name === PROJECT_PROPERTY);
+}
+
 function licensesOf(component: Record<string, unknown>): string[] {
   if (!Array.isArray(component.licenses)) return [];
   const found: string[] = [];
@@ -141,9 +161,11 @@ function allComponents(document: Record<string, unknown>): Record<string, unknow
  * Normalises a CycloneDX document and computes its content hash. Pure: nothing is stored.
  *
  * Hashed per package component: type, normalised purl (or the unreadable raw purl), name, version, hashes,
- * locations and licences. Not hashed: `serialNumber`, `metadata` (timestamp, tool, the scanned source's name and
- * commit), `bom-ref`s, the dependency graph and other properties. Locations are hashed because a dependency issue is
- * one per manifest, so two trees with the same packages in different manifests are different SBOMs.
+ * locations, licences and whether it is the repository's own. Not hashed: `serialNumber`, `metadata` (timestamp, tool,
+ * the scanned source's name and commit), `bom-ref`s, the dependency graph and other properties (the evidence the runner
+ * gave for a project component included). Locations are hashed because a dependency issue is one per manifest, so two
+ * trees with the same packages in different manifests are different SBOMs. Whether a component is the repository's own
+ * is hashed because it changes what is matched.
  */
 export function normaliseSbom(input: CycloneDxDocument): NormalisedSbom {
   const document = redactDeep(input) as CycloneDxDocument;
@@ -166,6 +188,7 @@ export function normaliseSbom(input: CycloneDxDocument): NormalisedSbom {
       hashes: hashesOf(raw),
       locations: locationsOf(raw),
       licenses: licensesOf(raw),
+      project: isProjectComponent(raw),
     };
     entries.push({
       // Object keys in a fixed order and every list sorted: this text is the same for the same content.
@@ -189,9 +212,46 @@ export function normaliseSbom(input: CycloneDxDocument): NormalisedSbom {
     normalisation: SBOM_NORMALISATION,
     specVersion: stringOrNull(document.specVersion),
     components,
-    unmatchableCount: components.filter((component) => component.purl === null).length,
+    unmatchableCount: components.filter((component) => component.purl === null && !component.project).length,
+    projectCount: components.filter((component) => component.project).length,
     skippedCount,
     document,
+  };
+}
+
+/**
+ * The document OSV-Scanner is given for a match run: `document` without the repository's own packages, and without
+ * the dependency graph's references to them. A project component's nested components, if any, take its place. Pure.
+ */
+export function documentForMatching(document: CycloneDxDocument): { document: CycloneDxDocument; projectCount: number } {
+  const removed = new Set<string>();
+  let projectCount = 0;
+  const keep = (list: unknown): unknown => {
+    if (!Array.isArray(list)) return list;
+    return list.flatMap((component): unknown[] => {
+      if (!isRecord(component)) return [component];
+      const nested = keep(component.components);
+      if (isProjectComponent(component)) {
+        projectCount++;
+        if (typeof component["bom-ref"] === "string") removed.add(component["bom-ref"]);
+        return Array.isArray(nested) ? nested : [];
+      }
+      return [component.components === undefined ? component : { ...component, components: nested }];
+    });
+  };
+  const components = keep(document.components);
+  if (projectCount === 0) return { document, projectCount };
+  const dependencies = Array.isArray(document.dependencies)
+    ? document.dependencies.flatMap((entry): unknown[] => {
+        if (!isRecord(entry)) return [entry];
+        if (typeof entry.ref === "string" && removed.has(entry.ref)) return [];
+        if (!Array.isArray(entry.dependsOn)) return [entry];
+        return [{ ...entry, dependsOn: entry.dependsOn.filter((ref) => !(typeof ref === "string" && removed.has(ref))) }];
+      })
+    : document.dependencies;
+  return {
+    document: { ...document, components, ...(dependencies === undefined ? {} : { dependencies }) },
+    projectCount,
   };
 }
 
@@ -202,6 +262,7 @@ export interface StoredSbom {
   stored: boolean;
   componentCount: number;
   unmatchableCount: number;
+  projectCount: number;
   skippedCount: number;
 }
 
@@ -215,6 +276,7 @@ export function writeSbom(facts: FactWriter, sbom: NormalisedSbom, generator: To
     sha256: sbom.sha256,
     componentCount: sbom.components.length,
     unmatchableCount: sbom.unmatchableCount,
+    projectCount: sbom.projectCount,
     skippedCount: sbom.skippedCount,
   };
   // Inside the recording's BEGIN IMMEDIATE transaction, so no other writer can store the same content in between.
@@ -228,6 +290,7 @@ export function writeSbom(facts: FactWriter, sbom: NormalisedSbom, generator: To
     generator_version: generator.version,
     component_count: summary.componentCount,
     unmatchable_count: summary.unmatchableCount,
+    project_count: summary.projectCount,
     skipped_count: summary.skippedCount,
     document: JSON.stringify(sbom.document),
   });
@@ -246,6 +309,7 @@ export function writeSbom(facts: FactWriter, sbom: NormalisedSbom, generator: To
       hashes: JSON.stringify(component.hashes),
       locations: JSON.stringify(component.locations),
       licenses: JSON.stringify(component.licenses),
+      project: component.project ? 1 : 0,
     });
   }
   return { ...summary, stored: true };
@@ -271,6 +335,7 @@ export function storeSbom(db: AppsecDatabase, result: SbomResult, options: Store
       stored: false,
       componentCount: known.componentCount,
       unmatchableCount: known.unmatchableCount,
+      projectCount: known.projectCount,
       skippedCount: known.skippedCount,
     };
   }
@@ -279,7 +344,13 @@ export function storeSbom(db: AppsecDatabase, result: SbomResult, options: Store
       kind: "scan",
       actor: options.actor ?? `scanner:${result.tool.name}`,
       source: `${result.tool.name} ${result.tool.version}`,
-      detail: { jobId: result.jobId, sbom: sbom.sha256, components: sbom.components.length, unmatchable: sbom.unmatchableCount },
+      detail: {
+        jobId: result.jobId,
+        sbom: sbom.sha256,
+        components: sbom.components.length,
+        unmatchable: sbom.unmatchableCount,
+        ...(sbom.projectCount > 0 ? { projects: sbom.projectCount } : {}),
+      },
     },
     (facts) => writeSbom(facts, sbom, result.tool),
   ).result;
@@ -294,6 +365,8 @@ export interface SbomRecord {
   generator: ToolInfo;
   componentCount: number;
   unmatchableCount: number;
+  /** The repository's own packages, not matched. Always 0 for SBOMs of normalisation 1, which had no such mark. */
+  projectCount: number;
   skippedCount: number;
   /** When gitlib first stored this content. */
   recordedAt: string;
@@ -309,13 +382,14 @@ interface SbomRow {
   generator_version: string;
   component_count: number;
   unmatchable_count: number;
+  project_count: number;
   skipped_count: number;
   recorded_at: string;
   recording_id: number;
 }
 
 const SBOM_COLUMNS =
-  "sha256, normalisation, format, spec_version, generator, generator_version, component_count, unmatchable_count, skipped_count, recorded_at, recording_id";
+  "sha256, normalisation, format, spec_version, generator, generator_version, component_count, unmatchable_count, project_count, skipped_count, recorded_at, recording_id";
 
 const toSbomRecord = (row: SbomRow): SbomRecord => ({
   sha256: row.sha256,
@@ -325,6 +399,7 @@ const toSbomRecord = (row: SbomRow): SbomRecord => ({
   generator: { name: row.generator, version: row.generator_version },
   componentCount: Number(row.component_count),
   unmatchableCount: Number(row.unmatchable_count),
+  projectCount: Number(row.project_count),
   skippedCount: Number(row.skipped_count),
   recordedAt: row.recorded_at,
   recordingId: Number(row.recording_id),
@@ -368,6 +443,7 @@ interface ComponentRow {
   hashes: string;
   locations: string;
   licenses: string;
+  project: number;
 }
 
 /** The normalised component list of the SBOM stored under `sha256`, in order; empty if it is not stored. */
@@ -387,6 +463,7 @@ export function getSbomComponents(db: AppsecDatabase, sha256: string, query: AsO
       hashes: JSON.parse(row.hashes) as ComponentHash[],
       locations: JSON.parse(row.locations) as string[],
       licenses: JSON.parse(row.licenses) as string[],
+      project: Number(row.project) === 1,
     }))
     .sort((a, b) => a.position - b.position);
 }

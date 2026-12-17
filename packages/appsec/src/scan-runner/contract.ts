@@ -43,6 +43,13 @@ export type JobRequest = SbomJobRequest | MatchJobRequest;
 /** A CycloneDX JSON document. Only `bomFormat` is checked; the rest is passed to the scanner as it is. */
 export type CycloneDxDocument = { bomFormat: "CycloneDX" } & Record<string, unknown>;
 
+/**
+ * The component property the runner adds to the scanned repository's own packages (a lockfile's root project, a
+ * workspace member, a package built from a directory of the tree), its value saying how it knew. gitlib keeps them in
+ * the SBOM and does not match them against advisories, which name public packages.
+ */
+export const PROJECT_PROPERTY = "gitlib:package:project";
+
 /** The scanner that made a result, as the scanner itself reports its version. */
 export interface ToolInfo {
   name: string;
@@ -58,8 +65,8 @@ export interface SbomResult {
   tool: ToolInfo;
   format: "cyclonedx-json";
   /**
-   * Syft's CycloneDX output. Its `serialNumber` and `metadata.timestamp` change on every run, so compare SBOMs of the
-   * same commit without them.
+   * Syft's CycloneDX output, with `PROJECT_PROPERTY` added to the repository's own packages. Its `serialNumber` and
+   * `metadata.timestamp` change on every run, so compare SBOMs of the same commit without them.
    */
   sbom: CycloneDxDocument;
   /** Symbolic links in the commit that pointed outside it (absolute, or through ".."): left out of the scanned copy. */

@@ -1,10 +1,11 @@
-import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { SbomJobRequest } from "../src/contract.js";
+import { PROJECT_PROPERTY, type SbomJobRequest } from "../src/contract.js";
 import { Git } from "../src/repo.js";
 import { runSbomJob, type SbomDeps } from "../src/sbom.js";
 import { ToolVersions } from "../src/tools.js";
+import { CYCLONEDX_COMPONENTS, SYFT_ARTIFACTS, TREE_FILES } from "./fixtures/syft-projects.js";
 import { BASE_ENV, cleanTemps, context, fake, FAKE_OSV, FAKE_SYFT, git, tempDir } from "./helpers.js";
 
 let mount: string;
@@ -87,6 +88,8 @@ describe("runSbomJob", () => {
       `dir:${join(jobDir, "src")}`,
       "-o",
       "cyclonedx-json",
+      "-o",
+      `syft-json=${join(jobDir, "syft", "syft.json")}`,
       "--quiet",
       "--source-name=octo/demo",
       `--source-version=${commit}`,
@@ -100,6 +103,57 @@ describe("runSbomJob", () => {
 
     // The copy is gone once the job returns.
     expect(await readdir(jobDir)).toEqual([]);
+  });
+
+  describe("the repository's own packages", () => {
+    // From the real Syft 1.57.2 run in the fixture: the services/api project, whose package-lock.json lists the
+    // project itself (pkg:npm/api@1.0.0) beside its dependency lodash.
+    const inApi = (item: Record<string, unknown>) =>
+      JSON.stringify(item).includes("/services/api/package-lock.json") && (String(item.purl).includes("/api@") || String(item.purl).includes("/lodash@"));
+    const artifacts = SYFT_ARTIFACTS.filter(inApi);
+    const components = CYCLONEDX_COMPONENTS.filter(inApi);
+    const marks = (sbom: Record<string, unknown>) =>
+      (sbom.components as Record<string, unknown>[]).flatMap((component) =>
+        (component.properties as { name: string; value: string }[]).filter((p) => p.name === PROJECT_PROPERTY).map((p) => `${component.purl as string}: ${p.value}`),
+      );
+
+    async function commitApi(lockfile = TREE_FILES["/services/api/package-lock.json"]!): Promise<string> {
+      await mkdir(join(repo, "services", "api"), { recursive: true });
+      await writeFile(join(repo, "services", "api", "package-lock.json"), lockfile);
+      git(repo, "add", ".");
+      git(repo, "commit", "-qm", "api");
+      return git(repo, "rev-parse", "HEAD");
+    }
+
+    it("marks them, reading the lockfile from the copy, and leaves their dependencies alone", async () => {
+      expect(artifacts).toHaveLength(2);
+      const ctx = context(jobDir);
+      const result = await runSbomJob(request({ commit: await commitApi() }), ctx, await deps({ components, syftJson: { artifacts } }));
+      expect(marks(result.sbom)).toEqual(["pkg:npm/api@1.0.0: package-lock.json: the root project, a workspace or a local directory"]);
+      expect(ctx.logs).toContain("Marked 1 component(s) as the repository's own packages");
+      expect(await readdir(jobDir)).toEqual([]);
+    });
+
+    it("marks nothing, and still succeeds, when syft's JSON is missing or unreadable", async () => {
+      const api = await commitApi();
+      for (const script of [{ components }, { components, syftJsonText: "{not json" }]) {
+        const ctx = context(jobDir);
+        const result = await runSbomJob(request({ commit: api }), ctx, await deps(script));
+        expect(marks(result.sbom)).toEqual([]);
+        expect(result.sbom.components).toHaveLength(2);
+        expect(ctx.logs).toContain("Could not read syft's JSON output, so no component is marked as the repository's own");
+      }
+    });
+
+    it("never reads a lockfile outside the copy", async () => {
+      // A location that climbs out of the copy, to a lockfile that would mark the root if it were read.
+      const escaping = artifacts.map((artifact) => ({ ...artifact, locations: [{ path: "/../planted/package-lock.json" }] }));
+      await mkdir(join(jobDir, "planted"));
+      await writeFile(join(jobDir, "planted", "package-lock.json"), TREE_FILES["/services/api/package-lock.json"]!);
+      const result = await runSbomJob(request(), context(jobDir), await deps({ components, syftJson: { artifacts: escaping } }));
+      expect(marks(result.sbom)).toEqual([]);
+      await rm(join(jobDir, "planted"), { recursive: true });
+    });
   });
 
   it.each([

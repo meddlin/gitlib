@@ -1,7 +1,9 @@
 // A stand-in for `syft`. The runner gives tools a scrubbed environment, so it takes its script from a JSON file
 // named by `--fake-script <path>` (the tests put that in the command prefix) and records what it got in `seenFile`.
 //
-// Script: { exitCode?, stderr?, hangMs?, stdoutBytes?, notJson?, seenFile? }
+// Script: { exitCode?, stderr?, hangMs?, stdoutBytes?, notJson?, seenFile?, components?, syftJson?, syftJsonText? }
+// `components` replaces the CycloneDX components (by default one `file` component per file of the target). Asked for
+// `-o syft-json=<path>`, it writes `syftJson` (or the raw `syftJsonText`) there, and nothing when neither is given.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
@@ -32,6 +34,10 @@ if (script.seenFile) {
   writeFileSync(script.seenFile, JSON.stringify({ args, env: process.env, cwd: process.cwd(), target, files }));
 }
 if (script.hangMs) await new Promise((resolve) => setTimeout(resolve, script.hangMs));
+const syftJsonPath = args.find((arg) => arg.startsWith("syft-json="))?.slice("syft-json=".length);
+if (syftJsonPath && (script.syftJson || script.syftJsonText)) {
+  writeFileSync(syftJsonPath, script.syftJsonText ?? JSON.stringify(script.syftJson));
+}
 if (script.stderr) process.stderr.write(script.stderr);
 if (script.stdoutBytes) {
   process.stdout.write("x".repeat(script.stdoutBytes));
@@ -43,7 +49,7 @@ if (script.stdoutBytes) {
     specVersion: "1.6",
     serialNumber: "urn:uuid:fake",
     metadata: { component: { name: args.find((a) => a.startsWith("--source-name="))?.slice(14) } },
-    components: files.map((file) => ({ type: "file", name: `/${file.path}` })),
+    components: script.components ?? files.map((file) => ({ type: "file", name: `/${file.path}` })),
   };
   process.stdout.write(JSON.stringify(bom));
 }

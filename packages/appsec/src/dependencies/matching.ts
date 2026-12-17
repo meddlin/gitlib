@@ -5,7 +5,8 @@
 // snapshots the runner pinned for the job (each one's SHA-256 and download time), because OSV-Scanner's own output
 // does not say which database it used. Ecosystems the runner had no database for are recorded with the run, so an
 // empty result never reads as clean when a database was missing. "As of" T, an SBOM's matches are those of its
-// newest run recorded by T.
+// newest run recorded by T. The repository's own packages (`SbomComponent.project`) are not sent to the matcher:
+// an advisory names a public package, not the repository's code that happens to share its name.
 //
 // There is no scheduler here: `rematchStoredSboms` is what the daily job and "Scan now" (E5b) call.
 
@@ -18,9 +19,9 @@ import { ScanJobFailedError, type ScanRunner } from "../scan-runner/client.js";
 import { isRecord, type MatchOutcome, type MatchResult, type OsvDatabase, type ToolInfo, type UncheckedEcosystem } from "../scan-runner/contract.js";
 import { runScanJob } from "../scan-runner/run.js";
 import { writeAdvisoryVersions, type AdvisoryWriteSummary } from "./advisories.js";
-import { osvPackageKey, osvPackageName, parsePurl } from "./purl.js";
+import { osvPackageKey, purlOsvKey } from "./purl.js";
 import { SBOM_MATCHES } from "./schema.js";
-import { getSbomComponents, getSbomDocument, listSboms } from "./sbom.js";
+import { documentForMatching, getSbomComponents, getSbomDocument, listSboms } from "./sbom.js";
 
 /** A match run that cannot go ahead or whose result cannot be read. The run is recorded as failed when it started. */
 export class AppsecMatchError extends GitLibError {}
@@ -136,10 +137,12 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
  * recording the run as failed) when the job fails, the runner cannot be reached or its report cannot be read.
  */
 export async function matchSbom(db: AppsecDatabase, runner: ScanRunner, sbomSha256: string, options: MatchSbomOptions = {}): Promise<MatchRunSummary> {
-  const document = getSbomDocument(db, sbomSha256);
-  if (document === null) throw new AppsecMatchError(`No SBOM is stored under ${sbomSha256}.`);
+  const stored = getSbomDocument(db, sbomSha256);
+  if (stored === null) throw new AppsecMatchError(`No SBOM is stored under ${sbomSha256}.`);
+  const { document, projectCount } = documentForMatching(stored);
   const jobId = options.jobId ?? matchJobId(sbomSha256);
-  const start = db.start({ kind: "match", actor: options.actor ?? "job:match", source: "osv-scanner", detail: { sbom: sbomSha256, jobId } });
+  const projects = projectCount > 0 ? { projectsLeftOut: projectCount } : {};
+  const start = db.start({ kind: "match", actor: options.actor ?? "job:match", source: "osv-scanner", detail: { sbom: sbomSha256, jobId, ...projects } });
   const fail = (error: unknown): never => {
     try {
       db.finish(start, "failed", { detail: { sbom: sbomSha256, jobId, error: errorText(error) } });
@@ -163,14 +166,14 @@ export async function matchSbom(db: AppsecDatabase, runner: ScanRunner, sbomSha2
   const report = readMatchReport(result.report);
   if (report === null) return fail(new AppsecMatchError(`The scan runner's report for job ${jobId} has no results list.`));
 
-  // Which SBOM component each reported package is, by OSV's ecosystem, name and version.
+  // Which SBOM component each reported package is, by OSV's ecosystem, name and version. The repository's own
+  // packages were not sent, so a finding is never one of them.
   const purlsByKey = new Map<string, Set<string>>();
   for (const component of getSbomComponents(db, sbomSha256)) {
-    const parsed = component.purl === null ? null : parsePurl(component.purl);
-    if (parsed === null || parsed.ecosystem === null || parsed.version === null) continue;
-    const key = osvPackageKey(parsed.ecosystem, osvPackageName(parsed), parsed.version);
+    const key = component.purl === null || component.project ? null : purlOsvKey(component.purl);
+    if (key === null) continue;
     const purls = purlsByKey.get(key) ?? new Set<string>();
-    purls.add(parsed.purl);
+    purls.add(component.purl!);
     purlsByKey.set(key, purls);
   }
   const purlOf = (finding: ReportFinding): string | null => {
@@ -185,6 +188,7 @@ export async function matchSbom(db: AppsecDatabase, runner: ScanRunner, sbomSha2
       detail: {
         sbom: sbomSha256,
         jobId,
+        ...projects,
         matchOutcome: result.outcome,
         databases: result.databases.map((database) => ({ ecosystem: database.ecosystem, sha256: database.sha256, downloadedAt: database.downloadedAt })),
         unchecked: result.unchecked,

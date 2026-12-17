@@ -12,7 +12,8 @@ import { rematchStoredSboms, type RematchSummary } from "../dependencies/matchin
 import { copyLineages, readerOf, watchedCopies } from "../identities/read.js";
 import type { ScanRunner } from "../scan-runner/client.js";
 import { latestMatchAttempts, recordedRun, sbomsOfCommits, type ScanTrigger } from "./attempts.js";
-import { MATCH_JOB_ACTOR, refTargets, SCAN_LEASE_TTL_MS } from "./scan.js";
+import type { IssueSyncSummary } from "../issues/sorting.js";
+import { MATCH_JOB_ACTOR, refTargets, SCAN_LEASE_TTL_MS, sortIssuesAfterPass } from "./scan.js";
 
 export const REMATCH_ACTOR: Actor = "job:rematch";
 export const REMATCH_PASS_SOURCE = "gitlib re-match (SBOMs at current tips and tags)";
@@ -57,6 +58,8 @@ export interface RematchPassSummary extends RematchSummary {
   outcome: RecordingOutcome;
   /** The SBOMs the pass set out to match. */
   sboms: string[];
+  /** What sorting the occurrences into issues at the end did (its own recording), or why it failed. */
+  issues: IssueSyncSummary | { error: string };
 }
 
 /**
@@ -98,6 +101,7 @@ export async function runRematchPass(ctx: { db: AppsecDatabase; runner: ScanRunn
       }
       throw error;
     }
+    const issues = sortIssuesAfterPass(ctx, "rematch");
     const outcome: RecordingOutcome =
       summary.failed.length === 0 ? "ok" : summary.runs.length > 0 ? "partial" : sboms.length === 0 ? "ok" : "failed";
     db.finish(start, outcome, {
@@ -109,7 +113,7 @@ export async function runRematchPass(ctx: { db: AppsecDatabase; runner: ScanRunn
         notAttempted: summary.notAttempted.length,
       },
     });
-    return { ...summary, passId: start.id, outcome, sboms };
+    return { ...summary, passId: start.id, outcome, sboms, issues };
   } finally {
     clearInterval(heartbeat);
     try {

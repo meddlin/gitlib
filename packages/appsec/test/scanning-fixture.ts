@@ -43,6 +43,9 @@ export class ScanFixture extends IdentityFixture {
   unchecked: UncheckedEcosystem[] = [];
   /** Commits whose sbom job fails, with the runner's reason. */
   readonly failing = new Map<string, string>();
+  /** What the fake OSV-Scanner knows, by `name@version` (ADVISORIES by default); its ecosystem by package name. */
+  readonly advisories = new Map<string, Record<string, unknown>[]>(Object.entries(ADVISORIES));
+  readonly ecosystems = new Map<string, string>();
 
   constructor() {
     super();
@@ -60,8 +63,8 @@ export class ScanFixture extends IdentityFixture {
         return { result: { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, sbom } };
       }
       const packages: ReportPackage[] = componentsOf(request).flatMap(({ name, version }) => {
-        const vulnerabilities = ADVISORIES[`${name}@${version}`];
-        return vulnerabilities ? [{ name, version, ecosystem: "npm", vulnerabilities }] : [];
+        const vulnerabilities = this.advisories.get(`${name}@${version}`);
+        return vulnerabilities ? [{ name, version, ecosystem: this.ecosystems.get(name) ?? "npm", vulnerabilities }] : [];
       });
       return { result: matchResult(osvReport(packages), { jobId: request.jobId, unchecked: this.unchecked }) };
     };

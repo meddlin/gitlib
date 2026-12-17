@@ -297,7 +297,10 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
 `gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does two jobs:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
-  clean copy of that commit (never the working folder: uncommitted files and build output are not in it).
+  clean copy of that commit (never the working folder: uncommitted files and build output are not in it). The
+  repository's own packages (a lockfile's root project, workspace members, packages built from a directory of the
+  repository) are marked: they stay in the SBOM but are not matched, because an advisory for a public package of the
+  same name is not about them.
 - **Match**: [OSV-Scanner](https://github.com/google/osv-scanner) over an SBOM, offline, against OSV database snapshots
   the runner keeps. Every result names the snapshot of each ecosystem it was matched against (SHA-256 of OSV's
   `all.zip` and when it was downloaded), and lists any ecosystem it had no database for as *unchecked*, so "no
@@ -825,6 +828,45 @@ with the reason, once until the reason changes); each SBOM once per content, and
 | **None found in the ecosystems checked**                       | Clean only for what was checked: see **Not checked** |
 | **No known vulnerabilities**                                   | The matcher checked every ecosystem in the SBOM and found nothing, as of the snapshot shown |
 | ***user:cli* is scanning it**                                 | Someone else holds its lease; it is scanned when they finish |
+
+### Appsec issues and triage
+
+Findings at watched tips and tags are sorted into **issues** (README, "Issues and triage") at the end of every scan
+pass and re-match pass, and once when the web server's scan schedule starts (so findings recorded before an upgrade
+get issues without a rescan). The sort is a `job` recording by `job:issues`; it writes nothing when everything is
+already sorted. To sort now:
+
+```bash
+docker compose exec web gitlib appsec issues sync
+```
+
+Triage is done on a repository's **Security** tab or with the CLI, and each act is one `user` recording (source
+`gitlib triage`) by `user:web` or `user:cli` with what was done in its detail:
+
+```bash
+docker compose exec web gitlib appsec issues list <repo>          # open and suppressed, with age; --all for the rest
+docker compose exec web gitlib appsec issues show <issue>         # statements in force and history
+docker compose exec web gitlib appsec issues suppress <issue> --justification vulnerable_code_not_in_execute_path --reason "…"
+docker compose exec web gitlib appsec issues unsuppress <issue>
+docker compose exec web gitlib appsec issues merge <issue> <into>
+docker compose exec web gitlib appsec issues split <issue> <advisory>
+docker compose exec web gitlib appsec aliases different <advisory> <advisory> --reason "…"
+```
+
+**What is recorded** (in `appsec.db`, never changed afterwards): `issues` (one row per issue), `issue_links` (which
+issue each finding belongs to), `issue_merges`, `issue_statements` (OpenVEX statements, with when they are in force)
+and `advisory_alias_corrections`. See `docs/appsec-time-model.md`, "As built (issues and triage)".
+
+| It says                                                          | Meaning and fix |
+| ---------------------------------------------------------------- | --------------- |
+| **N findings are not sorted into issues yet**                    | A scan or re-match finished but its sort did not run (or failed). The page starts one in the background and shows them on its next load; or run `gitlib appsec issues sync` |
+| **Only in tags**                                                 | The issue is not at the default-branch tip, but a tag still has it: fixed on the branch, still in a release |
+| **No longer found**                                              | Not at the tip or any tag now. Kept with its history; it opens again if it comes back |
+| **backdated**                                                    | The statement's start is earlier than when it was entered. Reports of what was known before it was entered do not count it |
+| **Fix in progress: Dependabot #N**                               | Dependabot watch's last check found an open pull request for the package. Nothing shows when the repository is not on Dependabot watch, or appsec has not recorded its GitHub copy (press **Sync now** on the Security page) |
+| `… is not a copy of this issue's repository`                     | A statement for one clone only must name a clone of the same history |
+| `Only issues of the same kind in the same repository can be merged` | Issues of different repositories are triaged separately |
+| `… is the advisory issue … is keyed by`                           | Split another advisory off; to take merged issues apart, unmerge instead |
 
 ### Appsec CVE search and release reports
 

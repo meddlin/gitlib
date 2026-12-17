@@ -5,6 +5,7 @@ import {
   AppsecDisabledError,
   AppsecMatchError,
   databasesDigest,
+  documentForMatching,
   getAdvisory,
   getSbomDocument,
   latestMatch,
@@ -29,6 +30,7 @@ import {
   NPM_DB,
   osvReport,
   PROJECT,
+  PROJECT_WITH_ROOTS,
   PYPI_DB,
   revised,
   sbomResult,
@@ -181,6 +183,34 @@ describe("matchSbom", () => {
     await expect(matchSbom(db, runner, sbom)).rejects.toThrow(AppsecDisabledError);
     await expect(rematchStoredSboms(db, runner)).rejects.toThrow(AppsecDisabledError);
     expect(runner.calls).toEqual([]);
+  });
+});
+
+describe("matchSbom and the repository's own packages", () => {
+  it("sends the matcher the document without them, and records how many it left out", async () => {
+    const sbom = stored(PROJECT_WITH_ROOTS);
+    answer(matchResult(LODASH_FINDINGS));
+    await matchSbom(db, runner, sbom, { jobId: "match-p" });
+
+    const sent = (runner.submitted[0] as MatchJobRequest).sbom;
+    expect(sent).toEqual(documentForMatching(getSbomDocument(db, sbom)!).document);
+    expect((sent.components as { name: string }[]).map((component) => component.name).sort()).toEqual(["lodash", "smallvec"]);
+    expect(JSON.stringify(sent)).not.toContain("pkg:npm/api@1.0.0");
+    // The stored document still has them, for export.
+    expect(JSON.stringify(getSbomDocument(db, sbom))).toContain("pkg:npm/api@1.0.0");
+
+    const [run] = db.listRuns({ kind: "match" });
+    expect(run?.detail).toMatchObject({ sbom, jobId: "match-p", projectsLeftOut: 2 });
+    expect(run?.outcomeDetail).toMatchObject({ projectsLeftOut: 2, findings: 2 });
+    expect(latestMatch(db, sbom)?.findings.map((finding) => finding.purl)).toEqual(["pkg:npm/lodash@4.17.20", "pkg:npm/lodash@4.17.20"]);
+  });
+
+  it("says nothing about them for an SBOM that has none", async () => {
+    const sbom = stored();
+    answer(matchResult(LODASH_FINDINGS));
+    await matchSbom(db, runner, sbom, { jobId: "match-q" });
+    expect((runner.submitted[0] as MatchJobRequest).sbom).toEqual(getSbomDocument(db, sbom));
+    expect(db.listRuns({ kind: "match" })[0]?.detail).not.toHaveProperty("projectsLeftOut");
   });
 });
 

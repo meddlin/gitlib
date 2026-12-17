@@ -2,9 +2,20 @@ import { GitLibError, type GitLibApp } from "@gitlib/core";
 import {
   ADVISORY_ID,
   clientActor,
+  copyIssues,
   copyScanResults,
+  correctAliases,
   cveExposure,
   isoTime,
+  issueDetail,
+  mergeIssue,
+  recordStatement,
+  resolveIssue,
+  splitIssue,
+  syncIssues,
+  unmergeIssue,
+  withdrawAliasCorrection,
+  withdrawStatement,
   listReleases,
   listWatched,
   openAppsecDatabase,
@@ -21,7 +32,14 @@ import {
   unwatchRepos,
   watchRepos,
   type CommitScan,
+  type CopyIssues,
   type CopyScanResults,
+  type DependencyIssue,
+  type IssueDetail,
+  type IssueStatement,
+  type TriageEvent,
+  type VexJustification,
+  type VexStatus,
   type IdentityContext,
   type ReleaseView,
   type ScanContext,
@@ -48,7 +66,25 @@ export type AppsecInvocation =
   | { name: "appsec-results"; repo: string; json?: boolean }
   | { name: "appsec-rematch" }
   | { name: "appsec-cve"; id: string; json?: boolean; asOf?: string }
-  | { name: "appsec-release-report"; repo: string; tag: string; json?: boolean };
+  | { name: "appsec-release-report"; repo: string; tag: string; json?: boolean }
+  | { name: "appsec-issues-list"; repo: string; all?: boolean; json?: boolean }
+  | { name: "appsec-issues-show"; issue: string; json?: boolean }
+  | {
+      name: "appsec-issues-suppress";
+      issue: string;
+      status: string;
+      justification?: string;
+      reason?: string;
+      from?: string;
+      until?: string;
+      only?: string;
+    }
+  | { name: "appsec-issues-unsuppress"; issue: string; only?: string; reason?: string }
+  | { name: "appsec-issues-merge"; issue: string; into: string; reason?: string }
+  | { name: "appsec-issues-unmerge"; issue: string; reason?: string }
+  | { name: "appsec-issues-split"; issue: string; advisory: string; reason?: string }
+  | { name: "appsec-issues-sync" }
+  | { name: "appsec-aliases"; kind: string; a: string; b: string; reason?: string };
 
 /** The words a person types for each appsec command, for the "appsec is off" message. */
 export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
@@ -63,6 +99,15 @@ export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
   "appsec-rematch": "appsec rematch",
   "appsec-cve": "appsec cve",
   "appsec-release-report": "appsec release-report",
+  "appsec-issues-list": "appsec issues list",
+  "appsec-issues-show": "appsec issues show",
+  "appsec-issues-suppress": "appsec issues suppress",
+  "appsec-issues-unsuppress": "appsec issues unsuppress",
+  "appsec-issues-merge": "appsec issues merge",
+  "appsec-issues-unmerge": "appsec issues unmerge",
+  "appsec-issues-split": "appsec issues split",
+  "appsec-issues-sync": "appsec issues sync",
+  "appsec-aliases": "appsec aliases",
 };
 
 export const isAppsecInvocation = (invocation: { name: string }): invocation is AppsecInvocation => invocation.name in APPSEC_COMMAND_WORDS;
@@ -178,9 +223,10 @@ export function renderScanResults(results: CopyScanResults): string {
     const state = commit.state === "vulnerable" ? `${plural(commit.packages.length, "vulnerable package")}` : STATE_WORDS[commit.state];
     lines.push("", `${names} @ ${short(commit.commit)}  ${state}`);
     if (commit.sbom) {
-      const packages = commit.sbom.componentCount - commit.sbom.unmatchableCount;
+      const packages = commit.sbom.componentCount - commit.sbom.unmatchableCount - commit.sbom.projectCount;
+      const own = commit.sbom.projectCount > 0 ? `, ${commit.sbom.projectCount} of the repository's own (not matched)` : "";
       lines.push(
-        `  SBOM ${digest(commit.sbom.sha256)}: ${plural(packages, "package")}${commit.sbom.unmatchableCount > 0 ? `, ${commit.sbom.unmatchableCount} that can't be matched` : ""}; ${commit.observation?.generator.name ?? commit.sbom.generator.name} ${commit.observation?.generator.version ?? commit.sbom.generator.version}, ${commit.observation?.recordedAt ?? commit.sbom.recordedAt}`,
+        `  SBOM ${digest(commit.sbom.sha256)}: ${plural(packages, "package")}${commit.sbom.unmatchableCount > 0 ? `, ${commit.sbom.unmatchableCount} that can't be matched` : ""}${own}; ${commit.observation?.generator.name ?? commit.sbom.generator.name} ${commit.observation?.generator.version ?? commit.sbom.generator.version}, ${commit.observation?.recordedAt ?? commit.sbom.recordedAt}`,
       );
     } else if (commit.lastAttempt?.outcome === "failed") {
       lines.push(`  last scan failed ${commit.lastAttempt.endedAt ?? commit.lastAttempt.startedAt}: ${commit.lastAttempt.reason}`);
@@ -221,6 +267,7 @@ function scanResultsToDict(results: CopyScanResults): Record<string, unknown> {
             sha256: commit.sbom.sha256,
             components: commit.sbom.componentCount,
             unmatchable: commit.sbom.unmatchableCount,
+            projects: commit.sbom.projectCount,
             generator: commit.observation?.generator ?? commit.sbom.generator,
             recorded_at: commit.observation?.recordedAt ?? commit.sbom.recordedAt,
           }
@@ -256,6 +303,143 @@ function scanResultsToDict(results: CopyScanResults): Record<string, unknown> {
       })),
     })),
   };
+}
+
+// ---- issues ----
+
+const STATUS_WORDS: Record<VexStatus, string> = {
+  not_affected: "not affected",
+  affected: "affected",
+  fixed: "fixed",
+  under_investigation: "under investigation",
+};
+
+const DAY = 86_400_000;
+
+/** How long an issue has been known: "12 days", from when gitlib first recorded it. */
+export function ageWords(firstSeen: string, now: number): string {
+  const days = Math.floor((now - Date.parse(firstSeen)) / DAY);
+  return days < 1 ? "less than a day" : plural(days, "day");
+}
+
+function statementWords(statement: IssueStatement, copy: string | null): string {
+  if (statement.withdrawn) return `${statement.actor} withdrew the statement${statement.reason ? `: ${statement.reason}` : ""}`;
+  const scope = statement.scope === "lineage" ? "every copy" : statement.scope === copy ? "this copy only" : statement.scope;
+  return [
+    `${STATUS_WORDS[statement.status]}${statement.justification ? ` (${statement.justification.replace(/_/g, " ")})` : ""}`,
+    `for ${scope}`,
+    `by ${statement.actor} at ${statement.recordedAt}`,
+    `in force from ${statement.validFrom}${statement.validTo ? ` until ${statement.validTo}` : ""}${statement.backdated ? " (backdated)" : ""}`,
+  ].join(", ") + (statement.reason ? `: ${statement.reason}` : "");
+}
+
+function eventWords(event: TriageEvent, copy: string | null): string {
+  switch (event.type) {
+    case "first-seen":
+      return `gitlib first found ${short(event.issue)}`;
+    case "statement":
+      return event.statement.withdrawn ? statementWords(event.statement, copy) : `${event.actor} marked it ${statementWords(event.statement, copy)}`;
+    case "merge":
+      return `${event.actor} merged ${short(event.issue)} into ${short(event.into)}${event.reason ? `: ${event.reason}` : ""}`;
+    case "unmerge":
+      return `${event.actor} unmerged ${short(event.issue)} from ${short(event.from)}${event.reason ? `: ${event.reason}` : ""}`;
+    case "split":
+      return `${event.actor} split ${event.advisory} off${event.from ? ` ${short(event.from)}` : ""} into ${short(event.issue)} (${plural(event.occurrences, "occurrence")})${event.reason ? `: ${event.reason}` : ""}`;
+    case "alias":
+      return `${event.actor} ${event.withdrawn ? "withdrew the correction that" : "recorded that"} ${event.advisories[0]} and ${event.advisories[1]} ${event.kind === "same" ? "are the same vulnerability" : "are different vulnerabilities"}${event.reason ? `: ${event.reason}` : ""}`;
+  }
+}
+
+function issueLine(issue: DependencyIssue, now: number): string {
+  const parts = [
+    issue.handle,
+    issue.severity.level.padEnd(8),
+    `${issue.name} ${issue.versions.join(", ")}`.trim(),
+    issue.displayId,
+    issue.manifest || "(no manifest)",
+    issue.state === "gone" ? `first seen ${issue.firstSeen.slice(0, 10)}` : `open ${ageWords(issue.firstSeen, now)}`,
+  ];
+  if (issue.state === "tags-only") parts.push(`only in ${issue.tags.join(", ")}`);
+  if (issue.dependabot.length > 0) parts.push(`fix in progress: ${issue.dependabot.map((fix) => `Dependabot #${fix.number} (${fix.url})`).join(", ")}`);
+  return `  ${parts.join("  ")}`;
+}
+
+/** A watched copy's issues as text: open, then suppressed (with who, when and why), then with `all` tags-only and gone. */
+export function renderIssues(path: string, view: CopyIssues, options: { all?: boolean; now?: number } = {}): string {
+  const now = options.now ?? Date.now();
+  const lines = [`${path} (${view.copy})`];
+  if (view.lineage === null) return [...lines, "It has no lineage, so it has no issues."].join("\n");
+  if (view.unsorted > 0) lines.push(`${plural(view.unsorted, "finding")} not sorted into issues yet: run \`gitlib appsec issues sync\`.`);
+  const groups: [string, DependencyIssue[]][] = [
+    ["Open", view.issues.filter((issue) => issue.state === "open")],
+    ["Suppressed", view.issues.filter((issue) => issue.state === "suppressed")],
+    ...(options.all
+      ? ([
+          ["Only in tags", view.issues.filter((issue) => issue.state === "tags-only")],
+          ["No longer found", view.gone],
+        ] as [string, DependencyIssue[]][])
+      : []),
+  ];
+  for (const [title, issues] of groups) {
+    lines.push("", `${title} (${issues.length})`);
+    for (const issue of issues) {
+      lines.push(issueLine(issue, now));
+      if (issue.statement) lines.push(`    ${statementWords(issue.statement, view.copy)}`);
+    }
+  }
+  if (!options.all) {
+    const hidden = view.issues.filter((issue) => issue.state === "tags-only").length + view.gone.length;
+    if (hidden > 0) lines.push("", `${plural(hidden, "more issue")} only in tags or no longer found: add --all.`);
+  }
+  return lines.join("\n");
+}
+
+function issueToDict(issue: DependencyIssue): Record<string, unknown> {
+  return {
+    issue: issue.issue,
+    kind: issue.kind,
+    lineage: issue.lineage,
+    manifest: issue.manifest,
+    package: issue.package,
+    name: issue.name,
+    ecosystem: issue.ecosystem,
+    first_advisory: issue.firstAdvisory,
+    first_seen: issue.firstSeen,
+    state: issue.state,
+    suppressed: issue.suppressed,
+    severity: issue.severity.level,
+    display_id: issue.displayId,
+    vulnerabilities: issue.vulnerabilities.map((vulnerability) => ({ display_id: vulnerability.displayId, ids: vulnerability.ids, severity: vulnerability.severity.level })),
+    versions: issue.versions,
+    licenses: issue.licenses,
+    tip: issue.tip,
+    tags: issue.tags,
+    merged_from: issue.mergedFrom,
+    statement: issue.statement,
+    dependabot: issue.dependabot,
+    history: issue.history,
+  };
+}
+
+/** One issue as text: what it is, where it is on each watched copy, the statements in force, and its history. */
+export function renderIssueDetail(detail: IssueDetail, now = Date.now()): string {
+  const parts = detail.record.parts as { manifest?: string; package?: string; advisory?: string };
+  const lines = [`Issue ${detail.record.issue} (${detail.record.kind})`];
+  lines.push(`  ${parts.package ?? ""} in ${parts.manifest || "(no manifest)"}, keyed by ${parts.advisory ?? ""}`);
+  if (detail.canonical !== detail.record.issue) lines.push(`  merged into ${detail.canonical}: it is triaged as that issue`);
+  lines.push(`  first seen ${detail.record.recordedAt} (${ageWords(detail.record.recordedAt, now)} ago)`);
+  const first = detail.copies[0]?.issue;
+  if (first) for (const vulnerability of first.vulnerabilities) lines.push(`  ${vulnerability.severity.level.padEnd(8)}  ${vulnerability.displayId} (${vulnerability.ids.join(", ")})${vulnerability.summary ? `  ${vulnerability.summary}` : ""}`);
+  if (detail.copies.length === 0) lines.push("  not at the default-branch tip or a tag of any watched repository now");
+  for (const { path, copy, issue } of detail.copies) {
+    const where = [issue.tip ? "the default-branch tip" : null, issue.tags.length > 0 ? `tags ${issue.tags.join(", ")}` : null].filter(Boolean).join(" and ");
+    lines.push(`  ${path}: ${issue.state.replace("-", " ")}, at ${where}; ${issue.versions.join(", ")}${issue.licenses.length > 0 ? `; licence ${issue.licenses.join(", ")}` : ""}`);
+    if (issue.statement) lines.push(`    ${statementWords(issue.statement, copy)}`);
+    for (const fix of issue.dependabot) lines.push(`    fix in progress: Dependabot #${fix.number} ${fix.url} (${fix.bucket})`);
+  }
+  lines.push("", "History");
+  for (const event of detail.history) lines.push(`  ${event.at}  ${eventWords(event, null)}`);
+  return lines.join("\n");
 }
 
 export interface AppsecCommandOptions {
@@ -371,6 +555,101 @@ export async function runAppsecCommand(
       const results = copyScanResults(ctx, resolveWatchedCopy(ctx, invocation.repo));
       if (!results) throw new GitLibError(`${invocation.repo} is not on the watched list.`);
       print(invocation.json ? renderJson(scanResultsToDict(results)) : renderScanResults(results));
+      return 0;
+    }
+    case "appsec-issues-list": {
+      const copy = resolveWatchedCopy(ctx, invocation.repo);
+      const view = copyIssues(ctx, copy, { history: invocation.json === true });
+      const path = listWatched(ctx).find((repo) => repo.copy === copy)?.path ?? invocation.repo;
+      if (invocation.json) {
+        const issues = invocation.all ? [...view.issues, ...view.gone] : view.issues.filter((issue) => issue.state === "open" || issue.state === "suppressed");
+        print(renderJson({ copy, path, unsorted: view.unsorted, issues: issues.map(issueToDict) }));
+      } else {
+        print(renderIssues(path, view, { all: invocation.all, now: ctx.db.now().getTime() }));
+      }
+      return 0;
+    }
+    case "appsec-issues-show": {
+      const detail = issueDetail(ctx, resolveIssue(ctx.db, invocation.issue));
+      print(
+        invocation.json
+          ? renderJson({
+              issue: detail.record.issue,
+              kind: detail.record.kind,
+              lineage: detail.record.lineage,
+              parts: detail.record.parts,
+              first_seen: detail.record.recordedAt,
+              triaged_as: detail.canonical,
+              copies: detail.copies.map((entry) => ({ copy: entry.copy, path: entry.path, ...issueToDict(entry.issue) })),
+              statements: detail.statements,
+              history: detail.history,
+            })
+          : renderIssueDetail(detail, ctx.db.now().getTime()),
+      );
+      return 0;
+    }
+    case "appsec-issues-suppress": {
+      const issue = resolveIssue(ctx.db, invocation.issue);
+      const written = recordStatement(
+        ctx.db,
+        issue.issue,
+        {
+          status: invocation.status as VexStatus,
+          justification: (invocation.justification ?? null) as VexJustification | null,
+          reason: invocation.reason ?? null,
+          validFrom: invocation.from ?? null,
+          validTo: invocation.until ?? null,
+          copy: invocation.only ? resolveWatchedCopy(ctx, invocation.only) : null,
+        },
+        { actor },
+      );
+      if (written.issue !== issue.issue) print(`${short(issue.issue)} is merged into ${short(written.issue)}, so the statement is on ${short(written.issue)}.`);
+      print(
+        `Recorded: ${short(written.issue)} is ${STATUS_WORDS[invocation.status as VexStatus] ?? invocation.status} for ${written.scope === "lineage" ? "every copy of its repository" : "that copy only"}, from ${written.validFrom}${written.backdated ? " (backdated)" : ""}.`,
+      );
+      return 0;
+    }
+    case "appsec-issues-unsuppress": {
+      const issue = resolveIssue(ctx.db, invocation.issue);
+      const done = withdrawStatement(ctx.db, issue.issue, { actor, copy: invocation.only ? resolveWatchedCopy(ctx, invocation.only) : null, reason: invocation.reason ?? null });
+      print(`Withdrew the statement on ${short(done.issue)} for ${done.scope === "lineage" ? "every copy of its repository" : "that copy"}; it is open again where it is found.`);
+      return 0;
+    }
+    case "appsec-issues-merge": {
+      const merged = mergeIssue(ctx.db, resolveIssue(ctx.db, invocation.issue).issue, resolveIssue(ctx.db, invocation.into).issue, { actor, reason: invocation.reason ?? null });
+      print(`Merged ${short(merged.issue)} into ${short(merged.into)}: it is triaged as ${short(merged.into)} from now on.`);
+      return 0;
+    }
+    case "appsec-issues-unmerge": {
+      const done = unmergeIssue(ctx.db, resolveIssue(ctx.db, invocation.issue).issue, { actor, reason: invocation.reason ?? null });
+      print(`Unmerged ${short(done.issue)} from ${short(done.from)}: it is its own issue again.`);
+      return 0;
+    }
+    case "appsec-issues-split": {
+      const split = splitIssue(ctx.db, resolveIssue(ctx.db, invocation.issue).issue, invocation.advisory, { actor, reason: invocation.reason ?? null });
+      print(`Split ${invocation.advisory} off ${short(split.issue)} into ${short(split.into)} (${plural(split.moved, "occurrence")}).`);
+      return 0;
+    }
+    case "appsec-issues-sync": {
+      const sync = syncIssues(ctx.db, { trigger: "cli" });
+      print(
+        sync.recordingId === null
+          ? `Every finding at watched tips and tags is sorted into an issue (${plural(sync.occurrences, "occurrence")}).`
+          : `Sorted ${plural(sync.linked, "finding")} into issues, ${plural(sync.issues, "new issue")}.`,
+      );
+      return 0;
+    }
+    case "appsec-aliases": {
+      if (invocation.kind === "withdraw") {
+        withdrawAliasCorrection(ctx.db, invocation.a, invocation.b, { actor, reason: invocation.reason ?? null });
+        print(`Withdrew the correction of ${invocation.a} and ${invocation.b}; the advisory feed's aliases decide again.`);
+        return 0;
+      }
+      if (invocation.kind !== "same" && invocation.kind !== "different") throw new GitLibError("Say same, different or withdraw.");
+      const correction = correctAliases(ctx.db, invocation.a, invocation.b, invocation.kind, { actor, reason: invocation.reason ?? null });
+      print(
+        `Recorded: ${correction.ids[0]} and ${correction.ids[1]} ${correction.kind === "same" ? "are the same vulnerability" : "are different vulnerabilities"}, whatever the feed's aliases say.`,
+      );
       return 0;
     }
     case "appsec-rematch": {
