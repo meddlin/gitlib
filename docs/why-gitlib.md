@@ -19,7 +19,7 @@ These are the questions gitlib is built around, and whether each works today.
 |---|---|
 | Which of my repos, at which commits and tags, include a package affected by CVE-X, and since when? Across GitHub, GitLab and repos that only exist on my machine | Works: the CVE search accepts any of a vulnerability's IDs and says since when (for npm, Python, Cargo, Go, Ruby and Composer lockfiles) |
 | For release v2.3, what did we know about its dependencies when it shipped, and what do we know now? | Works: the release report shows what gitlib knew at ship time, what was publicly known then, what is known now and what was learned since |
-| Which findings are open across all my repos, and who suppressed which ones, when and why? | Works for dependency issues: suppressions are recorded as OpenVEX statements with who, when and why. Secrets, code and infrastructure findings come later in v1.0 |
+| Which findings are open across all my repos, and who suppressed which ones, when and why? | Works for dependency, code and infrastructure issues: suppressions are recorded as OpenVEX statements with who, when and why. A secret is one issue across every repo, closed by a rotation status with its own history |
 | Which commit, merge request, scan, SBOM and release connect to each other? | v2.0, the first version of the SDLC graph |
 | Which running deployments contain an affected package? | v3.0, when builds and deploys are recorded |
 
@@ -116,7 +116,7 @@ All three are servers you run for security alone. gitlib is one local app, and s
 | Milestone | What it delivers | Status |
 |---|---|---|
 | v0.5 | Foundation: stable repository identities, the appsec switch and skeleton, and this note | Done with this note. The query layer across gitlib's databases moved to v2.0 |
-| v1.0 | Scanning, reporting and SBOMs, every result tied to a commit | Slices 1–3 of 6 merged: watched list, scheduled SBOMs and matching, dependency issues and triage, CVE search, release reports. Next: secrets, then code, infrastructure and containers ([`appsec-v1-plan.md`](appsec-v1-plan.md)) |
+| v1.0 | Scanning, reporting and SBOMs, every result tied to a commit | Slices 1–5 of 6 merged: watched list, scheduled SBOMs and matching, dependency issues and triage, CVE search, release reports, secrets, code, infrastructure and base images. Next: exports, SBOM diffs and the LAN beta review ([`appsec-v1-plan.md`](appsec-v1-plan.md)) |
 | v2.0 | SDLC graph, first version | Planned |
 | v3.0 | Push-to-deploy to Proxmox, with throwaway environments | Planned |
 | v4.0 | AI fix generation, tested in throwaway environments and merged only with approval | Planned |
