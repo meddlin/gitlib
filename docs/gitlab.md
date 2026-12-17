@@ -1,7 +1,7 @@
 # GitLab: CI and the push mirror to GitHub
 
-gitlib has a copy on a self-hosted GitLab (Community Edition, Free tier) next to the GitHub repository. This page
-covers the GitLab pipeline and how to set up a push mirror so GitLab sends every change on to GitHub.
+gitlib's primary repository is on a self-hosted GitLab (Community Edition, Free tier). GitHub is a mirror of it. This
+page covers the GitLab pipeline and how to set up the push mirror that sends every change on to GitHub.
 
 ## CI
 
