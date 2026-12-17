@@ -1,5 +1,6 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { SecurityOverview } from "#/components/security-overview";
+import { SecuritySubnav } from "#/components/security-subnav";
 import { WatchedRepos } from "#/components/watched-repos";
 import { getAppsecSettings } from "#/server/appsec";
 
@@ -21,6 +22,7 @@ function Security() {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-8 px-4 py-8 sm:px-6">
       <header className="grid gap-2">
+        <SecuritySubnav />
         <h1 className="text-2xl font-semibold tracking-tight">Security</h1>
         <p className="text-sm text-muted-foreground">
           Dependency issues in the repositories you watch, from an SBOM of each default-branch tip and tag, and what you decided about them.

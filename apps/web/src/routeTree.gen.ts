@@ -22,6 +22,8 @@ import { Route as PlanningReposRouteImport } from './routes/planning.repos'
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
 import { Route as ProjectsIdRouteImport } from './routes/projects.$id'
 import { Route as ReposSplatRouteImport } from './routes/repos.$'
+import { Route as SecurityCveRouteImport } from './routes/security_.cve'
+import { Route as SecurityReleasesRouteImport } from './routes/security_.releases'
 import { Route as ApiDependabotStartRouteImport } from './routes/api.dependabot.start'
 import { Route as PlanningIssuesIdRouteImport } from './routes/planning.issues.$id'
 import { Route as RemotesProviderSplatRouteImport } from './routes/remotes.$provider.$'
@@ -91,6 +93,16 @@ const ReposSplatRoute = ReposSplatRouteImport.update({
   path: '/repos/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SecurityCveRoute = SecurityCveRouteImport.update({
+  id: '/security_/cve',
+  path: '/security/cve',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityReleasesRoute = SecurityReleasesRouteImport.update({
+  id: '/security_/releases',
+  path: '/security/releases',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiDependabotStartRoute = ApiDependabotStartRouteImport.update({
   id: '/api/dependabot/start',
   path: '/api/dependabot/start',
@@ -119,6 +131,8 @@ export interface FileRoutesByFullPath {
   '/planning/repos': typeof PlanningReposRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/repos/$': typeof ReposSplatRoute
+  '/security/cve': typeof SecurityCveRoute
+  '/security/releases': typeof SecurityReleasesRoute
   '/planning/': typeof PlanningIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/api/dependabot/start': typeof ApiDependabotStartRoute
@@ -137,6 +151,8 @@ export interface FileRoutesByTo {
   '/planning/repos': typeof PlanningReposRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/repos/$': typeof ReposSplatRoute
+  '/security/cve': typeof SecurityCveRoute
+  '/security/releases': typeof SecurityReleasesRoute
   '/planning': typeof PlanningIndexRoute
   '/projects': typeof ProjectsIndexRoute
   '/api/dependabot/start': typeof ApiDependabotStartRoute
@@ -156,6 +172,8 @@ export interface FileRoutesById {
   '/planning/repos': typeof PlanningReposRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/repos/$': typeof ReposSplatRoute
+  '/security_/cve': typeof SecurityCveRoute
+  '/security_/releases': typeof SecurityReleasesRoute
   '/planning/': typeof PlanningIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/api/dependabot/start': typeof ApiDependabotStartRoute
@@ -176,6 +194,8 @@ export interface FileRouteTypes {
     | '/planning/repos'
     | '/projects/$id'
     | '/repos/$'
+    | '/security/cve'
+    | '/security/releases'
     | '/planning/'
     | '/projects/'
     | '/api/dependabot/start'
@@ -194,6 +214,8 @@ export interface FileRouteTypes {
     | '/planning/repos'
     | '/projects/$id'
     | '/repos/$'
+    | '/security/cve'
+    | '/security/releases'
     | '/planning'
     | '/projects'
     | '/api/dependabot/start'
@@ -212,6 +234,8 @@ export interface FileRouteTypes {
     | '/planning/repos'
     | '/projects/$id'
     | '/repos/$'
+    | '/security_/cve'
+    | '/security_/releases'
     | '/planning/'
     | '/projects/'
     | '/api/dependabot/start'
@@ -231,6 +255,8 @@ export interface RootRouteChildren {
   PlanningReposRoute: typeof PlanningReposRoute
   ProjectsIdRoute: typeof ProjectsIdRoute
   ReposSplatRoute: typeof ReposSplatRoute
+  SecurityCveRoute: typeof SecurityCveRoute
+  SecurityReleasesRoute: typeof SecurityReleasesRoute
   PlanningIndexRoute: typeof PlanningIndexRoute
   ProjectsIndexRoute: typeof ProjectsIndexRoute
   ApiDependabotStartRoute: typeof ApiDependabotStartRoute
@@ -331,6 +357,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ReposSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/security_/cve': {
+      id: '/security_/cve'
+      path: '/security/cve'
+      fullPath: '/security/cve'
+      preLoaderRoute: typeof SecurityCveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security_/releases': {
+      id: '/security_/releases'
+      path: '/security/releases'
+      fullPath: '/security/releases'
+      preLoaderRoute: typeof SecurityReleasesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/dependabot/start': {
       id: '/api/dependabot/start'
       path: '/api/dependabot/start'
@@ -367,6 +407,8 @@ const rootRouteChildren: RootRouteChildren = {
   PlanningReposRoute: PlanningReposRoute,
   ProjectsIdRoute: ProjectsIdRoute,
   ReposSplatRoute: ReposSplatRoute,
+  SecurityCveRoute: SecurityCveRoute,
+  SecurityReleasesRoute: SecurityReleasesRoute,
   PlanningIndexRoute: PlanningIndexRoute,
   ProjectsIndexRoute: ProjectsIndexRoute,
   ApiDependabotStartRoute: ApiDependabotStartRoute,

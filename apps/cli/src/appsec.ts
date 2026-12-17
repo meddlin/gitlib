@@ -1,9 +1,12 @@
 import { GitLibError, type GitLibApp } from "@gitlib/core";
 import {
+  ADVISORY_ID,
   clientActor,
   copyIssues,
   copyScanResults,
   correctAliases,
+  cveExposure,
+  isoTime,
   issueDetail,
   mergeIssue,
   recordStatement,
@@ -17,6 +20,7 @@ import {
   listWatched,
   openAppsecDatabase,
   relinkCopy,
+  releaseReport,
   resolveWatchedCopy,
   runRematchPass,
   runScanPass,
@@ -44,6 +48,7 @@ import {
   type SyncResult,
   type WatchedRepo,
 } from "@gitlib/appsec";
+import { exposureToDict, releaseReportToDict, renderExposure, renderReleaseReport } from "./appsec-reports.js";
 import { renderJson } from "./render.js";
 
 /** What to say when an appsec command runs with appsec off; `gitlib appsec status` says the same. */
@@ -60,6 +65,8 @@ export type AppsecInvocation =
   | { name: "appsec-scan"; repo?: string }
   | { name: "appsec-results"; repo: string; json?: boolean }
   | { name: "appsec-rematch" }
+  | { name: "appsec-cve"; id: string; json?: boolean; asOf?: string }
+  | { name: "appsec-release-report"; repo: string; tag: string; json?: boolean }
   | { name: "appsec-issues-list"; repo: string; all?: boolean; json?: boolean }
   | { name: "appsec-issues-show"; issue: string; json?: boolean }
   | {
@@ -90,6 +97,8 @@ export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
   "appsec-scan": "appsec scan",
   "appsec-results": "appsec results",
   "appsec-rematch": "appsec rematch",
+  "appsec-cve": "appsec cve",
+  "appsec-release-report": "appsec release-report",
   "appsec-issues-list": "appsec issues list",
   "appsec-issues-show": "appsec issues show",
   "appsec-issues-suppress": "appsec issues suppress",
@@ -650,6 +659,23 @@ export async function runAppsecCommand(
       for (const failure of pass.failed) print(`${digest(failure.sbom)}: ${failure.error}`);
       if (pass.notAttempted.length > 0) print(`Not tried, the scan runner stopped answering: ${plural(pass.notAttempted.length, "SBOM")}.`);
       return pass.outcome === "ok" ? 0 : 1;
+    }
+    case "appsec-cve": {
+      const id = invocation.id.trim();
+      if (!ADVISORY_ID.test(id)) throw new GitLibError(`${JSON.stringify(invocation.id)} is not an advisory id. Give one such as CVE-2021-23337 or GHSA-35jh-r3h4-6jhm.`);
+      // "Since when" reads the clones' git history; scanning first finds clones that moved.
+      app.refresh();
+      const exposure = cveExposure(ctx, id, invocation.asOf === undefined ? {} : { asOf: isoTime(invocation.asOf) });
+      print(invocation.json ? renderJson(exposureToDict(exposure)) : renderExposure(exposure));
+      return 0;
+    }
+    case "appsec-release-report": {
+      const report = releaseReport(ctx, resolveWatchedCopy(ctx, invocation.repo), invocation.tag);
+      if (!report) {
+        throw new GitLibError(`gitlib has no release ${invocation.tag} of ${invocation.repo}. \`gitlib appsec releases ${invocation.repo}\` lists the tags it has seen.`);
+      }
+      print(invocation.json ? renderJson(releaseReportToDict(report)) : renderReleaseReport(report));
+      return 0;
     }
   }
 }

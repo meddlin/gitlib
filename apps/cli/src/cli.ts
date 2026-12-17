@@ -364,6 +364,22 @@ function buildProgram(
     .option("--reason <text>", "why")
     .action((kind: string, a: string, b: string, options: { reason?: string }) => onInvoke({ name: "appsec-aliases", kind, a, b, ...options }));
   appsec
+    .command("cve")
+    .description("Which watched repositories, at which commits and refs, include a package affected by a vulnerability, and since when")
+    .argument("<id>", "any id of the vulnerability: CVE-…, GHSA-…, PYSEC-…, GO-…")
+    .option("--json", "machine-readable output")
+    .option("--as-of <time>", "what gitlib knew at this time, e.g. 2026-12-01T15:00:00Z")
+    .action((id: string, options: { json?: boolean; asOf?: string }) =>
+      onInvoke({ name: "appsec-cve", id, json: options.json, ...(options.asOf ? { asOf: options.asOf } : {}) }),
+    );
+  appsec
+    .command("release-report")
+    .description("For a release: what gitlib knew when it shipped, what was public then, what is known now, and what was learned since")
+    .argument("<repo>", "a watched repository's path or name")
+    .argument("<tag>", "the release's tag, e.g. v1.2.0")
+    .option("--json", "machine-readable output")
+    .action((repo: string, tag: string, options: { json?: boolean }) => onInvoke({ name: "appsec-release-report", repo, tag, json: options.json }));
+  appsec
     .command("ship-time")
     .description("Set when a release shipped by hand; it takes precedence over the forge's time")
     .argument("<repo>", "a watched repository's path or name")

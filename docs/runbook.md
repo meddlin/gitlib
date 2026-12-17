@@ -868,6 +868,35 @@ and `advisory_alias_corrections`. See `docs/appsec-time-model.md`, "As built (is
 | `Only issues of the same kind in the same repository can be merged` | Issues of different repositories are triaged separately |
 | `… is the advisory issue … is keyed by`                           | Split another advisory off; to take merged issues apart, unmerge instead |
 
+### Appsec CVE search and release reports
+
+Both read what scans recorded; neither scans, syncs, writes or reaches the runner (README, "CVE search" and "Release
+reports"). They are under **Security** in the web app, and in the CLI:
+
+```bash
+docker compose exec web gitlib appsec cve CVE-2021-23337 [--json]              # who has it, at which commits and refs, since when
+docker compose exec web gitlib appsec cve GHSA-35jh-r3h4-6jhm --as-of 2026-12-01T00:00:00Z  # as gitlib knew it then
+docker compose exec web gitlib appsec release-report <repo> <tag> [--json]     # the four views of one release
+```
+
+**Since when** reads each affected clone's git history from its object store (`git rev-list --first-parent`,
+`git cat-file`), in the `web` container where the clones are mounted. It never reads the working folder, takes no
+lock and never fetches (a partial clone's missing objects make it say the answer is unknown instead). Answers are kept
+in memory for the life of the process: history behind a commit never changes. It looks back at most 20,000 commits and
+reads at most 300 versions of the manifest; a manifest bigger than 64 MiB is not read.
+
+| It says | Meaning and fix |
+| --- | --- |
+| **Not checked:** not scanned / scanned, not matched yet | That tip or tag has no SBOM or match run yet: it says nothing either way. Press **Scan now** |
+| **Not checked:** matched without a database for its ecosystem | The runner had no OSV database for the vulnerability's ecosystem in that run; see the **Not checked** row in [Appsec scans](#appsec-scans) |
+| **No match run has reported an advisory with the id …** | gitlib holds advisories only from match output, so nothing scanned has it, or the id is mistyped |
+| **since when unknown, gitlib can't read …** | The SBOM found the package in a manifest gitlib has no reader for (`pom.xml`, a binary) |
+| **since when unknown, … does not list … the way gitlib reads it** | The manifest at the scanned commit doesn't list that version where gitlib looks. Report it with the manifest's kind |
+| **since when unknown, the clone was not found at …** | The clone moved or is gone: **Sync now** on the Security page follows a moved clone |
+| **at or before *date*** | Still there at the oldest commit gitlib looked at (its limits above), so it arrived then or earlier |
+| **Not scanned by ship time** | gitlib had no SBOM of the release's commit when it shipped: everything known now was learned after |
+| **The ship time is approximate** | It is when gitlib first saw the tag. Set the real one: `gitlib appsec ship-time <repo> <tag> <time>` |
+
 ## 8. Troubleshooting
 
 | Symptom                                                         | Likely cause and fix                                                                                                                                              |
