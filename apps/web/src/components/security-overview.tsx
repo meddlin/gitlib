@@ -142,7 +142,7 @@ function UncheckedEcosystems({ view }: { view: SecurityOverviewView }) {
     <div role="status" className="grid gap-1 border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-sm" data-testid="unchecked-ecosystems">
       <p className="inline-flex items-start gap-2 font-medium">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-        Not checked: the scan runner had no advisory database for these, so their packages were not looked up.
+        Not checked: the packages of these ecosystems were not looked up, so finding no issues there means nothing.
       </p>
       <ul className="ml-6 list-disc text-xs">
         {view.unchecked.map((item) => (

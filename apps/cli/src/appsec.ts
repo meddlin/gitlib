@@ -32,6 +32,7 @@ import {
   unwatchRepos,
   watchRepos,
   type CommitScan,
+  type CommitState,
   type CopyIssues,
   type CopyScanResults,
   type DependencyIssue,
@@ -364,8 +365,26 @@ function issueLine(issue: DependencyIssue, now: number): string {
   return `  ${parts.join("  ")}`;
 }
 
+/**
+ * Why the open issues are not known, when the default-branch tip has no match run: "Open (0)" alone would claim a
+ * commit nobody matched is clean.
+ */
+const TIP_NOT_KNOWN: Partial<Record<CommitState, string>> = {
+  "not-scanned": "the default-branch tip has not been scanned yet",
+  scanning: "the default-branch tip is being scanned",
+  "scan-failed": "scanning the default-branch tip failed",
+  "not-matched": "the default-branch tip has not been matched against advisories yet",
+  "match-failed": "matching the default-branch tip against advisories failed",
+};
+
+/** The state of a watched copy's default-branch tip, or null when it has none. */
+function tipState(ctx: IdentityContext, copy: string): CommitState | null {
+  const first = copyScanResults(ctx, copy, { attempts: 0 })?.commits[0];
+  return first && first.refs.some((ref) => ref.kind === "branch") ? first.state : null;
+}
+
 /** A watched copy's issues as text: open, then suppressed (with who, when and why), then with `all` tags-only and gone. */
-export function renderIssues(path: string, view: CopyIssues, options: { all?: boolean; now?: number } = {}): string {
+export function renderIssues(path: string, view: CopyIssues, options: { all?: boolean; now?: number; tip?: CommitState | null } = {}): string {
   const now = options.now ?? Date.now();
   const lines = [`${path} (${view.copy})`];
   if (view.lineage === null) return [...lines, "It has no lineage, so it has no issues."].join("\n");
@@ -380,8 +399,10 @@ export function renderIssues(path: string, view: CopyIssues, options: { all?: bo
         ] as [string, DependencyIssue[]][])
       : []),
   ];
+  const notKnown = options.tip ? TIP_NOT_KNOWN[options.tip] : undefined;
   for (const [title, issues] of groups) {
     lines.push("", `${title} (${issues.length})`);
+    if (title === "Open" && issues.length === 0 && notKnown) lines.push(`  Not known: ${notKnown} (see \`gitlib appsec results ${path}\`).`);
     for (const issue of issues) {
       lines.push(issueLine(issue, now));
       if (issue.statement) lines.push(`    ${statementWords(issue.statement, view.copy)}`);
@@ -561,11 +582,12 @@ export async function runAppsecCommand(
       const copy = resolveWatchedCopy(ctx, invocation.repo);
       const view = copyIssues(ctx, copy, { history: invocation.json === true });
       const path = listWatched(ctx).find((repo) => repo.copy === copy)?.path ?? invocation.repo;
+      const tip = tipState(ctx, copy);
       if (invocation.json) {
         const issues = invocation.all ? [...view.issues, ...view.gone] : view.issues.filter((issue) => issue.state === "open" || issue.state === "suppressed");
-        print(renderJson({ copy, path, unsorted: view.unsorted, issues: issues.map(issueToDict) }));
+        print(renderJson({ copy, path, unsorted: view.unsorted, tip_state: tip, issues: issues.map(issueToDict) }));
       } else {
-        print(renderIssues(path, view, { all: invocation.all, now: ctx.db.now().getTime() }));
+        print(renderIssues(path, view, { all: invocation.all, now: ctx.db.now().getTime(), tip }));
       }
       return 0;
     }
