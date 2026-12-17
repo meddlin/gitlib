@@ -1,0 +1,29 @@
+rules:
+  - id: gitlib-compose-unconfined
+    languages: [yaml]
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+            $SERVICE:
+              ...
+              security_opt:
+                - ...
+                - $OPT
+                - ...
+      - metavariable-regex:
+          metavariable: $OPT
+          regex: '^["'']?(?i:(seccomp|apparmor|systempaths)[:=]unconfined|label[:=]disable)["'']?$'
+      - focus-metavariable: $OPT
+    message: The service turns off a kernel confinement (seccomp, AppArmor or SELinux labels) that Docker applies by default.
+    severity: ERROR
+    metadata:
+      shortDescription: "A Compose service turns off seccomp, AppArmor or SELinux confinement"
+      cwe: "CWE-693: Protection Mechanism Failure"
+      category: "security"
+      security-severity: "High"
+      references:
+        - https://docs.docker.com/engine/security/seccomp/
+        - https://docs.docker.com/engine/security/apparmor/

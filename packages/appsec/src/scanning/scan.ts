@@ -15,9 +15,13 @@
 // - each commit with no code scan yet is scanned for code (E9): a `scan` job recording with `scanner: "code"` around the
 //   runner's code job, ended with the set of findings and a `finding_observations` row, or as failed. The runner is
 //   told the copy's previous code scan, so files renamed since then are followed. A runner built before code scanning
-//   refuses the job; the pass then leaves code alone for the rest of it.
+//   refuses the job; the pass then leaves code alone for the rest of it;
+// - each commit with no infrastructure scan yet is scanned the same way (E10, `scanner: "infrastructure"`), which also
+//   records the base images its Dockerfiles name;
 // - then the copy's history that was never scanned for secrets is (`scanCopySecrets`, its own `secret_scan`
-//   recordings): the whole history the first time, then the commits since the ones scanned before.
+//   recordings): the whole history the first time, then the commits since the ones scanned before;
+// - at the end, the base images the watched tips and tags name are resolved and SBOMed within limits
+//   (../images/scan.ts), and the new SBOMs matched.
 //
 // SBOM scans always read a clean copy of the commit (`git archive` in the runner), never the working folder; secret
 // scans read the history from the clone's objects, never its working folder or config.
@@ -32,8 +36,19 @@ import { copyLineages, readerOf, refsOf, type FactReader } from "../identities/r
 import { syncIdentities, type IdentityContext } from "../identities/sync.js";
 import type { LocalCopyKey } from "../identities/keys.js";
 import { ScanJobFailedError, ScanRunnerRejectedError, type ScanRunner } from "../scan-runner/client.js";
-import type { CodeResult, SbomResult } from "../scan-runner/contract.js";
-import { codeFindings, findingsOfCommits, newestFindingObservation, normaliseFindings, writeFindingScan } from "../findings/store.js";
+import type { CodeResult, InfrastructureResult, SbomResult } from "../scan-runner/contract.js";
+import {
+  codeFindings,
+  findingsOfCommits,
+  infrastructureFindings,
+  newestFindingObservation,
+  normaliseFindings,
+  writeFindingScan,
+  type StoredFinding,
+} from "../findings/store.js";
+import type { FindingKind } from "../findings/schema.js";
+import { scanBaseImages, type ImageScanSummary } from "../images/scan.js";
+import { DEFAULT_IMAGE_PLATFORM, DEFAULT_MAX_IMAGE_MB, writeDockerfileImages, type ImageSettings } from "../images/store.js";
 import { runnerRepoPath, runScanJob, WEB_REPOS_DIR } from "../scan-runner/run.js";
 import { syncIssues, type IssueSyncSummary } from "../issues/sorting.js";
 import { scanCopySecrets, SecretScanRunnerError, secretScanNeeded, type SecretScanOutcome } from "../secrets/scan.js";
@@ -45,7 +60,11 @@ export interface ScanContext extends IdentityContext {
   runner: ScanRunner;
   /** The folder the runner mounts at /repos, as this process sees it. Default: `WEB_REPOS_DIR` (/home/node/git). */
   reposDir?: string;
+  /** Base images: the platform and size limit (`imageSettingsFromEnv`). Default: linux/amd64, 1 GiB. */
+  images?: ImageSettings;
 }
+
+const DEFAULT_IMAGE_SETTINGS: ImageSettings = { platform: DEFAULT_IMAGE_PLATFORM, maxBytes: DEFAULT_MAX_IMAGE_MB * 1024 * 1024 };
 
 /** Scheduled passes are gitlib's own work; Scan now is the person who pressed it. */
 export const SCAN_JOB_ACTOR: Actor = "job:scan";
@@ -82,6 +101,7 @@ export interface ScanPassOptions {
 export type ScanEvent =
   | { type: "copy"; copy: string; path: string; commits: number; remaining: number }
   | { type: "commit"; copy: string; path: string; commit: string; refs: string[]; outcome: "ok" | "failed"; sbom: string | null; error: string | null }
+  | { type: "image"; image: string; reference: string; platform: string; digest: string | null; outcome: "sbom" | "known" | "too-large" | "failed"; error: string | null }
   | {
       type: "findings";
       kind: Exclude<ScanKind, "sbom">;
@@ -125,6 +145,9 @@ export interface CopyScanSummary {
   /** Code scans that ran to their end: the set of findings each made, and how many. */
   code: { commit: string; refs: string[]; set: string; findings: number }[];
   codeFailed: { commit: string; refs: string[]; error: string; failure: ScanFailure }[];
+  /** Infrastructure scans, the same way. */
+  infrastructure: { commit: string; refs: string[]; set: string; findings: number }[];
+  infrastructureFailed: { commit: string; refs: string[]; error: string; failure: ScanFailure }[];
   /** Commits left for a later pass: over the per-pass limit, or waiting after a recent failure. */
   remaining: number;
   /** What the secret scan of its history did, or null when the pass did not get to it. */
@@ -141,6 +164,8 @@ export interface ScanPassSummary {
   stopped: string | null;
   /** What sorting the occurrences into issues at the end of the pass did (its own recording), or why it failed. */
   issues: IssueSyncSummary | { error: string };
+  /** The base images resolved and SBOMed at the end of the pass, or null when the pass stopped before it. */
+  images: ImageScanSummary | null;
 }
 
 /** The pass could not go on: the runner did not answer, refused work, or the pass was aborted. */
@@ -206,8 +231,9 @@ interface PassState {
   maxCommits: number;
   leaseTtlMs: number;
   holder: string;
-  /** Why code scanning is left out for the rest of the pass (the runner refused a code job), or null. */
+  /** Why code or infrastructure scanning is left out for the rest of the pass (the runner refused the job), or null. */
   codeUnavailable: string | null;
+  infrastructureUnavailable: string | null;
 }
 
 /**
@@ -237,6 +263,7 @@ export async function runScanPass(ctx: ScanContext, options: ScanPassOptions): P
     leaseTtlMs: options.leaseTtlMs ?? SCAN_LEASE_TTL_MS,
     holder: `${actor}:${process.pid}:${randomBytes(4).toString("hex")}`,
     codeUnavailable: null,
+    infrastructureUnavailable: null,
   };
 
   const copies: CopyScanSummary[] = [];
@@ -272,17 +299,47 @@ export async function runScanPass(ctx: ScanContext, options: ScanPassOptions): P
     throw error;
   }
 
+  // The base images every watched copy's tips and tags name, within the limits (../images/scan.ts): whatever copies the
+  // pass was over, since what is due is read from the facts. Not when the runner stopped answering, or cannot scan
+  // infrastructure (it is then older than base-image scanning too).
+  let images: ImageScanSummary | null = null;
+  if (stopped === null && state.infrastructureUnavailable === null) {
+    try {
+      images = await scanBaseImages({
+        db: ctx.db,
+        runner: ctx.runner,
+        settings: ctx.images ?? DEFAULT_IMAGE_SETTINGS,
+        actor,
+        matchActor: state.matchActor,
+        detail: { trigger, pass: start.id },
+        ...(options.signal ? { signal: options.signal } : {}),
+        onEvent: (event) => state.onEvent({ type: "image", ...event }),
+      });
+    } catch (error) {
+      if (error instanceof AppsecDisabledError || options.signal?.aborted) throw error;
+      images = { resolved: [], sboms: [], remaining: 0, stopped: message(error) };
+    }
+  }
+
   // Sorts what the pass found (and anything left unsorted) into issues: its own recording, so a failure here leaves the
   // scans as recorded.
   const issues = sortIssuesAfterPass(ctx, "scan");
 
-  const scannedAny = copies.some((copy) => copy.scanned.length > 0 || copy.matched.length > 0 || copy.code.length > 0 || copy.secrets?.status === "scanned");
+  const scannedAny = copies.some(
+    (copy) => copy.scanned.length > 0 || copy.matched.length > 0 || copy.code.length > 0 || copy.infrastructure.length > 0 || copy.secrets?.status === "scanned",
+  );
   const failedAny = copies.some(
-    (copy) => copy.failed.length > 0 || copy.matchFailed.length > 0 || copy.codeFailed.length > 0 || copy.secrets?.status === "failed",
+    (copy) =>
+      copy.failed.length > 0 ||
+      copy.matchFailed.length > 0 ||
+      copy.codeFailed.length > 0 ||
+      copy.infrastructureFailed.length > 0 ||
+      copy.secrets?.status === "failed",
   );
   const outcome: RecordingOutcome = stopped !== null ? (scannedAny ? "partial" : "failed") : failedAny ? "partial" : "ok";
-  ctx.db.finish(start, outcome, { detail: { trigger, copies: compact(copies), ...(stopped === null ? {} : { stopped }) } });
-  return { passId: start.id, trigger, outcome, copies, stopped, issues };
+  const imageDetail = images && images.resolved.length > 0 ? { images: { resolved: images.resolved.length, sboms: images.sboms.length, failed: images.resolved.filter((item) => item.outcome === "failed").length } } : {};
+  ctx.db.finish(start, outcome, { detail: { trigger, copies: compact(copies), ...imageDetail, ...(stopped === null ? {} : { stopped }) } });
+  return { passId: start.id, trigger, outcome, copies, stopped, issues, images };
 }
 
 /** Runs `syncIssues` at the end of a scan or re-match pass, keeping a failure out of the pass's own outcome. */
@@ -307,6 +364,8 @@ const emptySummary = (repo: Pick<WatchedRepo, "copy" | "path">, status: CopyScan
   matchFailed: [],
   code: [],
   codeFailed: [],
+  infrastructure: [],
+  infrastructureFailed: [],
   remaining: 0,
   secrets: null,
 });
@@ -323,6 +382,9 @@ function compact(copies: readonly CopyScanSummary[]) {
     matched: copy.matched.length,
     matchFailed: copy.matchFailed.length,
     ...(copy.code.length > 0 || copy.codeFailed.length > 0 ? { code: copy.code.length, codeFailed: copy.codeFailed.length } : {}),
+    ...(copy.infrastructure.length > 0 || copy.infrastructureFailed.length > 0
+      ? { infrastructure: copy.infrastructure.length, infrastructureFailed: copy.infrastructureFailed.length }
+      : {}),
     ...(copy.remaining > 0 ? { remaining: copy.remaining } : {}),
     ...(copy.secrets ? { secrets: copy.secrets.status } : {}),
   }));
@@ -346,6 +408,7 @@ function recordSkip(state: PassState, repo: WatchedRepo, reason: string): void {
 interface PlannedTarget extends RefTarget {
   sbom: boolean;
   code: boolean;
+  infrastructure: boolean;
 }
 
 interface Plan {
@@ -363,6 +426,7 @@ function planCopy(state: PassState, copy: string): Plan {
   const commits = all.map((target) => target.commit);
   const observed = sbomsOfCommits(db, commits);
   const scannedCode = state.codeUnavailable === null ? findingsOfCommits(db, "code", commits) : null;
+  const scannedInfra = state.infrastructureUnavailable === null ? findingsOfCommits(db, "infrastructure", commits) : null;
 
   // A scheduled pass leaves alone what the scanner itself failed on recently: it would only fail again.
   const recentFailure = new Set<string>();
@@ -384,8 +448,9 @@ function planCopy(state: PassState, copy: string): Plan {
   for (const target of all) {
     const sbom = wants("sbom", target.commit, observed.has(target.commit));
     const code = scannedCode === null ? { needed: false, due: false } : wants("code", target.commit, scannedCode.has(target.commit));
-    if (sbom.due || code.due) due.push({ ...target, sbom: sbom.due, code: code.due });
-    else if (sbom.needed || code.needed) waiting++;
+    const infra = scannedInfra === null ? { needed: false, due: false } : wants("infrastructure", target.commit, scannedInfra.has(target.commit));
+    if (sbom.due || code.due || infra.due) due.push({ ...target, sbom: sbom.due, code: code.due, infrastructure: infra.due });
+    else if (sbom.needed || code.needed || infra.needed) waiting++;
   }
 
   const targets = due.slice(0, state.maxCommits);
@@ -454,14 +519,19 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
     const fresh: string[] = [];
     const known: string[] = [...plan.unmatched];
     // Each code scan is compared with the copy's previous one, so the files renamed in between are followed.
-    let codeBase = state.codeUnavailable === null ? (newestFindingObservation(state.ctx.db, repo.copy, "code")?.commit ?? null) : null;
+    const bases: Record<FindingKind, string | null> = {
+      code: newestFindingObservation(state.ctx.db, repo.copy, "code")?.commit ?? null,
+      infrastructure: newestFindingObservation(state.ctx.db, repo.copy, "infrastructure")?.commit ?? null,
+    };
     for (const target of plan.targets) {
       if (target.sbom) {
         const scanned = await scanCommit(state, repo, where.path, target, signal, summary);
         if (scanned) (scanned.stored ? fresh : known).push(scanned.sbom);
       }
-      if (target.code && state.codeUnavailable === null) {
-        if (await scanCode(state, repo, where.path, target, codeBase === target.commit ? null : codeBase, signal, summary)) codeBase = target.commit;
+      for (const kind of ["code", "infrastructure"] as const) {
+        if (!target[kind] || unavailable(state, kind) !== null) continue;
+        const base = bases[kind] === target.commit ? null : bases[kind];
+        if (await scanFindings(state, kind, repo, where.path, target, base, signal, summary)) bases[kind] = target.commit;
       }
     }
     // A new SBOM is matched at once; one already stored only when it was never matched (see needsMatch).
@@ -484,7 +554,13 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
   } catch (error) {
     if (error instanceof StopPass) {
       summary.status =
-        summary.scanned.length > 0 || summary.matched.length > 0 || summary.code.length > 0 || summary.secrets?.status === "scanned" ? "scanned" : "failed";
+        summary.scanned.length > 0 ||
+        summary.matched.length > 0 ||
+        summary.code.length > 0 ||
+        summary.infrastructure.length > 0 ||
+        summary.secrets?.status === "scanned"
+          ? "scanned"
+          : "failed";
       throw Object.assign(error, { summary });
     }
     throw error;
@@ -496,8 +572,18 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
       // Appsec switched off: the lease lapses on its own.
     }
   }
-  const worked = summary.scanned.length > 0 || summary.matched.length > 0 || summary.code.length > 0 || summary.secrets?.status === "scanned";
-  const failed = summary.failed.length > 0 || summary.matchFailed.length > 0 || summary.codeFailed.length > 0 || summary.secrets?.status === "failed";
+  const worked =
+    summary.scanned.length > 0 ||
+    summary.matched.length > 0 ||
+    summary.code.length > 0 ||
+    summary.infrastructure.length > 0 ||
+    summary.secrets?.status === "scanned";
+  const failed =
+    summary.failed.length > 0 ||
+    summary.matchFailed.length > 0 ||
+    summary.codeFailed.length > 0 ||
+    summary.infrastructureFailed.length > 0 ||
+    summary.secrets?.status === "failed";
   if (!worked && failed) summary.status = "failed";
   else if (!worked && !failed) summary.status = "up-to-date";
   return summary;
@@ -588,15 +674,48 @@ async function scanCommit(
   }
 }
 
-/** A job id the runner accepts, unique per code scan. */
-export const codeJobId = (commit: string): string => `code-${commit.slice(0, 12)}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+/** A job id the runner accepts, unique per code or infrastructure scan. */
+export const findingsJobId = (kind: FindingKind, commit: string): string =>
+  `${kind === "code" ? "code" : "infra"}-${commit.slice(0, 12)}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+/** For code scans; kept for the CLI and tests. */
+export const codeJobId = (commit: string): string => findingsJobId("code", commit);
+
+const unavailable = (state: PassState, kind: FindingKind): string | null => (kind === "code" ? state.codeUnavailable : state.infrastructureUnavailable);
+
+const SCANNER_OF: Record<FindingKind, string> = { code: "opengrep", infrastructure: "trivy" };
+
+/** What a finished code or infrastructure job adds to its scan's recording. */
+function findingsOf(kind: FindingKind, result: CodeResult | InfrastructureResult): {
+  findings: StoredFinding[];
+  tools: CodeResult["tool"][];
+  rules: Record<string, CodeResult["rules"]>;
+  source: string;
+} {
+  if (result.type === "code") {
+    return {
+      findings: codeFindings(result),
+      tools: [result.tool],
+      rules: { [result.tool.name]: result.rules },
+      source: `${result.tool.name} ${result.tool.version} (${result.rules.name} ${result.rules.version})`,
+    };
+  }
+  return {
+    findings: infrastructureFindings(result),
+    tools: result.tools,
+    // Trivy's checks come with its version; the Compose rules run with Opengrep.
+    rules: result.rules ? { opengrep: result.rules } : {},
+    source: result.tools.map((tool) => `${tool.name} ${tool.version}`).join(", ") + (kind === "infrastructure" && result.rules ? ` (${result.rules.name} ${result.rules.version})` : ""),
+  };
+}
 
 /**
- * Scans one commit's code: a `scan` job recording (`scanner: "code"`) around the runner's code job, ended with the set
- * of findings and its observation, or as failed. True when it ran to its end.
+ * Scans one commit's code or infrastructure: a `scan` job recording (`scanner: kind`) around the runner's job, ended
+ * with the set of findings and its observation (and for infrastructure, the base images the commit names), or as
+ * failed. True when it ran to its end.
  */
-async function scanCode(
+async function scanFindings(
   state: PassState,
+  kind: FindingKind,
   repo: WatchedRepo,
   runnerPath: string,
   target: RefTarget,
@@ -605,7 +724,7 @@ async function scanCode(
   summary: CopyScanSummary,
 ): Promise<boolean> {
   const { db, runner } = state.ctx;
-  const jobId = codeJobId(target.commit);
+  const jobId = findingsJobId(kind, target.commit);
   const detail = {
     copy: repo.copy,
     path: repo.path,
@@ -614,10 +733,12 @@ async function scanCode(
     trigger: state.trigger,
     pass: state.passId,
     jobId,
-    scanner: "code",
+    scanner: kind,
     ...(base ? { base } : {}),
   };
-  const start = db.start({ kind: "scan", actor: state.actor, source: "opengrep", detail });
+  const scanned = kind === "code" ? summary.code : summary.infrastructure;
+  const failures = kind === "code" ? summary.codeFailed : summary.infrastructureFailed;
+  const start = db.start({ kind: "scan", actor: state.actor, source: SCANNER_OF[kind], detail });
   const fail = (error: unknown, failure: ScanFailure) => {
     const text = message(error);
     try {
@@ -625,13 +746,17 @@ async function scanCode(
     } catch (finishError) {
       if (finishError instanceof AppsecDisabledError) throw finishError;
     }
-    summary.codeFailed.push({ commit: target.commit, refs: target.refs, error: text, failure });
-    state.onEvent({ type: "findings", kind: "code", copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, outcome: "failed", findings: null, error: text });
+    failures.push({ commit: target.commit, refs: target.refs, error: text, failure });
+    state.onEvent({ type: "findings", kind, copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, outcome: "failed", findings: null, error: text });
   };
 
-  let result: CodeResult;
+  let result: CodeResult | InfrastructureResult;
   try {
-    result = await runScanJob(runner, { jobId, type: "code", repo: { path: runnerPath }, commit: target.commit, ...(base ? { base } : {}) }, { signal });
+    const request = { jobId, repo: { path: runnerPath }, commit: target.commit, ...(base ? { base } : {}) };
+    result =
+      kind === "code"
+        ? await runScanJob(runner, { ...request, type: "code" }, { signal })
+        : await runScanJob(runner, { ...request, type: "infrastructure" }, { signal });
   } catch (error) {
     if (error instanceof AppsecDisabledError) throw error;
     if (signal.aborted) {
@@ -639,10 +764,11 @@ async function scanCode(
       throw signal.reason instanceof Error ? signal.reason : error;
     }
     if (error instanceof ScanRunnerRejectedError) {
-      // A runner built before code scanning: nothing to retry until it is rebuilt. The SBOM scans go on.
+      // A runner built before this kind of scan: nothing to retry until it is rebuilt. The other scans go on.
       if (error.unknownType) {
-        state.codeUnavailable = message(error);
-        fail(new GitLibError(`The scan runner cannot scan code (${message(error)}); rebuild it to scan code.`), "job");
+        if (kind === "code") state.codeUnavailable = message(error);
+        else state.infrastructureUnavailable = message(error);
+        fail(new GitLibError(`The scan runner cannot scan ${kind === "code" ? "code" : "infrastructure"} (${message(error)}); rebuild it.`), "job");
       } else {
         fail(error, "job");
       }
@@ -653,30 +779,32 @@ async function scanCode(
       return false;
     }
     fail(error, "runner");
-    throw new StopPass(`The scan runner could not scan the code of ${repo.path}: ${message(error)}`);
+    throw new StopPass(`The scan runner could not scan the ${kind === "code" ? "code" : "infrastructure"} of ${repo.path}: ${message(error)}`);
   }
 
   try {
-    const set = normaliseFindings("code", codeFindings(result));
+    const made = findingsOf(kind, result);
+    const set = normaliseFindings(kind, made.findings);
     const errors = Object.values(result.errors).reduce((sum, count) => sum + count, 0);
+    const infra = result.type === "infrastructure" ? result : null;
     db.finish(start, "ok", {
-      source: `${result.tool.name} ${result.tool.version} (${result.rules.name} ${result.rules.version})`,
+      source: made.source,
       detail: {
         ...detail,
         set: set.sha256,
         findings: set.findings.length,
-        rules: `${result.rules.name} ${result.rules.version}`,
         ...(errors > 0 ? { errors } : {}),
         ...(result.renames ? { renames: result.renames.length } : {}),
+        ...(infra ? { images: infra.baseImages.length, ...(infra.unresolvedImages.length > 0 ? { unresolvedImages: infra.unresolvedImages.length } : {}) } : {}),
       },
-      write: (facts) =>
-        writeFindingScan(facts, {
+      write: (facts) => {
+        const written = writeFindingScan(facts, {
           copy: repo.copy,
           commit: target.commit,
-          kind: "code",
+          kind,
           set,
-          tools: [result.tool],
-          rules: { [result.tool.name]: result.rules },
+          tools: made.tools,
+          rules: made.rules,
           jobId,
           errors: result.errors,
           base: result.base,
@@ -684,10 +812,13 @@ async function scanCode(
           skippedSymlinks: result.skippedSymlinks,
           startedAt: result.startedAt,
           finishedAt: result.finishedAt,
-        }),
+        });
+        if (infra) writeDockerfileImages(facts, repo.copy, target.commit, infra.baseImages, infra.unresolvedImages);
+        return written;
+      },
     });
-    summary.code.push({ commit: target.commit, refs: target.refs, set: set.sha256, findings: set.findings.length });
-    state.onEvent({ type: "findings", kind: "code", copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, outcome: "ok", findings: set.findings.length, error: null });
+    scanned.push({ commit: target.commit, refs: target.refs, set: set.sha256, findings: set.findings.length });
+    state.onEvent({ type: "findings", kind, copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, outcome: "ok", findings: set.findings.length, error: null });
     return true;
   } catch (error) {
     if (error instanceof AppsecDisabledError) throw error;

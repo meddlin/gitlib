@@ -1,0 +1,55 @@
+rules:
+  - id: gitlib-compose-sensitive-host-path
+    languages: [yaml]
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    pattern-either:
+      # short syntax: "- /host/path:/container/path"
+      - patterns:
+            - pattern-inside: |
+                services:
+                  ...
+                  $SERVICE:
+                    ...
+                    volumes:
+                      - ...
+                      - $VOLUME
+                      - ...
+            - metavariable-regex:
+                metavariable: $VOLUME
+                regex: '^["'']?(/|/etc|/proc|/sys|/boot|/root|/dev|/var/lib/docker|/var/run|/run)(/[^:]*)?:'
+            - metavariable-regex:
+                metavariable: $VOLUME
+                regex: '^(?![\s\S]*docker\.sock)'
+            - focus-metavariable: $VOLUME
+      # long syntax: "- type: bind" with "source: /host/path"
+      - patterns:
+            - pattern-inside: |
+                services:
+                  ...
+                  $SERVICE:
+                    ...
+                    volumes:
+                      - ...
+                      - $VOLUME
+                      - ...
+            - metavariable-pattern:
+                metavariable: $VOLUME
+                patterns:
+                  - pattern: "source: $SOURCE"
+                  - metavariable-regex:
+                      metavariable: $SOURCE
+                      regex: '^["'']?(/|/etc|/proc|/sys|/boot|/root|/dev|/var/lib/docker|/var/run|/run)(/.*)?["'']?$'
+            - metavariable-regex:
+                metavariable: $VOLUME
+                regex: '^(?![\s\S]*docker\.sock)'
+            - focus-metavariable: $VOLUME
+    message: The service mounts a sensitive folder of the host (its root, /etc, /proc, /sys, /dev, /root, /boot or Docker's own folders). The Docker socket has its own rule.
+    severity: WARNING
+    metadata:
+      shortDescription: "A Compose service mounts a sensitive host folder"
+      cwe: "CWE-668: Exposure of Resource to Wrong Sphere"
+      category: "security"
+      security-severity: "High"
+      references:
+        - https://docs.docker.com/reference/compose-file/services/#volumes

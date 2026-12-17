@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import {
+  imageSettingsFromEnv,
   copyScanResults,
   getSbomComponents,
   isLocalCopyKey,
@@ -64,7 +65,7 @@ export function setScanRunnerFactory(factory: (() => ScanRunner) | undefined): v
 
 /** appsec.db, the forge client, the scan runner and the folder the runner reads repositories from. */
 export function scanContext(app: GitLibApp): ScanContext {
-  return { ...identityContext(app), runner: (holder.runner ?? scanRunnerFromEnv)(), reposDir: scanReposDirFromEnv() };
+  return { ...identityContext(app), runner: (holder.runner ?? scanRunnerFromEnv)(), reposDir: scanReposDirFromEnv(), images: imageSettingsFromEnv() };
 }
 
 /**
@@ -180,9 +181,41 @@ export interface CommitScanView {
   lastAttempt: ScanAttemptView | null;
   packages: VulnerablePackage[];
   /** Its newest code scan: how many findings, by what, and the files followed across renames. */
-  code: { findings: number | null; tools: string; rules: string; recordedAt: string; errors: number; renames: number | null } | null;
+  code: FindingScanView | null;
   /** The newest code scan attempt on this copy, when it failed after `code` (or there is none). */
   codeFailure: { at: string; error: string | null } | null;
+  /** Its newest infrastructure scan, the same way. */
+  infrastructure: FindingScanView | null;
+  infrastructureFailure: { at: string; error: string | null } | null;
+  /** The base images its Dockerfiles name. */
+  images: BaseImageView[];
+  /** FROMs that could not be turned into an image (a build argument with no default). */
+  unresolvedImages: { file: string; line: number; reason: string }[];
+}
+
+export interface FindingScanView {
+  findings: number | null;
+  tools: string;
+  rules: string;
+  recordedAt: string;
+  errors: number;
+  renames: number | null;
+}
+
+export interface BaseImageView {
+  file: string;
+  line: number;
+  /** As the Dockerfile names it: "docker.io/library/node:24-slim". */
+  name: string;
+  final: boolean;
+  /** ok: resolved, with its digest; too-large: over the size limit, not pulled; failed: why; null: not asked yet. */
+  state: "ok" | "too-large" | "failed" | null;
+  digest: string | null;
+  platform: string | null;
+  sizeBytes: number | null;
+  resolvedAt: string | null;
+  error: string | null;
+  sbom: { sha256: string; recordedAt: string } | null;
 }
 
 export interface RepoSecurityView {
@@ -200,6 +233,8 @@ export interface RepoSecurityView {
   issues: CopyIssues | null;
   /** Its code issues, the same way. */
   codeIssues: CopyFindingIssues | null;
+  /** Its infrastructure issues, the same way. */
+  infrastructureIssues: CopyFindingIssues | null;
   /**
    * The secrets committed in its history (hashes and places, never values), its secret scans and the key's state; null
    * when it is not watched.
@@ -278,21 +313,45 @@ function commitView(commit: CommitScan): CommitScanView {
     matchFailure: commit.matchFailure ? { at: commit.matchFailure.endedAt ?? commit.matchFailure.startedAt, error: commit.matchFailure.error } : null,
     lastAttempt: commit.lastAttempt ? attemptView(commit.lastAttempt) : null,
     packages: commit.packages,
-    code: commit.code.observation
-      ? {
-          findings: commit.code.findings,
-          tools: commit.code.observation.tools.map((tool) => `${tool.name} ${tool.version}`).join(", "),
-          rules: commit.code.observation.rules.map((rules) => `${rules.name} ${rules.version}`).join(", "),
-          recordedAt: commit.code.observation.recordedAt,
-          errors: Object.values(commit.code.observation.errors).reduce((sum, count) => sum + count, 0),
-          renames: commit.code.observation.renames?.length ?? null,
-        }
-      : null,
-    codeFailure:
-      commit.code.lastAttempt?.outcome === "failed" && (!commit.code.observation || (commit.code.lastAttempt.endedAt ?? "") > commit.code.observation.recordedAt)
-        ? { at: commit.code.lastAttempt.endedAt ?? commit.code.lastAttempt.startedAt, error: commit.code.lastAttempt.reason }
-        : null,
+    code: findingScanView(commit.code),
+    codeFailure: findingFailure(commit.code),
+    infrastructure: findingScanView(commit.infrastructure),
+    infrastructureFailure: findingFailure(commit.infrastructure),
+    images: commit.images.map((image) => ({
+      file: image.file,
+      line: image.line,
+      name: `${image.image}${image.digest ? `@${image.digest}` : `:${image.tag}`}`,
+      final: image.final,
+      state: image.failure ? "failed" : (image.resolution?.outcome ?? null),
+      digest: image.resolution?.digest ?? null,
+      platform: image.resolvedFor,
+      sizeBytes: image.resolution?.sizeBytes ?? null,
+      resolvedAt: (image.failure ?? image.resolution)?.recordedAt ?? null,
+      error: image.failure?.error ?? null,
+      sbom: image.sbom ? { sha256: image.sbom.sbom, recordedAt: image.sbom.recordedAt } : null,
+    })),
+    unresolvedImages: commit.unresolvedImages,
   };
+}
+
+function findingScanView(scan: CommitScan["code"]): FindingScanView | null {
+  if (!scan.observation) return null;
+  return {
+    findings: scan.findings,
+    tools: scan.observation.tools.map((tool) => `${tool.name} ${tool.version}`).join(", "),
+    rules: scan.observation.rules.map((rules) => `${rules.name} ${rules.version}`).join(", "),
+    recordedAt: scan.observation.recordedAt,
+    errors: Object.values(scan.observation.errors).reduce((sum, count) => sum + count, 0),
+    renames: scan.observation.renames?.length ?? null,
+  };
+}
+
+/** The newest attempt, when it failed after the newest scan that worked (or there is none). */
+function findingFailure(scan: CommitScan["code"]): { at: string; error: string | null } | null {
+  const attempt = scan.lastAttempt;
+  if (attempt?.outcome !== "failed") return null;
+  if (scan.observation && (attempt.endedAt ?? "") <= scan.observation.recordedAt) return null;
+  return { at: attempt.endedAt ?? attempt.startedAt, error: attempt.reason };
 }
 
 function runView(run: RecordedRun | null) {
@@ -385,6 +444,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
       schedule,
       issues: null,
       codeIssues: null,
+      infrastructureIssues: null,
       secrets: null,
     };
   }
@@ -400,6 +460,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
     schedule,
     issues: buildCopyIssues(ctx, results.repo.copy, app),
     codeIssues: buildCopyFindingIssues(ctx, results.repo.copy, "code", app),
+    infrastructureIssues: buildCopyFindingIssues(ctx, results.repo.copy, "infrastructure", app),
     secrets: buildCopySecrets(ctx, results.repo.copy),
   };
 }

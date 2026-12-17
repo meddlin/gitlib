@@ -85,7 +85,9 @@ describe("a scan pass", () => {
     const passRun = fx.db.listRuns({ kind: "job" }).find((run) => run.id === pass.passId)!;
     expect(passRun.outcomeDetail).toEqual({
       trigger: "schedule",
-      copies: [{ copy, path: "acme/widget", status: "scanned", scanned: 2, failed: 0, matched: 2, matchFailed: 0, code: 2, codeFailed: 0, secrets: "scanned" }],
+      copies: [
+        { copy, path: "acme/widget", status: "scanned", scanned: 2, failed: 0, matched: 2, matchFailed: 0, code: 2, codeFailed: 0, infrastructure: 2, infrastructureFailed: 0, secrets: "scanned" },
+      ],
     });
 
     // What the repo's Security tab reads.
@@ -144,7 +146,7 @@ describe("a scan pass", () => {
     expect(pass.copies[0]!.scanned[0]!.refs).toEqual(["refs/heads/main", "refs/tags/v2.0"]);
     expect(fx.jobs().filter((job) => job.startsWith("sbom"))).toHaveLength(1);
     // Scan now acts as the person who asked.
-    expect(fx.db.listRuns({ kind: "scan" }).map((run) => run.actor)).toEqual(["user:web", "user:web"]);
+    expect(fx.db.listRuns({ kind: "scan" }).map((run) => run.actor)).toEqual(["user:web", "user:web", "user:web"]);
     expect(fx.codeJobs()).toHaveLength(1);
     expect(fx.db.listRuns({ kind: "match" }).map((run) => run.actor)).toEqual(["user:web"]);
   });
@@ -177,6 +179,7 @@ describe("a scan pass", () => {
     // Once it can be, it is: the skip is history, and coverage follows the newest attempt.
     await runScanPass(fx.scanCtx(), { trigger: "schedule" });
     expect(scanAttemptsOf(fx.db, copy!).map((attempt) => [attempt.scanner, attempt.outcome])).toEqual([
+      ["infrastructure", "ok"],
       ["code", "ok"],
       ["sbom", "ok"],
       ["sbom", "skipped"],
@@ -205,6 +208,7 @@ describe("a scan pass", () => {
     const tip = fx.git(repo, "rev-parse", "HEAD");
     fx.failing.set(tip, "syft failed: exit code 1");
     fx.failingCode.set(tip, "opengrep failed: exit code 2");
+    fx.failingInfra.set(tip, "trivy failed: exit code 1");
     const [copy] = await fx.watch("acme/widget");
 
     const first = await runScanPass(fx.scanCtx(), { trigger: "schedule" });
@@ -231,6 +235,7 @@ describe("a scan pass", () => {
     later(FAILED_COMMIT_RETRY_MS);
     fx.failing.delete(tip);
     fx.failingCode.delete(tip);
+    fx.failingInfra.delete(tip);
     const retried = await runScanPass(fx.scanCtx(), { trigger: "schedule" });
     expect(retried.copies[0]!.status).toBe("scanned");
 

@@ -7,7 +7,9 @@ import {
   readSecretKey,
   secretHash,
   watchRepos,
+  type BaseImage,
   type CodeFinding,
+  type InfrastructureFinding,
   type JobRequest,
   type LocalCopyKey,
   type Rename,
@@ -18,7 +20,7 @@ import {
 } from "../src/index.js";
 import { GHSA_BABEL, GHSA_LODASH, GHSA_LODASH_REDOS, matchResult, osvReport, syftDocument, type FixtureComponent, type ReportPackage } from "./dependencies-fixtures.js";
 import { IdentityFixture } from "./identities-fixture.js";
-import { CODE_RESULT, FakeScanRunner, SBOM_RESULT, secretsResult } from "./scan-runner-fixtures.js";
+import { CODE_RESULT, FakeScanRunner, IMAGE_RESULT, INFRA_RESULT, SBOM_RESULT, secretsResult } from "./scan-runner-fixtures.js";
 
 /** The npm packages of a small project: lodash 4.17.20 has two advisories, @babel/core 7.0.0 one. */
 export const VULNERABLE: FixtureComponent[] = [
@@ -66,6 +68,12 @@ export class ScanFixture extends IdentityFixture {
   readonly failingCode = new Map<string, string>();
   /** The rules the fake Opengrep says it ran with. */
   codeRules: RulesInfo = CODE_RESULT.rules;
+  /** What the fake infrastructure job finds in each commit, and the base images its Dockerfiles name. */
+  readonly infra = new Map<string, { findings?: InfrastructureFinding[]; baseImages?: BaseImage[] }>();
+  /** Commits whose infrastructure job fails, with the runner's reason. */
+  readonly failingInfra = new Map<string, string>();
+  /** What the fake registry and Syft make of each image reference (`image:reference`), or the job's error. */
+  readonly images = new Map<string, { digest: string; sizeBytes?: number; components?: FixtureComponent[] } | { error: string }>();
   /** What the fake OSV-Scanner knows, by `name@version` (ADVISORIES by default); its ecosystem by package name. */
   readonly advisories = new Map<string, Record<string, unknown>[]>(Object.entries(ADVISORIES));
   readonly ecosystems = new Map<string, string>();
@@ -78,6 +86,51 @@ export class ScanFixture extends IdentityFixture {
   constructor() {
     super();
     this.runner.scriptFor = (request) => {
+      const failed = (error: string) => ({
+        streams: [[{ type: "done" as const, state: "failed" as const, error }]],
+        status: { jobId: request.jobId, type: request.type, state: "failed" as const, queuedAt: "2026-12-14T12:00:00.000Z", error },
+        result: null,
+      });
+      if (request.type === "infrastructure") {
+        const failure = this.failingInfra.get(request.commit);
+        if (failure !== undefined) return failed(failure);
+        const renames = request.base ? this.renamesIn(request.repo.path, request.base, request.commit) : null;
+        const found = this.infra.get(request.commit) ?? {};
+        return {
+          result: {
+            ...INFRA_RESULT,
+            jobId: request.jobId,
+            repo: request.repo,
+            commit: request.commit,
+            findings: found.findings ?? [],
+            baseImages: found.baseImages ?? [],
+            base: renames === null ? null : request.base!,
+            renames,
+          },
+        };
+      }
+      if (request.type === "image") {
+        const image = this.images.get(`${request.image}:${request.reference}`);
+        if (!image) return failed(`${request.image}:${request.reference} was not found`);
+        if ("error" in image) return failed(image.error);
+        const sizeBytes = image.sizeBytes ?? 50_000_000;
+        const outcome = request.knownDigests.includes(image.digest) ? "known" : sizeBytes > request.maxBytes ? "too-large" : "sbom";
+        return {
+          result: {
+            ...IMAGE_RESULT,
+            jobId: request.jobId,
+            image: request.image,
+            reference: request.reference,
+            platform: request.platform,
+            digest: image.digest,
+            indexDigest: null,
+            sizeBytes,
+            outcome,
+            tool: outcome === "sbom" ? { name: "syft", version: "1.57.2" } : null,
+            sbom: outcome === "sbom" ? syftDocument(image.components ?? []) : null,
+          },
+        };
+      }
       if (request.type === "code") {
         const failure = this.failingCode.get(request.commit);
         if (failure !== undefined) {

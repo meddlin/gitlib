@@ -297,7 +297,7 @@ leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -
 The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
 Compose profile, and it does nothing until `web` sends it a job. `web` only sends it anything while the appsec switch
 is on (README, "Application security"), through the client in `@gitlib/appsec`: scheduled scans, **Scan now**, and
-`gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does three jobs:
+`gitlib appsec scan` (see [Appsec scans](#appsec-scans)). It does five jobs:
 
 - **SBOM**: a CycloneDX SBOM of one commit of a repository, made by [Syft](https://github.com/anchore/syft) from a
   clean copy of that commit (never the working folder: uncommitted files and build output are not in it). The
@@ -316,6 +316,15 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
   the image (GitLab's SAST rules, see below). It sends back where each rule matched and a fingerprint of the matched
   lines, never the code, Opengrep's message about the match (which can quote it) or the text of Opengrep's errors; and,
   when `web` names the repository's previous code scan, the files renamed since then.
+- **Infrastructure**: [Trivy](https://github.com/aquasecurity/trivy)'s configuration checks over a clean copy of one
+  commit (offline, with the checks built into the pinned Trivy), gitlib's own Compose rules with Opengrep, and the base
+  images the commit's Dockerfiles name. As for code, only where each check failed and a fingerprint of the flagged
+  lines come back, never Trivy's message or the lines.
+- **Image**: an SBOM of one base image. The runner resolves the image's tag or digest on its registry to the manifest
+  for the platform and adds up its size, then, unless `web` already has that digest or it is over the size limit,
+  Syft pulls it by digest with its own registry client (no Docker daemon or socket) into the job's folder on the
+  scratch volume. Only public images on public registries (a domain name, never an IP address or a name on the Compose
+  network), anonymously.
 
 **What the image carries.** `Dockerfile.scan-runner` pins every scanner and the rules:
 
@@ -324,6 +333,8 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
 | Syft, OSV-Scanner | image digest | Apache-2.0 |
 | Gitleaks | image digest | MIT |
 | Opengrep v2.1.0 | the SHA-256 GitHub records for the release binary (about 160 MB, downloaded from GitHub when the image is built) | LGPL-2.1 |
+| Trivy v0.77.0 | image digest (`ghcr.io/aquasecurity/trivy`). Releases v0.69.4 to v0.69.6 were malicious (CVE-2026-33634): read the release notes and advisories before moving the pin | Apache-2.0; its checks MIT |
+| gitlib's Compose rules | in this repository, `apps/scan-runner/rules/compose` | written for gitlib |
 | GitLab's SAST rules v2.10.3 | the tag's commit, fetched from gitlab.com when the image is built | MIT, Apache-2.0 (rules ported from gosec), LGPL-3.0 (`rules/lgpl`); licence texts in `/opt/scan-rules/code` |
 
 `apps/scan-runner/rules/select-rules.mjs` picks the rules at build time: only files whose own licence line is MIT,
@@ -331,6 +342,15 @@ Apache-2.0 or LGPL-3.0, never `rules/lgpl-cc` (the Commons Clause), `rules/gitla
 the GPL-2.0 rules ported from flawfinder, and never a rule about hard-coded secrets (CWE-798, CWE-259, CWE-321). It
 writes `/opt/scan-rules/index.json`, which maps each rule id to its file, licence and the stable ids GitLab's mapping
 files give it. The build log says how many it kept (`Rules: 413 code rules …`).
+
+To **upgrade Trivy**, take the new tag's digest from `ghcr.io/aquasecurity/trivy` or `docker.io/aquasec/trivy` (`docker
+buildx imagetools inspect ghcr.io/aquasecurity/trivy:<version>`) and replace tag and digest together. Its checks
+change with it: a check Trivy renames keeps its issues through a rule alias when its namespace (`builtin.dockerfile.DS002`)
+stays the same.
+
+**Network.** The runner reaches out for OSV's databases (`osv-vulnerabilities.storage.googleapis.com`) and, for base
+images, the registries Dockerfiles name (Docker Hub is `registry-1.docker.io` and `auth.docker.io`, then the CDN it
+redirects layers to). It never needs Docker. Code and configuration scans are offline.
 
 To **upgrade Opengrep**, change the version and both digests in the Dockerfile (the command is in the comment above
 them); prefer a release that has been out for a couple of weeks. To **upgrade the rules**, put the new tag and its
@@ -377,8 +397,8 @@ switch. It asks the runner when the page opens, and again on **Check again**:
 
 | It says | Meaning and fix |
 | ------- | --------------- |
-| **The scan runner was built before code scanning** | The runner image is older than this gitlib. Rebuild it (`scripts/deploy.sh`, or `docker compose up -d --build scan-runner`). Until then SBOM scans work and code scans are recorded as failed |
-| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner, Opengrep, Gitleaks and git versions | Ready. Below it: how many ecosystems have an OSV database, the job running, if any, the code rules (`gitlab-sast-rules v2.10.3 (413 rules)`) and the secret-hashing key's id ("the runner reads the same key") |
+| **Reachable** at `http://scan-runner:4200`, with the Syft, OSV-Scanner, Opengrep, Trivy, Gitleaks and git versions | Ready. Below it: how many ecosystems have an OSV database, the job running, if any, the code and Compose rules (`gitlab-sast-rules v2.10.3 (413 rules)`) and the secret-hashing key's id ("the runner reads the same key") |
+| **The scan runner was built before code scanning** (or **infrastructure scanning**) | The runner image is older than this gitlib. Rebuild it (`scripts/deploy.sh`, or `docker compose up -d --build scan-runner`). Until then SBOM scans work and the others are recorded as failed |
 | A yellow line **This scan runner was built before secret scanning** | The runner's image predates Gitleaks: `docker compose up -d --build scan-runner`. Until then secret scans are skipped (and say so); SBOM scans work |
 | A yellow line **Secret scans will fail: …** | The runner cannot read gitlib's key, or reads another one. See [Secret scanning](#secret-scanning), "The key" |
 | A yellow list under **Reachable** | Something keeps some scans from working: a tool that does not run (rebuild the image), an ecosystem whose database could not be downloaded (the runner needs outbound HTTPS to `osv-vulnerabilities.storage.googleapis.com`; it retries hourly), or ecosystems still downloading after the first start. Packages of an ecosystem without a database are reported as *unchecked*, never as clean |
@@ -831,9 +851,17 @@ it, turning it off stops it). It looks at the clock every minute:
 | After the runner could not be reached                    | 30 minutes later                                                                         |
 
 Each pass first syncs the watched list (as **Sync now** does, never at the same time as one), then for each repository
-scans the commits its tip and tags point at that have no SBOM or no code scan yet, at most 20 per pass (tip first, then
-the newest tags): the SBOM job, then the code job, and matches each new SBOM. Each code job is compared with the
-repository's previous code scan, so files renamed in between are followed. Whether something is due is read from `appsec.db`, so a restart neither repeats nor
+scans the commits its tip and tags point at that have no SBOM, no code scan or no infrastructure scan yet, at most 20 per
+pass (tip first, then the newest tags): the SBOM job, the code job and the infrastructure job, and matches each new
+SBOM. Each code and infrastructure job is compared with the repository's previous one, so files renamed in between are
+followed. At the end of the pass, the base images the tips and tags name are looked up and SBOMed (below).
+
+**Base images.** At most 10 image references per pass, the tips' first. A tag is looked up at most once a day; a
+digest pinned in a Dockerfile once; an image digest gitlib has an SBOM of is never pulled again; an image over
+`GITLIB_SCAN_MAX_IMAGE_MB` (1024) is looked up but not pulled. The platform is `GITLIB_SCAN_IMAGE_PLATFORM`
+(`linux/amd64`) unless the `FROM` names its own. Both are read by `web` (and the CLI). One process at a time pulls
+images: the CLI and the web server share a lease on `images`. New image SBOMs are matched at once and re-matched daily
+with the commits' SBOMs. Whether something is due is read from `appsec.db`, so a restart neither repeats nor
 skips a pass. A pass started by the schedule is recorded as `job:scan`; one started with **Scan now** or the CLI as
 `user:web` or `user:cli`.
 
@@ -858,8 +886,11 @@ detail); a repository that can't be scanned (`skipped`, with the reason, once un
 per content, and which commit has it (`sbom_observations`); every match run with the OSV snapshots it used; and each
 code scan's findings once per content (`finding_sets`, `finding_set_items`: rule, file, lines, fingerprint, never
 code), which commit has them and the renames since the previous scan (`finding_observations`), and each rule the first
-time a scan reports it (`scan_rules`). See `docs/appsec-time-model.md`, "As built (E5b)" and "As built (code
-findings)".
+time a scan reports it (`scan_rules`); infrastructure scans the same way (kind `infrastructure`), with the base images
+each commit names (`dockerfile_images`); and each base-image lookup (a `scan` recording with `scanner: "image"`, not tied
+to a repository), what it resolved to (`image_resolutions`), and each image's SBOM by digest (`image_sboms`). See
+`docs/appsec-time-model.md`, "As built (E5b)", "As built (code findings)" and "As built (infrastructure and base
+images)".
 
 **What the pages can say**, and what to do:
 
@@ -881,6 +912,12 @@ findings)".
 | **The code scan failed:** `opengrep failed: …`                  | Opengrep failed on that commit. Like a failed SBOM scan, the schedule tries again a day later; **Scan now** at once |
 | **The code scan failed:** `The scan runner cannot scan code …` | The runner was built before code scanning: rebuild it. SBOM scans go on meanwhile |
 | **N files it could not read or parse**                         | Opengrep could not parse some files (a language version it does not know, a generated file); the rest were scanned. Which files is not recorded, since Opengrep's messages can quote the code |
+| **Configuration not scanned yet** / **The configuration scan failed:** `trivy failed: …` | As for code scans: **Scan now**, or the schedule tries again a day later |
+| Base image **not resolved yet**                                  | No pass has looked it up: it may be over the 10-a-pass limit. **Scan now** again |
+| Base image **could not be resolved:** `… needs a login (or does not exist)` | A private image, or a typo. gitlib only pulls public images, anonymously. It is asked again a day later |
+| Base image **could not be resolved:** `… is not a public registry` | The `FROM` names a registry by IP address, `localhost` or a single name (`registry:5000`): the runner never goes there |
+| Base image **over the size limit, not pulled**                   | Larger than `GITLIB_SCAN_MAX_IMAGE_MB` (compressed). Raise it in `.env` if you want its SBOM |
+| `base image in Dockerfile:3: $BASE needs a build argument that has no default` | The `FROM` depends on a build argument given at build time. Give the `ARG` a default to have it scanned |
 
 ### Appsec issues and triage
 
@@ -904,10 +941,14 @@ docker compose exec web gitlib appsec issues unsuppress <issue>
 docker compose exec web gitlib appsec issues merge <issue> <into>
 docker compose exec web gitlib appsec issues split <issue> <advisory>
 docker compose exec web gitlib appsec aliases different <advisory> <advisory> --reason "…"
-docker compose exec web gitlib appsec issues list <repo> --kind code   # only code issues
+docker compose exec web gitlib appsec issues list <repo> --kind code   # only code (or infrastructure) issues
 docker compose exec web gitlib appsec rules list                        # rule aliases, and the rules scans have reported
 docker compose exec web gitlib appsec rules alias opengrep <rule> <old-rule> --reason "…"
 ```
+
+**Infrastructure issues** are keyed by file, check and resource (else the flagged lines, else the file), and follow
+renames and rule aliases the same way. Base images' vulnerabilities are dependency issues, with the manifest
+`<Dockerfile> FROM <image>`.
 
 **Code issues** are keyed by rule, file (as first found) and the fingerprint of the matched lines. A finding keeps its
 issue when it moves within its file, when its file is renamed (git's rename detection between the repository's code

@@ -72,7 +72,7 @@ async function deps(script: Record<string, unknown> = {}, overrides: Partial<Sec
   return {
     git: g,
     gitleaks,
-    versions: new ToolVersions({ syft: await fake(FAKE_SYFT, scripts, {}), osvScanner: await fake(FAKE_OSV, scripts, {}), gitleaks, opengrep: [] }, g, BASE_ENV),
+    versions: new ToolVersions({ syft: await fake(FAKE_SYFT, scripts, {}), osvScanner: await fake(FAKE_OSV, scripts, {}), gitleaks, opengrep: [], trivy: [] }, g, BASE_ENV),
     reposDir: mount,
     keyPath,
     maxOutputBytes: 1024 * 1024,

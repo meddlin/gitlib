@@ -88,6 +88,22 @@ export class CopyReader {
     return entry;
   }
 
+  /** A file the runner wrote itself (a scanner's report), by absolute path, with the same size limit. */
+  async readAbsolute(path: string): Promise<string | null> {
+    try {
+      const handle = await open(path, "r");
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size > this.maxBytes) return null;
+        return await handle.readFile("utf8");
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      return null;
+    }
+  }
+
   private async load(path: string): Promise<string | null> {
     const top = await this.root;
     if (top === null || path === "" || path.split("/").includes("..")) return null;

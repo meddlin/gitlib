@@ -2,6 +2,9 @@
 
 import { mkdir } from "node:fs/promises";
 import { runCodeJob } from "./code.js";
+import { runImageJob } from "./image.js";
+import { runInfrastructureJob } from "./infra.js";
+import { RegistryClient } from "./registry.js";
 import { loadConfig } from "./config.js";
 import { JobQueue } from "./jobs.js";
 import { runMatchJob } from "./match.js";
@@ -27,7 +30,8 @@ async function main(): Promise<void> {
   await mkdir(config.scratchDir, { recursive: true });
 
   const git = new Git();
-  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"], gitleaks: ["gitleaks"], opengrep: ["opengrep"] };
+  const commands = { syft: ["syft"], osvScanner: ["osv-scanner"], gitleaks: ["gitleaks"], opengrep: ["opengrep"], trivy: ["trivy"] };
+  const registry = new RegistryClient();
   const rules = await loadRuleIndex(config.rulesDir);
   if (rules.error) console.warn(`scan-runner: ${rules.error}; code scans will fail`);
   const versions = new ToolVersions(commands, git);
@@ -71,6 +75,19 @@ async function main(): Promise<void> {
           maxCopyBytes: config.maxCopyBytes,
           baseEnv: process.env,
         }),
+      infrastructure: (request, ctx) =>
+        runInfrastructureJob(request, ctx, {
+          git,
+          trivy: commands.trivy,
+          opengrep: commands.opengrep,
+          versions,
+          rules: rules.index,
+          reposDir: config.reposDir,
+          maxOutputBytes: config.maxOutputBytes,
+          maxCopyBytes: config.maxCopyBytes,
+          baseEnv: process.env,
+        }),
+      image: (request, ctx) => runImageJob(request, ctx, { registry, syft: commands.syft, versions, maxOutputBytes: config.maxOutputBytes, baseEnv: process.env }),
       secrets: (request, ctx) =>
         runSecretsJob(request, ctx, {
           git,
@@ -95,7 +112,7 @@ async function main(): Promise<void> {
     jobs,
     osv: { status: () => store.status(), refresh },
     tools: () => versions.all(),
-    rules: () => ({ code: rules.index.info("code") }),
+    rules: () => ({ code: rules.index.info("code"), compose: rules.index.info("compose") }),
     secretKey: () => secretKeyStatus(config.secretKeyPath),
     maxRequestBytes: config.maxRequestBytes,
   });

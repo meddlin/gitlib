@@ -140,12 +140,12 @@ set. The design, including the coding-agent hand-off still to come behind the sa
 ## Application security (appsec)
 
 gitlib is growing an application security capability, behind its own switch, **off by default** and independent of
-the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies,
-for secrets committed in their history and for security flaws in their code: a **Security** link in the top bar opens
-the `/security` page, and each repository's page has a **Security** tab (see [Scanning](#scanning),
-[Secrets](#secrets) and [Code scanning](#code-scanning) below). With it off none of these exist (`/security` is not
-found), appsec server functions answer 404, no scan is scheduled and the scan runner is sent nothing. Turn it on in any
-of these places; the first one that is set wins:
+the AI switch. With it on, gitlib scans the repositories you watch for known vulnerabilities in their dependencies and
+base images, for secrets committed in their history and for security flaws in their code and configuration: a
+**Security** link in the top bar opens the `/security` page, and each repository's page has a **Security** tab (see
+[Scanning](#scanning), [Secrets](#secrets) and [Code scanning](#code-scanning) below). With it off none of these exist
+(`/security` is not found), appsec server functions answer 404, no scan is scheduled and the scan runner is sent
+nothing. Turn it on in any of these places; the first one that is set wins:
 
 1. `GITLIB_APPSEC_ENABLED=true` in the environment (`.env` in Docker). The Settings page then shows the switch locked.
 2. **Settings > Application security** in the web app. Saved on the server, and applied at once, without a restart.
@@ -159,7 +159,7 @@ of these places; the first one that is set wins:
 `gitlib appsec status` says whether appsec is on and which of these set it.
 
 **Scan runner.** Scanners run in their own container, `scan-runner` (Syft makes SBOMs, OSV-Scanner matches them
-against OSV's vulnerability databases, Gitleaks finds committed secrets, Opengrep scans code). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
+against OSV's vulnerability databases, Gitleaks finds committed secrets, Opengrep scans code, Trivy scans configuration). It only starts with the `appsec` Compose profile: `COMPOSE_PROFILES=appsec` in
 `.env`. With appsec on, **Settings > Application security** shows whether the web app can reach it, the scanner
 versions and how many OSV databases it has downloaded. With the profile on, `scripts/deploy.sh` rebuilds the runner
 with every deploy, and it warns when appsec is on but the runner isn't running. With appsec off the web app sends it
@@ -278,14 +278,46 @@ gitlib appsec rules list [--json]                      # rule aliases, and the r
 gitlib appsec rules alias <scanner> <rule> <old-rule> [--reason TEXT] [--withdraw]
 ```
 
+### Infrastructure and base images
+
+The same scans also check each commit's **configuration**: Dockerfiles, Kubernetes manifests, Helm charts, Terraform,
+CloudFormation, Azure ARM templates and Ansible, with [Trivy](https://github.com/aquasecurity/trivy)'s built-in checks
+(offline: they are the ones compiled into the pinned Trivy, and change only when it is upgraded), and **Compose files**,
+with a small set of checks written for gitlib (Trivy has none for Compose): a privileged service, the Docker socket or a
+sensitive host folder mounted, a host namespace shared, a dangerous capability added, seccomp or AppArmor turned off.
+
+- **Issues:** one per file, check and resource. The resource is what the check names (a Terraform resource such as
+  `aws_s3_bucket.logs`, a Compose service such as `web`); without one, the flagged lines (fingerprinted the way code
+  findings are), and for a check about the whole file (a Dockerfile with no `USER`), the file. Renamed files are
+  followed, as for code. Checks about secrets in configuration are left out: secret scanning finds those, and gitlib
+  must not keep a hash of the lines around a secret.
+- **Base images:** every image a Dockerfile's `FROM` names (not `scratch` or an earlier stage; build arguments with
+  defaults are filled in) is looked up on its registry and, unless gitlib already has it, pulled by its digest and
+  given an SBOM, which is matched like a commit's. Their vulnerabilities are **dependency issues** of the repository,
+  under the Dockerfile and the image without its tag (`Dockerfile FROM docker.io/library/node`), so moving to a newer
+  tag that still has the vulnerable package keeps the issue. A repository's Security tab lists each commit's base
+  images, what they resolved to and their SBOMs.
+- **Limits:** a tag is looked up at most once a day; an image digest is pulled once, ever; images over 1 GiB
+  (compressed) are looked up but not pulled; at most 10 lookups per scan. Only public images from public registries,
+  without a login: a private image shows as "needs a login". `GITLIB_SCAN_IMAGE_PLATFORM` (default `linux/amd64`) and
+  `GITLIB_SCAN_MAX_IMAGE_MB` (default 1024) change the platform and the limit. Nothing uses the Docker socket: the
+  runner talks to the registry itself.
+
+```bash
+gitlib appsec issues list <repo> --kind infrastructure   # only infrastructure issues
+gitlib appsec results <repo>                             # each tip and tag, with its base images
+```
+
 ### Issues and triage
 
-What scans find is sorted into **issues**, the things you triage: dependency issues, and code issues (see [Code
-scanning](#code-scanning)). A dependency issue is one vulnerable package in one manifest of one repository, keyed by the
-first advisory found for it: the same vulnerable package in two lockfiles is two issues, each triaged on its own, and
-upgrading to a version that is still vulnerable stays the same issue. An advisory reported later under another id of the
-same vulnerability (its GHSA, then its CVE) joins the issue it is an alias of. Every scan and daily re-match sorts what
-it found at its end; which issue each finding belongs to is recorded, so nothing is re-sorted behind your back.
+What scans find is sorted into **issues**, the things you triage: dependency issues (base images' included), code issues
+and infrastructure issues (see [Code scanning](#code-scanning) and [Infrastructure and base
+images](#infrastructure-and-base-images)). A dependency issue is one vulnerable package in one manifest of one
+repository, keyed by the first advisory found for it: the same vulnerable package in two lockfiles is two issues, each
+triaged on its own, and upgrading to a version that is still vulnerable stays the same issue. An advisory reported later
+under another id of the same vulnerability (its GHSA, then its CVE) joins the issue it is an alias of. Every scan and
+daily re-match sorts what it found at its end; which issue each finding belongs to is recorded, so nothing is re-sorted
+behind your back.
 
 - **Open** means at a watched repository's default-branch tip and not suppressed. An issue only at tags shows as
   **only in tags**; one at none of them any more, as **no longer found**, with its history kept.

@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { GitLibError } from "@gitlib/core";
 import { DEPENDENCIES_SCHEMA_SQL, PROJECT_COMPONENTS_SQL } from "../dependencies/schema.js";
 import { FINDINGS_SCHEMA_SQL } from "../findings/schema.js";
+import { IMAGES_SCHEMA_SQL } from "../images/schema.js";
 import { ISSUES_SCHEMA_SQL } from "../issues/schema.js";
 import { SCANNING_SCHEMA_SQL } from "../scanning/schema.js";
 import { SECRETS_SCHEMA_SQL } from "../secrets/schema.js";
@@ -277,6 +278,11 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
     version: 8,
     name: "code and infrastructure findings, rules and rule aliases (E9, E10)",
     sql: FINDINGS_SCHEMA_SQL,
+  },
+  {
+    version: 9,
+    name: "base images: Dockerfile FROMs, registry resolutions and image SBOMs (E10)",
+    sql: IMAGES_SCHEMA_SQL,
   },
 ];
 

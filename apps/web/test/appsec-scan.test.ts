@@ -54,6 +54,26 @@ class FakeRunner implements ScanRunner {
   async submit(request: JobRequest): Promise<{ jobId: string }> {
     this.submitted.push(request);
     const times = { startedAt: "2026-12-15T12:00:00.000Z", finishedAt: "2026-12-15T12:00:02.000Z" };
+    if (request.type === "infrastructure") {
+      this.results.set(request.jobId, {
+        jobId: request.jobId,
+        type: "infrastructure",
+        repo: request.repo,
+        commit: request.commit,
+        tools: [{ name: "trivy", version: "0.77.0" }],
+        rules: null,
+        findings: [],
+        baseImages: [],
+        unresolvedImages: [],
+        errors: {},
+        base: null,
+        renames: null,
+        skippedSymlinks: 0,
+        startedAt: "2026-12-15T12:00:00.000Z",
+        finishedAt: "2026-12-15T12:00:02.000Z",
+      });
+      return { jobId: request.jobId };
+    }
     if (request.type === "code") {
       this.results.set(request.jobId, {
         jobId: request.jobId,
@@ -224,9 +244,12 @@ describe("scanning from the web app", () => {
 
     // The tip and the tag, through the runner's repos folder; two commits with the same dependencies: one SBOM, matched once.
     expect(
-      runner.submitted.filter((request) => request.type !== "code").map((request) => (request.type === "match" ? "match" : `${request.type} ${request.repo.path}`)),
+      runner.submitted.flatMap((request) =>
+        request.type === "match" ? ["match"] : request.type === "sbom" || request.type === "secrets" ? [`${request.type} ${request.repo.path}`] : [],
+      ),
     ).toEqual(["sbom widget", "sbom widget", "match", "secrets widget"]);
     expect(runner.submitted.filter((request) => request.type === "code")).toHaveLength(2);
+    expect(runner.submitted.filter((request) => request.type === "infrastructure")).toHaveLength(2);
 
     const overview = buildSecurityOverview(app);
     expect(overview.schedule.scanNow).toBeNull();
@@ -310,7 +333,7 @@ describe("scanning from the web app", () => {
     expect(tab.codeIssues).toMatchObject({ kind: "code", unsorted: 0 });
     const issue = tab.codeIssues!.issues[0]!;
     expect(issue).toMatchObject({ title: "Eval injection", severity: { level: "high" }, file: "src/app.js", state: "open", tip: true, tags: ["v1.0"] });
-    expect(tab.attempts.map((attempt) => attempt.scanner).sort()).toEqual(["code", "code", "sbom", "sbom"]);
+    expect(tab.attempts.map((attempt) => attempt.scanner).sort()).toEqual(["code", "code", "infrastructure", "infrastructure", "sbom", "sbom"]);
 
     const overview = buildSecurityOverview(app);
     expect(overview.issues.kinds.map((kind) => [kind.kind, kind.total])).toEqual([

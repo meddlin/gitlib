@@ -11,6 +11,12 @@ import {
   type CodeResult,
   type CycloneDxDocument,
   type FindingSeverity,
+  type BaseImage,
+  type ImageOutcome,
+  type ImageResult,
+  type InfrastructureFinding,
+  type InfrastructureResult,
+  type UnresolvedImage,
   type HealthResponse,
   type JobEvent,
   type JobResult,
@@ -235,6 +241,137 @@ function parseCodeResult(value: Record<string, unknown>): CodeResult | null {
   return { jobId, type: "code", repo: { path: repo.path }, commit, tool, rules, findings, errors, base, renames, skippedSymlinks, startedAt, finishedAt };
 }
 
+const lineOrNull = (value: unknown): number | null | undefined => (value === null ? null : isLine(value) ? value : undefined);
+
+function parseInfrastructureFinding(value: unknown): InfrastructureFinding | null {
+  if (!isRecord(value)) return null;
+  const { scanner, rule, title, severity, type, file } = value;
+  const ruleAliases = strings(value.ruleAliases);
+  const references = strings(value.references);
+  const description = stringOrNull(value.description);
+  const resource = stringOrNull(value.resource);
+  const startLine = lineOrNull(value.startLine);
+  const endLine = lineOrNull(value.endLine);
+  const fingerprint = value.fingerprint === null ? null : isSha256(value.fingerprint) ? value.fingerprint : undefined;
+  if (
+    !isString(scanner) ||
+    scanner === "" ||
+    !isString(rule) ||
+    rule === "" ||
+    !isString(title) ||
+    !FINDING_SEVERITIES.includes(severity as FindingSeverity) ||
+    !isString(type) ||
+    !isRepoFile(file) ||
+    !ruleAliases ||
+    !references ||
+    description === undefined ||
+    resource === undefined ||
+    resource === "" ||
+    startLine === undefined ||
+    endLine === undefined ||
+    fingerprint === undefined
+  ) {
+    return null;
+  }
+  return { scanner, rule, ruleAliases, title, description, severity: severity as FindingSeverity, type, file, resource, startLine, endLine, fingerprint, references };
+}
+
+const IMAGE = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?(\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+$/;
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+function parseBaseImage(value: unknown): BaseImage | null {
+  if (!isRecord(value)) return null;
+  const { file, line, stage, image, final } = value;
+  const alias = stringOrNull(value.alias);
+  const tag = stringOrNull(value.tag);
+  const digest = value.digest === null ? null : isString(value.digest) && DIGEST.test(value.digest) ? value.digest : undefined;
+  const platform = stringOrNull(value.platform);
+  if (!isRepoFile(file) || !isLine(line) || !isCount(stage) || !isString(image) || !IMAGE.test(image) || typeof final !== "boolean") return null;
+  if (alias === undefined || tag === undefined || digest === undefined || platform === undefined || (tag === null && digest === null)) return null;
+  return { file, line, stage, alias, image, tag, digest, platform, final };
+}
+
+function parseUnresolvedImage(value: unknown): UnresolvedImage | null {
+  return isRecord(value) && isRepoFile(value.file) && isLine(value.line) && isString(value.reason) ? { file: value.file, line: value.line, reason: value.reason } : null;
+}
+
+function parseInfrastructureResult(value: Record<string, unknown>): InfrastructureResult | null {
+  const { jobId, repo, commit, skippedSymlinks, startedAt, finishedAt } = value;
+  const tools = each(value.tools, parseTool);
+  const rules = value.rules === null || value.rules === undefined ? null : parseRulesInfo(value.rules);
+  const findings = each(value.findings, parseInfrastructureFinding);
+  const baseImages = each(value.baseImages, parseBaseImage);
+  const unresolvedImages = each(value.unresolvedImages, parseUnresolvedImage);
+  const errors = parseErrorCounts(value.errors);
+  const base = value.base === null || value.base === undefined ? null : isCommitId(value.base) ? value.base : undefined;
+  const renames = value.renames === null || value.renames === undefined ? null : each(value.renames, parseRename);
+  if (
+    !isString(jobId) ||
+    !isRecord(repo) ||
+    !isString(repo.path) ||
+    !isCommitId(commit) ||
+    !tools ||
+    (value.rules !== null && value.rules !== undefined && !rules) ||
+    !findings ||
+    !baseImages ||
+    !unresolvedImages ||
+    !errors ||
+    base === undefined ||
+    (value.renames !== null && value.renames !== undefined && renames === null) ||
+    !isCount(skippedSymlinks) ||
+    !isString(startedAt) ||
+    !isString(finishedAt)
+  ) {
+    return null;
+  }
+  return {
+    jobId,
+    type: "infrastructure",
+    repo: { path: repo.path },
+    commit,
+    tools,
+    rules,
+    findings,
+    baseImages,
+    unresolvedImages,
+    errors,
+    base,
+    renames,
+    skippedSymlinks,
+    startedAt,
+    finishedAt,
+  };
+}
+
+const IMAGE_OUTCOMES: readonly ImageOutcome[] = ["sbom", "known", "too-large"];
+
+function parseImageResult(value: Record<string, unknown>): ImageResult | null {
+  const { jobId, image, reference, platform, digest, sizeBytes, outcome, startedAt, finishedAt } = value;
+  const indexDigest = value.indexDigest === null ? null : isString(value.indexDigest) && DIGEST.test(value.indexDigest) ? value.indexDigest : undefined;
+  const tool = value.tool === null ? null : parseTool(value.tool);
+  const sbom = value.sbom === null ? null : parseCycloneDx(value.sbom);
+  if (
+    !isString(jobId) ||
+    !isString(image) ||
+    !IMAGE.test(image) ||
+    !isString(reference) ||
+    !isString(platform) ||
+    !isString(digest) ||
+    !DIGEST.test(digest) ||
+    indexDigest === undefined ||
+    !isCount(sizeBytes) ||
+    !IMAGE_OUTCOMES.includes(outcome as ImageOutcome) ||
+    (value.tool !== null && !tool) ||
+    (value.sbom !== null && !sbom) ||
+    (outcome === "sbom") !== (sbom !== null) ||
+    !isString(startedAt) ||
+    !isString(finishedAt)
+  ) {
+    return null;
+  }
+  return { jobId, type: "image", image, reference, platform, digest, indexDigest, sizeBytes, outcome: outcome as ImageOutcome, tool, sbom, startedAt, finishedAt };
+}
+
 const isHex = (value: unknown, length: number): value is string => isString(value) && value.length === length && /^[0-9a-f]+$/.test(value);
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
@@ -297,6 +434,8 @@ export function parseJobResult(value: unknown): JobResult | null {
   if (value.type === "sbom") return parseSbomResult(value);
   if (value.type === "match") return parseMatchResult(value);
   if (value.type === "code") return parseCodeResult(value);
+  if (value.type === "infrastructure") return parseInfrastructureResult(value);
+  if (value.type === "image") return parseImageResult(value);
   if (value.type === "secrets") return parseSecretsResult(value);
   return null;
 }
@@ -367,6 +506,11 @@ export function parseHealth(value: unknown): HealthResponse | null {
   // Tools and rules runners built before code scanning do not report.
   const opengrep = stringOrNull(value.tools.opengrep);
   if (opengrep !== undefined) health.tools.opengrep = opengrep;
-  if (isRecord(value.rules)) health.rules = { code: value.rules.code === null ? null : parseRulesInfo(value.rules.code) };
+  const trivy = stringOrNull(value.tools.trivy);
+  if (trivy !== undefined) health.tools.trivy = trivy;
+  if (isRecord(value.rules)) {
+    health.rules = { code: value.rules.code === null ? null : parseRulesInfo(value.rules.code) };
+    if (value.rules.compose !== undefined) health.rules.compose = value.rules.compose === null ? null : parseRulesInfo(value.rules.compose);
+  }
   return health;
 }

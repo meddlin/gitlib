@@ -10,6 +10,7 @@ export interface ToolCommands {
   syft: string[];
   osvScanner: string[];
   opengrep: string[];
+  trivy: string[];
   gitleaks: string[];
 }
 
@@ -62,6 +63,16 @@ export class ToolVersions {
     });
   }
 
+  /** "0.77.0", from `trivy --version` ("Version: 0.77.0"). */
+  trivy(signal: AbortSignal): Promise<string> {
+    return this.cached("trivy", async () => {
+      const out = await this.run("trivy", this.commands.trivy, ["--version"], signal);
+      const version = /Version:\s*(\S+)/.exec(out)?.[1];
+      if (!version) throw new Error(`trivy --version printed no version: ${out.slice(0, 200)}`);
+      return version;
+    });
+  }
+
   gitVersion(signal: AbortSignal): Promise<string> {
     return this.cached("git", () => this.git.version(signal));
   }
@@ -69,14 +80,15 @@ export class ToolVersions {
   /** For /health: each version, or null for a tool that cannot be run. */
   async all(): Promise<HealthResponse["tools"]> {
     const signal = AbortSignal.timeout(30_000);
-    const [git, syft, osvScanner, gitleaks, opengrep] = await Promise.all([
+    const [git, syft, osvScanner, gitleaks, opengrep, trivy] = await Promise.all([
       this.gitVersion(signal).catch(() => null),
       this.syft(signal).catch(() => null),
       this.osvScanner(signal).catch(() => null),
       this.gitleaks(signal).catch(() => null),
       this.opengrep(signal).catch(() => null),
+      this.trivy(signal).catch(() => null),
     ]);
-    return { git, syft, osvScanner, gitleaks, opengrep };
+    return { git, syft, osvScanner, gitleaks, opengrep, trivy };
   }
 
   /** The binaries do not change while the container runs; a failed lookup is retried next time. */

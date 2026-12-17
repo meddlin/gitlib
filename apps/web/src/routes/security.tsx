@@ -25,8 +25,9 @@ function Security() {
         <SecuritySubnav />
         <h1 className="text-2xl font-semibold tracking-tight">Security</h1>
         <p className="text-sm text-muted-foreground">
-          Dependency and code issues in the repositories you watch, from an SBOM and a code scan of each default-branch tip and tag, the secrets
-          committed in their history, and what you decided about them.
+          Dependency, code and infrastructure issues in the repositories you watch, from an SBOM, a code scan and a configuration scan of each
+          default-branch tip and tag (and an SBOM of each base image their Dockerfiles name), the secrets committed in their history, and what
+          you decided about them.
         </p>
       </header>
       <SecurityOverview />

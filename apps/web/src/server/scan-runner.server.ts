@@ -13,11 +13,14 @@ export interface ScanRunnerStatusView {
   error: string | null;
   /**
    * Each tool's version, or null when it could not be run. Null when the runner was not reached. `gitleaks` is missing
-   * from a runner built before secret scanning, `opengrep` from one built before code scanning.
+   * from a runner built before secret scanning, `opengrep` from one built before code scanning, `trivy` from one built
+   * before infrastructure scanning.
    */
-  tools: { git: string | null; syft: string | null; osvScanner: string | null; gitleaks?: string | null; opengrep?: string | null } | null;
-  /** The rules code scans run with, e.g. "gitlab-sast-rules v2.10.3 (386 rules)"; null when the runner has none. */
+  tools: { git: string | null; syft: string | null; osvScanner: string | null; gitleaks?: string | null; opengrep?: string | null; trivy?: string | null } | null;
+  /** The rules code scans run with, e.g. "gitlab-sast-rules v2.10.3 (413 rules)"; null when the runner has none. */
   codeRules?: string | null;
+  /** gitlib's Compose rules, e.g. "gitlib-compose-rules 1 (6 rules)"; null when the runner has none. */
+  composeRules?: string | null;
   /**
    * The secret-hashing key: the id of gitlib's (null before the first secret scan makes one) and of the one the runner
    * reads (null when it reads none). Null when the runner was not reached or predates secret scanning.
@@ -98,5 +101,8 @@ export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: 
     queued: health.queued,
     problems,
     ...(health.rules ? { codeRules: health.rules.code ? `${health.rules.code.name} ${health.rules.code.version} (${health.rules.code.count} rules)` : null } : {}),
+    ...(health.rules?.compose !== undefined
+      ? { composeRules: health.rules.compose ? `${health.rules.compose.name} ${health.rules.compose.version} (${health.rules.compose.count} rules)` : null }
+      : {}),
   };
 }

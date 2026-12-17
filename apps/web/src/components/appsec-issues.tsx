@@ -495,7 +495,7 @@ export function OpenIssues({ overview }: { overview: AllIssuesOverview }) {
         </table>
       ) : null}
       {entries.length === 0 ? (
-        <p className="border-y py-6 text-center text-sm text-muted-foreground">No open dependency or code issues at any watched default-branch tip.</p>
+        <p className="border-y py-6 text-center text-sm text-muted-foreground">No open dependency, code or infrastructure issues at any watched default-branch tip.</p>
       ) : (
         <ul className="divide-y border-y" aria-label="Open issues">
           {entries.map(({ kind, issue }) => (

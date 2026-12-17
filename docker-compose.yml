@@ -25,6 +25,9 @@ x-gitlib-env: &gitlib-env
   GITLIB_APPSEC_ENABLED: ${GITLIB_APPSEC_ENABLED:-}
   # Optional: where web reaches the scan runner (blank = http://scan-runner:4200, the service below on this network).
   GITLIB_SCAN_RUNNER_URL: ${GITLIB_SCAN_RUNNER_URL:-}
+  # Optional: base images' platform and size limit (blank = linux/amd64 and 1024 MB; see .env.example).
+  GITLIB_SCAN_IMAGE_PLATFORM: ${GITLIB_SCAN_IMAGE_PLATFORM:-}
+  GITLIB_SCAN_MAX_IMAGE_MB: ${GITLIB_SCAN_MAX_IMAGE_MB:-}
   # Optional: the Ollama server behind the Ask panel (blank = http://127.0.0.1:11434, which is this container).
   GITLIB_OLLAMA_HOST: ${GITLIB_OLLAMA_HOST:-}
   GITLIB_OLLAMA_MODEL: ${GITLIB_OLLAMA_MODEL:-}
@@ -145,9 +148,10 @@ services:
       # One clone per job, deleted when the job ends.
       - agent-scratch:/scratch
 
-  # Runs the appsec scanners: Syft makes an SBOM of a clean copy of one commit, OSV-Scanner matches SBOMs against OSV
-  # database snapshots the runner keeps, and Gitleaks looks for committed secrets, which the runner hashes before
-  # answering (see docs/runbook.md, "Appsec scan runner" and "Secret scanning"). Only started with the appsec
+  # Runs the appsec scanners: Syft makes an SBOM of a clean copy of one commit (or of a base image, pulled from its
+  # public registry with Syft's own client), OSV-Scanner matches SBOMs against OSV database snapshots the runner keeps,
+  # Gitleaks looks for committed secrets, which the runner hashes before answering, Opengrep scans code and Trivy
+  # configuration (see docs/runbook.md, "Appsec scan runner" and "Secret scanning"). Only started with the appsec
   # profile: COMPOSE_PROFILES=appsec in .env. Like agent-worker it publishes no port; only `web` talks to it, over the
   # Compose network, at http://scan-runner:4200. It sees the repositories read-only, has none of gitlib's tokens and no
   # Docker socket, and runs as an unprivileged user with every capability dropped and a read-only root filesystem.

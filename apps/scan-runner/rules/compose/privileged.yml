@@ -1,0 +1,25 @@
+rules:
+  - id: gitlib-compose-privileged
+    languages: [yaml]
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+            $SERVICE:
+              ...
+              privileged: $VALUE
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: '^["'']?(?i:true)["'']?$'
+      - focus-metavariable: $VALUE
+    message: The service runs privileged, with every capability and access to the host's devices.
+    severity: ERROR
+    metadata:
+      shortDescription: "A Compose service runs privileged"
+      cwe: "CWE-250: Execution with Unnecessary Privileges"
+      category: "security"
+      security-severity: "High"
+      references:
+        - https://docs.docker.com/reference/compose-file/services/#privileged

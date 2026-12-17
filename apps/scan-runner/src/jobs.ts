@@ -9,6 +9,10 @@ import type {
   CodeJobRequest,
   CodeResult,
   DoneEvent,
+  ImageJobRequest,
+  ImageResult,
+  InfrastructureJobRequest,
+  InfrastructureResult,
   JobEvent,
   JobRequest,
   JobResult,
@@ -36,6 +40,8 @@ export interface JobHandlers {
   sbom(request: SbomJobRequest, ctx: JobContext): Promise<SbomResult>;
   match(request: MatchJobRequest, ctx: JobContext): Promise<MatchResult>;
   code(request: CodeJobRequest, ctx: JobContext): Promise<CodeResult>;
+  infrastructure(request: InfrastructureJobRequest, ctx: JobContext): Promise<InfrastructureResult>;
+  image(request: ImageJobRequest, ctx: JobContext): Promise<ImageResult>;
   secrets(request: SecretsJobRequest, ctx: JobContext): Promise<SecretsResult>;
 }
 
@@ -216,14 +222,7 @@ export class JobQueue {
       await rm(jobDir, { recursive: true, force: true });
       await mkdir(jobDir, { recursive: true, mode: 0o700 });
       const ctx: JobContext = { jobDir, signal, log: (text) => this.log(job, text) };
-      const work: Promise<JobResult> =
-        request.type === "sbom"
-          ? this.opts.handlers.sbom(request, ctx)
-          : request.type === "match"
-            ? this.opts.handlers.match(request, ctx)
-            : request.type === "code"
-              ? this.opts.handlers.code(request, ctx)
-              : this.opts.handlers.secrets(request, ctx);
+      const work: Promise<JobResult> = this.handle(request, ctx);
       const result = await this.untilStopped(work, signal);
       if (signal.aborted) throw new Stopped();
       await writeFile(this.resultPath(request.jobId), JSON.stringify(result), { mode: 0o600 });
@@ -243,6 +242,24 @@ export class JobQueue {
       this.log(job, `Could not delete the job's directory: ${describe(error)}`);
     }
     this.finish(job, outcome);
+  }
+
+  private handle(request: JobRequest, ctx: JobContext): Promise<JobResult> {
+    const { handlers } = this.opts;
+    switch (request.type) {
+      case "sbom":
+        return handlers.sbom(request, ctx);
+      case "match":
+        return handlers.match(request, ctx);
+      case "code":
+        return handlers.code(request, ctx);
+      case "infrastructure":
+        return handlers.infrastructure(request, ctx);
+      case "image":
+        return handlers.image(request, ctx);
+      case "secrets":
+        return handlers.secrets(request, ctx);
+    }
   }
 
   /** The handler's result, or, once the job is stopped, a Stopped error after a grace period. */

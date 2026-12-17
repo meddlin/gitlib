@@ -1,6 +1,8 @@
 import type {
   CodeResult,
   HealthResponse,
+  ImageResult,
+  InfrastructureResult,
   JobEvent,
   JobRequest,
   JobResult,
@@ -84,6 +86,43 @@ export function secretsResult(request: SecretsJobRequest, findings: SecretFindin
   };
 }
 
+export const INFRA_RESULT: InfrastructureResult = {
+  jobId: "infra-1",
+  type: "infrastructure",
+  repo: { path: "octo/demo" },
+  commit: COMMIT,
+  tools: [
+    { name: "trivy", version: "0.77.0" },
+    { name: "opengrep", version: "2.1.0" },
+  ],
+  rules: { name: "gitlib-compose-rules", version: "1", commit: null, count: 6 },
+  findings: [],
+  baseImages: [],
+  unresolvedImages: [],
+  errors: {},
+  base: null,
+  renames: null,
+  skippedSymlinks: 0,
+  startedAt: "2026-12-14T12:00:04.000Z",
+  finishedAt: "2026-12-14T12:00:05.000Z",
+};
+
+export const IMAGE_RESULT: ImageResult = {
+  jobId: "image-1",
+  type: "image",
+  image: "docker.io/library/node",
+  reference: "24-slim",
+  platform: "linux/amd64",
+  digest: `sha256:${"1".repeat(64)}`,
+  indexDigest: `sha256:${"2".repeat(64)}`,
+  sizeBytes: 80_000_000,
+  outcome: "known",
+  tool: null,
+  sbom: null,
+  startedAt: "2026-12-14T12:00:06.000Z",
+  finishedAt: "2026-12-14T12:00:07.000Z",
+};
+
 export const OSV_STATUS: OsvStatus = {
   refreshHours: 24,
   refreshing: false,
@@ -96,9 +135,9 @@ export const OSV_STATUS: OsvStatus = {
 export const HEALTH: HealthResponse = {
   running: null,
   queued: 0,
-  tools: { git: "2.39.5", syft: "1.57.2", osvScanner: "2.7.1", gitleaks: "8.30.1", opengrep: "2.1.0" },
+  tools: { git: "2.39.5", syft: "1.57.2", osvScanner: "2.7.1", gitleaks: "8.30.1", opengrep: "2.1.0", trivy: "0.77.0" },
   osv: OSV_STATUS,
-  rules: { code: CODE_RESULT.rules },
+  rules: { code: CODE_RESULT.rules, compose: INFRA_RESULT.rules },
   secretKey: { id: null, error: "The secret-hashing key is not at /appsec-key/secret-hash.key." },
 };
 
@@ -142,9 +181,13 @@ export class FakeScanRunner implements ScanRunner {
         ? { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit }
         : request.type === "code"
           ? { ...CODE_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit }
-          : request.type === "secrets"
-            ? secretsResult(request)
-          : { ...MATCH_RESULT, jobId: request.jobId };
+          : request.type === "infrastructure"
+            ? { ...INFRA_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit }
+            : request.type === "image"
+              ? { ...IMAGE_RESULT, jobId: request.jobId, image: request.image, reference: request.reference, platform: request.platform }
+              : request.type === "secrets"
+                ? secretsResult(request)
+                : { ...MATCH_RESULT, jobId: request.jobId };
     const script = this.scripts.get(request.jobId) ?? this.scriptFor?.(request) ?? {};
     this.jobs.set(request.jobId, {
       request,

@@ -1,0 +1,29 @@
+rules:
+  - id: gitlib-compose-host-namespace
+    languages: [yaml]
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+            $SERVICE:
+              ...
+              $KEY: $VALUE
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: '^(network_mode|pid|ipc|userns_mode|uts)$'
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: '^["'']?host["'']?$'
+      - focus-metavariable: $VALUE
+    message: The service shares one of the host's namespaces (network, processes, IPC, users or hostname), so it is less isolated from the host.
+    severity: WARNING
+    metadata:
+      shortDescription: "A Compose service shares a host namespace"
+      cwe: "CWE-653: Improper Isolation or Compartmentalization"
+      category: "security"
+      security-severity: "Medium"
+      references:
+        - https://docs.docker.com/reference/compose-file/services/#network_mode
+        - https://docs.docker.com/reference/compose-file/services/#pid

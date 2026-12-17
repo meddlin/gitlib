@@ -13,6 +13,7 @@ import { copyLineages, readerOf, watchedCopies } from "../identities/read.js";
 import type { ScanRunner } from "../scan-runner/client.js";
 import { latestMatchAttempts, recordedRun, sbomsOfCommits, type ScanTrigger } from "./attempts.js";
 import type { IssueSyncSummary } from "../issues/sorting.js";
+import { imageSbomsAtCurrentRefs } from "../images/scan.js";
 import { MATCH_JOB_ACTOR, refTargets, SCAN_LEASE_TTL_MS, sortIssuesAfterPass } from "./scan.js";
 
 export const REMATCH_ACTOR: Actor = "job:rematch";
@@ -28,12 +29,12 @@ export const REMATCH_BATCH_MS = 18 * 60 * 60_000;
 /** The run was refused because another re-match holds the lease. */
 export class RematchBusyError extends GitLibError {}
 
-/** Every stored SBOM at a watched copy's default-branch tip or a tag now, by content hash. */
+/** Every stored SBOM at a watched copy's default-branch tip or a tag now, and of the base images they name, by content hash. */
 export function sbomsAtCurrentRefs(db: AppsecDatabase): string[] {
   const read = readerOf(db);
   const lineages = copyLineages(read);
   const commits = [...watchedCopies(read).keys()].filter((copy) => lineages.has(copy)).flatMap((copy) => refTargets(read, copy).map((target) => target.commit));
-  return [...new Set([...sbomsOfCommits(db, commits).values()].map((observation) => observation.sbom))].sort();
+  return [...new Set([...[...sbomsOfCommits(db, commits).values()].map((observation) => observation.sbom), ...imageSbomsAtCurrentRefs(db)])].sort();
 }
 
 /** The SBOMs at current refs whose newest match attempt started more than `olderThanMs` ago, or never. */

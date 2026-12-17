@@ -2,8 +2,8 @@
 
 Status: **decided** (2026-12-10): the identity scheme below and the four decisions under "Decisions". Repositories,
 copies, refs and releases are built (E3, see "As built"), and so are dependency issues (E5 step 5, see "As built
-(dependency issues)"), secret issues (E8, see "As built (secrets)") and code issues (E9, see "As built (code
-issues)").
+(dependency issues)"), secret issues (E8, see "As built (secrets)"), code issues (E9, see "As built (code issues)")
+and infrastructure issues and base images (E10, see "As built (infrastructure issues and base images)").
 Companion to `docs/appsec-time-model.md`, which needs stable keys for every fact, and to the proposed appsec decision
 in `docs/appsec-platform.md`.
 
@@ -161,7 +161,8 @@ Made by the owner on 2026-12-10.
 1. **The HMAC key for secrets:** where it lives (the app home, outside `appsec.db`), whether `backup.ts` includes it
    (without it, secrets found after a restore cannot be matched to earlier ones), and how it is rotated.
 2. **The fallback fingerprint for code findings:** answered by E9 (owner, 2026-12-17): see "As built (code issues)".
-3. **Container images and infrastructure-as-code findings:** their issue keys, once those scanners are chosen.
+3. **Container images and infrastructure-as-code findings:** answered by E10 (owner, 2026-12-17): see "As built
+   (infrastructure issues and base images)".
 4. **Following a local copy across moves:** answered by E3: planning's matching moved into a shared helper,
    `matchMovedRepos` in `@gitlib/core` (`GitLibApp.followMovedRepos`), which both use. See "As built".
 
@@ -271,3 +272,21 @@ LGPL-3.0 parts only). Built in `packages/appsec/src/findings` and `apps/scan-run
   dependency occurrences.
 - **Secrets stay out:** rules about hard-coded secrets (CWE-798, CWE-259, CWE-321) are left out of the image and
   dropped by the runner if one slips through, so no secret's surrounding lines go into a fingerprint.
+
+## As built (infrastructure issues and base images: E10)
+
+Decided by the owner on 2026-12-17, with the scanner (Trivy by digest, offline, plus gitlib's own Compose rules):
+
+- **Infrastructure issue key:** lineage + file (as first seen) + check + resource: `SHA-256("gitlib-issue-v1",
+  ["infrastructure", lineage, file, rule, anchor])`. The anchor is the resource the scanner names (Trivy's
+  `CauseMetadata.Resource`, a Terraform resource such as `aws_s3_bucket.logs`; the Compose service a gitlib rule
+  matched in), else `lines:` + the fingerprint of the flagged lines (as for code), else "" (a check about the whole
+  file, such as a Dockerfile with no `USER`). Renames and rule aliases are followed as for code.
+- **Kubernetes manifests** have no resource from Trivy (0.77.0 leaves `Resource` empty for them), so their checks are
+  anchored to the container's lines: a change inside the container's block (a new image tag) makes a new issue.
+- **Base images:** a vulnerability in a base image is a dependency issue keyed by lineage + `<Dockerfile> FROM <image
+  without tag or digest>` (the manifest) + package + first advisory, so moving to a newer tag of the same image keeps
+  the issue while the package stays vulnerable. Image names are normalised as Docker does (`node` is
+  `docker.io/library/node`).
+- **An image is identified by its platform manifest digest** (`sha256:…`), as OCI does: one SBOM per digest
+  (`image_sboms`). Which digest a tag means is a recorded, dated fact (`image_resolutions`).

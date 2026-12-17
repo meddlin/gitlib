@@ -18,6 +18,7 @@ import { copyLineages, readerOf, watchedCopies } from "../identities/read.js";
 import { sbomsOfCommits } from "../scanning/attempts.js";
 import { refTargets } from "../scanning/scan.js";
 import { dependencyIssueKey, fallbackPackage, manifestOf, occurrenceKey, type DependencyIssueParts } from "./keys.js";
+import { imageManifest, imagesAtCommits } from "../images/store.js";
 
 /** One package of an SBOM affected by one advisory, within one lineage. */
 export interface DependencyOccurrence {
@@ -61,12 +62,17 @@ function componentIndex(components: readonly SbomComponent[]): Map<string, SbomC
   return index;
 }
 
-/** The occurrences a match run's findings make in an SBOM of `lineage`. Pure. */
+/**
+ * The occurrences a match run's findings make in an SBOM of `lineage`. Pure. With `image`, the SBOM is of a base image
+ * that Dockerfile `image.file` names (E10): every occurrence's manifest is the Dockerfile and the image (so upgrading the
+ * image's tag keeps the issue), and its key says so, so two Dockerfiles naming one image are two issues.
+ */
 export function dependencyOccurrences(
   lineage: string,
   sbom: string,
   components: readonly SbomComponent[],
   findings: readonly MatchFinding[],
+  image?: { file: string; image: string },
 ): DependencyOccurrence[] {
   const index = componentIndex(components);
   const byPurl = new Map<string, SbomComponent[]>();
@@ -89,15 +95,11 @@ export function dependencyOccurrences(
           }))
         : [{ position: null, manifest: "", package: fallbackPackage(finding.ecosystem, finding.packageName), purl: finding.purl, licenses: [] }];
     for (const place of places) {
-      const key = occurrenceKey("dependency", lineage, [
-        sbom,
-        place.position,
-        finding.advisoryId,
-        finding.ecosystem,
-        finding.packageName,
-        finding.packageVersion,
-      ]);
-      const parts: DependencyIssueParts = { manifest: place.manifest, package: place.package, advisory: finding.advisoryId };
+      const own = [sbom, place.position, finding.advisoryId, finding.ecosystem, finding.packageName, finding.packageVersion];
+      // Never change what a key hashes: commits' occurrences keep the form they have always had.
+      const key = occurrenceKey("dependency", lineage, image ? ["image", image.file, image.image, ...own] : own);
+      const manifest = image ? imageManifest(image.file, image.image) : place.manifest;
+      const parts: DependencyIssueParts = { manifest, package: place.package, advisory: finding.advisoryId };
       out.set(key, {
         key,
         lineage,
@@ -146,23 +148,37 @@ export function currentDependencyOccurrences(db: AppsecDatabase, options: { copi
     const lineage = lineages.get(copy);
     if (!lineage) continue;
     const targets = refTargets(read, copy);
-    const observations = sbomsOfCommits(db, targets.map((target) => target.commit));
-    for (const target of targets) {
-      const sbom = observations.get(target.commit)?.sbom;
-      if (!sbom) continue;
+    const commits = targets.map((target) => target.commit);
+    const observations = sbomsOfCommits(db, commits);
+    const images = imagesAtCommits(db, commits);
+    const contentOf = (sbom: string) => {
       if (!perSbom.has(sbom)) {
         const match = latestMatch(db, sbom);
         perSbom.set(sbom, match && match.findings.length > 0 ? { components: getSbomComponents(db, sbom), findings: match.findings } : null);
       }
-      const content = perSbom.get(sbom);
-      if (!content) continue;
-      const madeKey = `${lineage.lineage_root}\u0000${sbom}`;
-      if (!made.has(madeKey)) made.set(madeKey, dependencyOccurrences(lineage.lineage_root, sbom, content.components, content.findings));
+      return perSbom.get(sbom) ?? null;
+    };
+    for (const target of targets) {
       const place: OccurrencePlace = { copy, commit: target.commit, refs: target.refs, tip: target.refs.includes(lineage.default_branch) };
-      for (const occurrence of made.get(madeKey)!) {
-        const entry = out.get(occurrence.key) ?? { ...occurrence, places: [] };
-        entry.places.push(place);
-        out.set(occurrence.key, entry);
+      const add = (madeKey: string, make: () => DependencyOccurrence[]) => {
+        if (!made.has(madeKey)) made.set(madeKey, make());
+        for (const occurrence of made.get(madeKey)!) {
+          const entry = out.get(occurrence.key) ?? { ...occurrence, places: [] };
+          if (!entry.places.some((known) => known.copy === place.copy && known.commit === place.commit)) entry.places.push(place);
+          out.set(occurrence.key, entry);
+        }
+      };
+      const sbom = observations.get(target.commit)?.sbom;
+      const content = sbom ? contentOf(sbom) : null;
+      if (sbom && content) add(`${lineage.lineage_root}\u0000${sbom}`, () => dependencyOccurrences(lineage.lineage_root, sbom, content.components, content.findings));
+      // The base images its Dockerfiles name (E10): their SBOMs' findings, as occurrences of this commit.
+      for (const image of images.get(target.commit)?.images ?? []) {
+        const imageSbom = image.sbom?.sbom;
+        const found = imageSbom ? contentOf(imageSbom) : null;
+        if (!imageSbom || !found) continue;
+        add(`${lineage.lineage_root}\u0000${imageSbom}\u0000${image.file}\u0000${image.image}`, () =>
+          dependencyOccurrences(lineage.lineage_root, imageSbom, found.components, found.findings, { file: image.file, image: image.image }),
+        );
       }
     }
   }
