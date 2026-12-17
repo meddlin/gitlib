@@ -1,6 +1,13 @@
 import {
   clientActor,
   copyIssues,
+  copySecrets,
+  secretOverview,
+  setRotation,
+  type CopySecrets,
+  type RotationStatus,
+  type RotationWritten,
+  type SecretOverview,
   correctAliases,
   issueOverview,
   mergeIssue,
@@ -66,6 +73,16 @@ export function buildCopyIssues(ctx: IdentityContext, copy: string, app: GitLibA
   return issues;
 }
 
+/** The secrets committed in a watched copy's history, for its Security tab. */
+export function buildCopySecrets(ctx: IdentityContext, copy: string): CopySecrets {
+  return copySecrets(ctx, copy);
+}
+
+/** Secrets across the watched repositories, for the Security page. */
+export function buildSecretOverview(ctx: IdentityContext): SecretOverview {
+  return secretOverview(ctx);
+}
+
 /** Open issues across the watched repositories, for the Security page. */
 export function buildIssueOverview(ctx: IdentityContext, app: GitLibApp = getApp()): IssueOverview {
   const overview = issueOverview(ctx);
@@ -114,6 +131,19 @@ export function unmergeFromWeb(request: { issue: string; reason: string | null }
 
 export function splitFromWeb(request: { issue: string; advisory: string; reason: string | null }, app: GitLibApp = getApp()) {
   return splitIssue(identityContext(app).db, request.issue, request.advisory, { actor, reason: request.reason });
+}
+
+export interface RotationRequest {
+  issue: string;
+  status: RotationStatus;
+  reason: string | null;
+  /** When it happened, a date or time; empty for now. */
+  at: string | null;
+}
+
+/** Sets a secret's rotation status. */
+export function rotationFromWeb(request: RotationRequest, app: GitLibApp = getApp()): RotationWritten {
+  return setRotation(identityContext(app).db, request.issue, { status: request.status, reason: request.reason, at: request.at }, { actor });
 }
 
 /** Records (or withdraws) a correction to the feed's aliases of two advisories. */

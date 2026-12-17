@@ -17,6 +17,7 @@ import type { DependencyIssueParts } from "./keys.js";
 import { currentDependencyOccurrences, dependencyOccurrenceParts, type CurrentOccurrence } from "./occurrences.js";
 import { groupsWithCorrections } from "./aliases.js";
 import { ISSUE_LINKS, type IssueKind } from "./schema.js";
+import { secretRules, sortableSecret, unsortedSecretOccurrences } from "../secrets/findings.js";
 
 /** The version of the rules below. Links sorted by older rules are sorted again. */
 export const ISSUE_RULES_VERSION = 1;
@@ -215,17 +216,29 @@ export function unsortedOccurrences(db: AppsecDatabase, current: ReadonlyMap<str
 }
 
 /**
- * Sorts the dependency occurrences at every watched copy's default-branch tip and tags into issues. One `job`
- * recording by `job:issues` when anything needs sorting; nothing at all otherwise.
+ * Sorts the dependency occurrences at every watched copy's default-branch tip and tags into issues, and any recorded
+ * secret occurrence that is not sorted (a secret scan sorts what it finds as it records it, so these are left only by
+ * older rules). One `job` recording by `job:issues` when anything needs sorting; nothing at all otherwise.
  */
 export function syncIssues(db: AppsecDatabase, options: { trigger: IssueSyncTrigger }): IssueSyncSummary {
   const current = currentDependencyOccurrences(db);
   const pending = unsortedOccurrences(db, current);
-  if (pending.length === 0) return { recordingId: null, occurrences: current.size, linked: 0, issues: 0 };
-  const rules = dependencyRules(groupsWithCorrections(db));
+  const secrets = unsortedSecretOccurrences(db);
+  if (pending.length === 0 && secrets.length === 0) return { recordingId: null, occurrences: current.size, linked: 0, issues: 0 };
+  const rules = pending.length > 0 ? dependencyRules(groupsWithCorrections(db)) : null;
   const { recording, result } = db.record(
-    { kind: "job", actor: ISSUES_ACTOR, source: ISSUES_SOURCE, detail: { trigger: options.trigger, pending: pending.length } },
-    (facts) => sortOccurrences(facts, pending.map(sortableDependency), rules),
+    {
+      kind: "job",
+      actor: ISSUES_ACTOR,
+      source: ISSUES_SOURCE,
+      detail: { trigger: options.trigger, pending: pending.length, ...(secrets.length > 0 ? { secrets: secrets.length } : {}) },
+    },
+    (facts) => {
+      const none: SortResult = { linked: 0, issues: [] };
+      const dependencies = rules ? sortOccurrences(facts, pending.map(sortableDependency), rules) : none;
+      const sorted = secrets.length > 0 ? sortOccurrences(facts, secrets.map(sortableSecret), secretRules) : none;
+      return { linked: dependencies.linked + sorted.linked, issues: [...dependencies.issues, ...sorted.issues] };
+    },
   );
   return { recordingId: recording.id, occurrences: current.size, linked: result.linked, issues: result.issues.length };
 }

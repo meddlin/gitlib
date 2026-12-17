@@ -19,6 +19,7 @@ import { compareSeverity, highestSeverity, SEVERITY_LEVELS, UNKNOWN_SEVERITY, ty
 import { copyLineages, forgeCopies, localCopies, readerOf, remotesOf, watchedCopies, type FactReader } from "../identities/read.js";
 import type { IdentityContext } from "../identities/sync.js";
 import { vulnerablePackages, type PackageVulnerability } from "../scanning/results.js";
+import { secretOverview } from "../secrets/read.js";
 import { groupsWithCorrections, TRIAGE_SOURCE } from "./aliases.js";
 import { dependabotFixFinder, type DependabotFix, type DependabotFixFinder } from "./dependabot.js";
 import { issueHandle, type DependencyIssueParts } from "./keys.js";
@@ -26,6 +27,7 @@ import { currentDependencyOccurrences, type CurrentOccurrence } from "./occurren
 import { linksOf } from "./sorting.js";
 import { canonicalIssue, currentMerges, issuesByKey, type IssueRecord } from "./triage.js";
 import { ISSUE_STATEMENTS, LINEAGE_SCOPE, type IssueKind, type VexJustification, type VexStatus } from "./schema.js";
+import { rotationHistory, type SecretRotation } from "../secrets/rotation.js";
 
 /** Statuses that close an issue. `affected` and `under_investigation` leave it open, with the statement shown. */
 export const CLOSING_STATUSES: readonly VexStatus[] = ["not_affected", "fixed"];
@@ -58,7 +60,8 @@ export type TriageEvent =
   | { type: "merge"; at: string; actor: Actor; issue: string; into: string; reason: string | null }
   | { type: "unmerge"; at: string; actor: Actor; issue: string; from: string; reason: string | null }
   | { type: "split"; at: string; actor: Actor; issue: string; from: string | null; advisory: string; occurrences: number; reason: string | null }
-  | { type: "alias"; at: string; actor: Actor; kind: "same" | "different"; advisories: [string, string]; withdrawn: boolean; reason: string | null };
+  | { type: "alias"; at: string; actor: Actor; kind: "same" | "different"; advisories: [string, string]; withdrawn: boolean; reason: string | null }
+  | { type: "rotation"; at: string; actor: Actor; issue: string; rotation: SecretRotation };
 
 /** A dependency issue as one copy shows it. */
 export interface DependencyIssue {
@@ -207,7 +210,7 @@ export function statementFor(statements: readonly IssueStatement[], issue: strin
 
 const json = (values: readonly string[]) => JSON.stringify([...new Set(values)]);
 
-/** What happened to `issues` (and the issues merged into them), oldest first. */
+/** What happened to `issues` (and the issues merged into them), oldest first, rotation statuses of secrets included. */
 export function triageHistory(db: AppsecDatabase, issues: readonly string[]): TriageEvent[] {
   if (issues.length === 0) return [];
   const keys = json(issues);
@@ -271,8 +274,9 @@ export function triageHistory(db: AppsecDatabase, issues: readonly string[]): Tr
         reason: typeof detail["reason"] === "string" ? (detail["reason"] as string) : null,
       });
     }
-    return events.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  });
+    return events;
+  }).concat(rotationHistory(db, issues).map((rotation): TriageEvent => ({ type: "rotation", at: rotation.recordedAt, actor: rotation.actor, issue: rotation.issue, rotation })))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
 /** Alias corrections (and their withdrawals) that name any of `advisories`, oldest first. */
@@ -575,7 +579,15 @@ export function issueOverview(ctx: IdentityContext): IssueOverview {
   const counts = Object.fromEntries(SEVERITY_LEVELS.map((level) => [level, 0])) as Record<SeverityLevel, number>;
   for (const issue of list) counts[issue.severity.level]++;
   const kinds: KindCounts[] = list.length > 0 || suppressed.size > 0 ? [{ kind: "dependency", open: counts, total: list.length, suppressed: suppressed.size }] : [];
-  return { kinds, open: list, suppressed: suppressed.size, tagsOnly: tagsOnly.size, unsorted };
+  // Secrets: Gitleaks rates none, so an open secret counts as of unknown severity; "suppressed" is rotated or not a
+  // secret. The secrets themselves are listed by the Security page's Secrets section.
+  const secrets = secretOverview(ctx);
+  if (secrets.open.length > 0 || secrets.closed > 0) {
+    const secretCounts = Object.fromEntries(SEVERITY_LEVELS.map((level) => [level, 0])) as Record<SeverityLevel, number>;
+    secretCounts.unknown = secrets.open.length;
+    kinds.push({ kind: "secret", open: secretCounts, total: secrets.open.length, suppressed: secrets.closed });
+  }
+  return { kinds, open: list, suppressed: suppressed.size, tagsOnly: tagsOnly.size, unsorted: unsorted + secrets.unsorted };
 }
 
 // ---- one issue ----

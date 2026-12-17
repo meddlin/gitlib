@@ -1,7 +1,18 @@
 // Running one scanner job from start to result: what the scan scheduler and "Scan now" (E5) build on.
 
 import path from "node:path";
-import { isSafeRepoPath, type DoneEvent, type JobRequest, type JobResult, type MatchJobRequest, type MatchResult, type SbomJobRequest, type SbomResult } from "./contract.js";
+import {
+  isSafeRepoPath,
+  type DoneEvent,
+  type JobRequest,
+  type JobResult,
+  type MatchJobRequest,
+  type MatchResult,
+  type SbomJobRequest,
+  type SbomResult,
+  type SecretsJobRequest,
+  type SecretsResult,
+} from "./contract.js";
 import { ScanJobFailedError, ScanRunnerError, type ScanRunner } from "./client.js";
 
 /** Where the web container mounts GITLIB_REPOS. The runner mounts the same folder (at /repos), read-only. */
@@ -45,6 +56,7 @@ const CANCEL_TIMEOUT_MS = 5_000;
  */
 export async function runScanJob(runner: ScanRunner, request: SbomJobRequest, options?: RunScanJobOptions): Promise<SbomResult>;
 export async function runScanJob(runner: ScanRunner, request: MatchJobRequest, options?: RunScanJobOptions): Promise<MatchResult>;
+export async function runScanJob(runner: ScanRunner, request: SecretsJobRequest, options?: RunScanJobOptions): Promise<SecretsResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options?: RunScanJobOptions): Promise<JobResult>;
 export async function runScanJob(runner: ScanRunner, request: JobRequest, options: RunScanJobOptions = {}): Promise<JobResult> {
   const { signal, onLog } = options;

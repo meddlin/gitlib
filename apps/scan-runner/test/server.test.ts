@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { HealthResponse, JobEvent, JobRequest, MatchResult, OsvStatus, SbomResult } from "../src/contract.js";
+import type { HealthResponse, JobEvent, JobRequest, MatchResult, OsvStatus, SbomResult, SecretsResult } from "../src/contract.js";
 import { JobQueue, type JobContext, type JobHandlers } from "../src/jobs.js";
 import { createRunnerServer } from "../src/server.js";
 import { cleanTemps, tempDir } from "./helpers.js";
@@ -37,6 +37,9 @@ class Handlers implements JobHandlers {
   async match(request: Extract<JobRequest, { type: "match" }>): Promise<MatchResult> {
     throw new Error(`no database for ${request.jobId}`);
   }
+  async secrets(): Promise<SecretsResult> {
+    throw new Error("not used");
+  }
 }
 
 let handlers: Handlers;
@@ -50,7 +53,8 @@ beforeEach(async () => {
   server = createRunnerServer({
     jobs,
     osv: { status: () => OSV, refresh: () => void refreshes++ },
-    tools: async () => ({ git: "2.39.5", syft: "1.57.2", osvScanner: null }),
+    tools: async () => ({ git: "2.39.5", syft: "1.57.2", osvScanner: null, gitleaks: "8.30.1" }),
+    secretKey: async () => ({ id: null, error: "The secret-hashing key is not at /appsec-key/secret-hash.key." }),
     maxRequestBytes: 64 * 1024,
   });
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
@@ -160,7 +164,13 @@ describe("HTTP contract", () => {
 
   it("GET /health reports the queue, the tools and the OSV snapshots; /livez is cheap", async () => {
     const health = (await (await fetch(`${base}/health`)).json()) as HealthResponse;
-    expect(health).toEqual({ running: null, queued: 0, tools: { git: "2.39.5", syft: "1.57.2", osvScanner: null }, osv: OSV });
+    expect(health).toEqual({
+      running: null,
+      queued: 0,
+      tools: { git: "2.39.5", syft: "1.57.2", osvScanner: null, gitleaks: "8.30.1" },
+      osv: OSV,
+      secretKey: { id: null, error: "The secret-hashing key is not at /appsec-key/secret-hash.key." },
+    });
     expect(await (await fetch(`${base}/livez`)).json()).toEqual({ ok: true });
   });
 

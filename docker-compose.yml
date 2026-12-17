@@ -42,6 +42,9 @@ x-gitlib: &gitlib
     - ${GITLIB_REPOS:-${HOME}/git}:/home/node/git
     # Config (config.toml) and the SQLite databases (notes, descriptions, planning); persists across rebuilds.
     - gitlib-data:/data
+    # Appsec's secret-hashing key, in its own volume so the scan runner can mount it read-only without seeing the rest
+    # of /data. Part of the app home, and of backups (see docs/runbook.md, "Secret scanning").
+    - appsec-key:/data/appsec-key
 
 services:
   web:
@@ -102,6 +105,7 @@ services:
       # Read-only on purpose: backup, restore and reindex never write to your repositories.
       - ${GITLIB_REPOS:-${HOME}/git}:/home/node/git:ro
       - gitlib-data:/data
+      - appsec-key:/data/appsec-key
       # Where backup archives are written. A bind mount, so they land on the host (or an NFS share) in plain sight.
       - ${GITLIB_BACKUPS:-./backups}:/backups
 
@@ -142,7 +146,8 @@ services:
       - agent-scratch:/scratch
 
   # Runs the appsec scanners: Syft makes an SBOM of a clean copy of one commit, OSV-Scanner matches SBOMs against OSV
-  # database snapshots the runner keeps (see docs/runbook.md, "Appsec scan runner"). Only started with the appsec
+  # database snapshots the runner keeps, and Gitleaks looks for committed secrets, which the runner hashes before
+  # answering (see docs/runbook.md, "Appsec scan runner" and "Secret scanning"). Only started with the appsec
   # profile: COMPOSE_PROFILES=appsec in .env. Like agent-worker it publishes no port; only `web` talks to it, over the
   # Compose network, at http://scan-runner:4200. It sees the repositories read-only, has none of gitlib's tokens and no
   # Docker socket, and runs as an unprivileged user with every capability dropped and a read-only root filesystem.
@@ -181,6 +186,9 @@ services:
       - scan-osv-db:/osv-db
       # One clean copy of a commit per job, deleted when the job ends, and recent job results.
       - scan-scratch:/scratch
+      # The secret-hashing key web writes, read-only: the runner hashes each secret Gitleaks finds with it, so only
+      # hashes reach web. The volume's folder lets the runner's group read the key and nobody else but web.
+      - appsec-key:/appsec-key:ro
 
 volumes:
   gitlib-data:
@@ -189,3 +197,4 @@ volumes:
   agent-scratch:
   scan-osv-db:
   scan-scratch:
+  appsec-key:

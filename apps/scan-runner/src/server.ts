@@ -3,13 +3,15 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
-import { parseJobRequest, type HealthResponse, type OsvStatus } from "./contract.js";
+import { parseJobRequest, type HealthResponse, type OsvStatus, type SecretKeyStatus } from "./contract.js";
 import type { JobQueue } from "./jobs.js";
 
 export interface ServerDeps {
   jobs: JobQueue;
   osv: { status(): OsvStatus; refresh(): void };
   tools(): Promise<HealthResponse["tools"]>;
+  /** Whether the secret-hashing key can be read now, and its id. */
+  secretKey(): Promise<SecretKeyStatus>;
   maxRequestBytes: number;
 }
 
@@ -38,6 +40,7 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
       queued: jobs.queued(),
       tools: await deps.tools(),
       osv: deps.osv.status(),
+      secretKey: await deps.secretKey(),
     };
     return sendJson(res, 200, body);
   }

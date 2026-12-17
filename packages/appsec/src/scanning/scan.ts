@@ -11,9 +11,12 @@
 // - each commit a ref points at that has no SBOM yet (from any copy: a commit's tree is the same in every clone) is one
 //   `scan` job recording: the start row when the runner's job is handed over, then `ok` with the SBOM (stored once per
 //   content) and an `sbom_observations` row written in the same transaction, or `failed` with why;
-// - each new SBOM is matched at once (`matchSbom`, its own `match` recordings).
+// - each new SBOM is matched at once (`matchSbom`, its own `match` recordings);
+// - then the copy's history that was never scanned for secrets is (`scanCopySecrets`, its own `secret_scan`
+//   recordings): the whole history the first time, then the commits since the ones scanned before.
 //
-// Scans always read a clean copy of the commit (`git archive` in the runner), never the working folder.
+// SBOM scans always read a clean copy of the commit (`git archive` in the runner), never the working folder; secret
+// scans read the history from the clone's objects, never its working folder or config.
 
 import { randomBytes } from "node:crypto";
 import { GitLibError, type RepoRecord } from "@gitlib/core";
@@ -28,6 +31,7 @@ import { ScanJobFailedError, type ScanRunner } from "../scan-runner/client.js";
 import type { SbomResult } from "../scan-runner/contract.js";
 import { runnerRepoPath, runScanJob, WEB_REPOS_DIR } from "../scan-runner/run.js";
 import { syncIssues, type IssueSyncSummary } from "../issues/sorting.js";
+import { scanCopySecrets, SecretScanRunnerError, secretScanNeeded, type SecretScanOutcome } from "../secrets/scan.js";
 import { latestMatchAttempts, sbomsOfCommits, scanAttemptsOf, type ScanFailure, type ScanTrigger } from "./attempts.js";
 import { SBOM_OBSERVATIONS } from "./schema.js";
 
@@ -76,12 +80,13 @@ export type ScanEvent =
   | { type: "match"; sbom: string; outcome: RecordingOutcome; results: number | null; error: string | null }
   | { type: "skipped"; copy: string; path: string; reason: string }
   | { type: "busy"; copy: string; path: string; heldBy: Lease }
-  | { type: "up-to-date"; copy: string; path: string };
+  | { type: "up-to-date"; copy: string; path: string }
+  | { type: "secrets"; copy: string; path: string; outcome: SecretScanOutcome };
 
 export type CopyScanStatus =
-  /** Scanned at least one commit, or matched a stored SBOM. */
+  /** Scanned at least one commit, matched a stored SBOM, or scanned history for secrets. */
   | "scanned"
-  /** Every ref's commit already had an SBOM. */
+  /** Every ref's commit already had an SBOM, and its history was scanned for secrets. */
   | "up-to-date"
   /** It can't be scanned; `reason` says why. */
   | "skipped"
@@ -103,6 +108,8 @@ export interface CopyScanSummary {
   matchFailed: { sbom: string; error: string }[];
   /** Commits left for a later pass: over the per-pass limit, or waiting after a recent failure. */
   remaining: number;
+  /** What the secret scan of its history did, or null when the pass did not get to it. */
+  secrets: SecretScanOutcome | null;
 }
 
 export interface ScanPassSummary {
@@ -247,8 +254,8 @@ export async function runScanPass(ctx: ScanContext, options: ScanPassOptions): P
   // scans as recorded.
   const issues = sortIssuesAfterPass(ctx, "scan");
 
-  const scannedAny = copies.some((copy) => copy.scanned.length > 0 || copy.matched.length > 0);
-  const failedAny = copies.some((copy) => copy.failed.length > 0 || copy.matchFailed.length > 0);
+  const scannedAny = copies.some((copy) => copy.scanned.length > 0 || copy.matched.length > 0 || copy.secrets?.status === "scanned");
+  const failedAny = copies.some((copy) => copy.failed.length > 0 || copy.matchFailed.length > 0 || copy.secrets?.status === "failed");
   const outcome: RecordingOutcome = stopped !== null ? (scannedAny ? "partial" : "failed") : failedAny ? "partial" : "ok";
   ctx.db.finish(start, outcome, { detail: { trigger, copies: compact(copies), ...(stopped === null ? {} : { stopped }) } });
   return { passId: start.id, trigger, outcome, copies, stopped, issues };
@@ -275,6 +282,7 @@ const emptySummary = (repo: Pick<WatchedRepo, "copy" | "path">, status: CopyScan
   matched: [],
   matchFailed: [],
   remaining: 0,
+  secrets: null,
 });
 
 /** What a pass's outcome row says about each copy: enough for coverage, not every commit. */
@@ -289,6 +297,7 @@ function compact(copies: readonly CopyScanSummary[]) {
     matched: copy.matched.length,
     matchFailed: copy.matchFailed.length,
     ...(copy.remaining > 0 ? { remaining: copy.remaining } : {}),
+    ...(copy.secrets ? { secrets: copy.secrets.status } : {}),
   }));
 }
 
@@ -372,7 +381,7 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
   }
 
   const first = planCopy(state, repo.copy);
-  if (first.targets.length === 0 && first.unmatched.length === 0) {
+  if (first.targets.length === 0 && first.unmatched.length === 0 && !secretScanNeeded(ctx.db, repo.copy, refTargets(readerOf(ctx.db), repo.copy), state.trigger)) {
     state.onEvent({ type: "up-to-date", copy: repo.copy, path: repo.path });
     return { ...emptySummary(repo, "up-to-date", null), remaining: first.remaining };
   }
@@ -409,9 +418,24 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
     }
     // A new SBOM is matched at once; one already stored only when it was never matched (see needsMatch).
     for (const sbom of new Set([...fresh, ...needsMatch(state, known)])) await matchOne(state, sbom, signal, summary);
+    // Then the history behind the copy's refs that was never scanned for secrets.
+    try {
+      summary.secrets = await scanCopySecrets(
+        { ctx, passId: state.passId, trigger: state.trigger, actor: state.actor, signal },
+        repo,
+        where.path,
+        refTargets(readerOf(ctx.db), repo.copy),
+      );
+    } catch (error) {
+      if (!(error instanceof SecretScanRunnerError)) throw error;
+      summary.secrets = { status: "failed", error: error.message, failure: "runner" };
+      throw new StopPass(error.message);
+    } finally {
+      if (summary.secrets) state.onEvent({ type: "secrets", copy: repo.copy, path: repo.path, outcome: summary.secrets });
+    }
   } catch (error) {
     if (error instanceof StopPass) {
-      summary.status = summary.scanned.length > 0 || summary.matched.length > 0 ? "scanned" : "failed";
+      summary.status = summary.scanned.length > 0 || summary.matched.length > 0 || summary.secrets?.status === "scanned" ? "scanned" : "failed";
       throw Object.assign(error, { summary });
     }
     throw error;
@@ -423,7 +447,10 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
       // Appsec switched off: the lease lapses on its own.
     }
   }
-  if (summary.scanned.length === 0 && summary.matched.length === 0 && (summary.failed.length > 0 || summary.matchFailed.length > 0)) summary.status = "failed";
+  const worked = summary.scanned.length > 0 || summary.matched.length > 0 || summary.secrets?.status === "scanned";
+  const failed = summary.failed.length > 0 || summary.matchFailed.length > 0 || summary.secrets?.status === "failed";
+  if (!worked && failed) summary.status = "failed";
+  else if (!worked && !failed) summary.status = "up-to-date";
   return summary;
 }
 

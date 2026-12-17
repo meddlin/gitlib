@@ -3,11 +3,11 @@
 // imports nothing, so the runner's bundle takes in this file and none of the rest of @gitlib/appsec. All times are
 // ISO 8601 strings.
 //
-// A job is one scanner run. Each job type has its own request and result shape. Later types (secrets, code,
-// infrastructure) are added as new members of JOB_TYPES, JobRequest and JobResult; the existing shapes stay as they
-// are, so a web side built against this file keeps working.
+// A job is one scanner run. Each job type has its own request and result shape. Later types (code, infrastructure) are
+// added as new members of JOB_TYPES, JobRequest and JobResult; the existing shapes stay as they are, so a web side
+// built against this file keeps working. A runner built before a type existed answers its requests with 400.
 
-export const JOB_TYPES = ["sbom", "match"] as const;
+export const JOB_TYPES = ["sbom", "match", "secrets"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -38,7 +38,27 @@ export interface MatchJobRequest extends JobRequestBase {
   sbom: CycloneDxDocument;
 }
 
-export type JobRequest = SbomJobRequest | MatchJobRequest;
+/**
+ * Look for committed secrets with Gitleaks in the history of a repository in the repos folder: every commit reachable
+ * from one of `include` and from none of `exclude`. The runner hashes each secret it finds with the secret-hashing key
+ * and sends back the hash, never the secret or the code around it.
+ */
+export interface SecretsJobRequest extends JobRequestBase {
+  type: "secrets";
+  /** The repository's path relative to the repos folder, as for an sbom job. */
+  repo: { path: string };
+  /** Full commit ids whose history is scanned (at least one). */
+  include: string[];
+  /** Full commit ids whose history is left out: what was scanned before. Ones the repository no longer has are ignored. */
+  exclude: string[];
+  /**
+   * The id of the secret-hashing key the caller holds (`secretKeyId`, 16 hex characters). The job fails if the
+   * runner's key is a different one, so no hash is made with a key the caller does not know.
+   */
+  keyId: string;
+}
+
+export type JobRequest = SbomJobRequest | MatchJobRequest | SecretsJobRequest;
 
 /** A CycloneDX JSON document. Only `bomFormat` is checked; the rest is passed to the scanner as it is. */
 export type CycloneDxDocument = { bomFormat: "CycloneDX" } & Record<string, unknown>;
@@ -129,7 +149,64 @@ export interface MatchResult {
   finishedAt: string;
 }
 
-export type JobResult = SbomResult | MatchResult;
+/**
+ * One place Gitleaks found a secret. Only what is needed to find the place again and to tell secrets apart: never the
+ * secret (Gitleaks' `Secret`), the text it matched (`Match`), the line, or the commit's author or message.
+ */
+export interface SecretFinding {
+  /** The Gitleaks rule that matched, e.g. "github-pat". */
+  rule: string;
+  /** The rule's description, e.g. "Uncovered a GitHub Personal Access Token...". */
+  description: string;
+  /** HMAC-SHA256 of the secret with the secret-hashing key, 64 lowercase hex characters. */
+  secretHash: string;
+  /** The commit that added it. */
+  commit: string;
+  /**
+   * The file, as a path in the repository. When the path itself contains the secret it is replaced by
+   * `WITHHELD_PATH`.
+   */
+  file: string;
+  startLine: number;
+  endLine: number;
+  startColumn: number;
+  endColumn: number;
+  /** Shannon entropy of the secret, as Gitleaks computed it. */
+  entropy: number;
+  /** The commit's date as Gitleaks reports it (ISO 8601): a source time, for showing only. Null when it gave none. */
+  commitDate: string | null;
+  tags: string[];
+  /**
+   * Gitleaks' own fingerprint, `commit:file:rule:line`. It changes when the line moves, so it is data about the
+   * occurrence, never what an issue is keyed by.
+   */
+  fingerprint: string;
+}
+
+/** What a secrets finding says instead of a file path that contains the secret. */
+export const WITHHELD_PATH = "(path withheld: it contains the secret)";
+
+export interface SecretsResult {
+  jobId: string;
+  type: "secrets";
+  repo: { path: string };
+  include: string[];
+  /** The excluded commits the repository has, which bounded the scan. */
+  exclude: string[];
+  /** Excluded commits the repository does not have (its history was rewritten, say): not used as bounds. */
+  missingExclude: string[];
+  /** `{ name: "gitleaks", version: "8.30.1" }`. */
+  tool: ToolInfo;
+  /** The id of the key the hashes were made with. */
+  keyId: string;
+  /** How many commits the scan covered. */
+  commits: number;
+  findings: SecretFinding[];
+  startedAt: string;
+  finishedAt: string;
+}
+
+export type JobResult = SbomResult | MatchResult | SecretsResult;
 
 export interface JobStatus {
   jobId: string;
@@ -170,18 +247,38 @@ export interface OsvStatus {
   ecosystems: OsvEcosystemStatus[];
 }
 
+/** The runner's secret-hashing key, as it reads it now. */
+export interface SecretKeyStatus {
+  /** The key's id (`secretKeyId`), or null when the runner cannot read a key. */
+  id: string | null;
+  /** Why it cannot, in words; null when it can. */
+  error: string | null;
+}
+
 export interface HealthResponse {
   /** The running job's id, or null. Jobs run one at a time. */
   running: string | null;
   queued: number;
-  /** Each tool's version, or null if it could not be run. */
-  tools: { git: string | null; syft: string | null; osvScanner: string | null };
+  /**
+   * Each tool's version, or null if it could not be run. `gitleaks` is missing from runners built before secret
+   * scanning.
+   */
+  tools: { git: string | null; syft: string | null; osvScanner: string | null; gitleaks?: string | null };
   osv: OsvStatus;
+  /** Missing from runners built before secret scanning. */
+  secretKey?: SecretKeyStatus;
 }
 
 // ---- validation ----
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const KEY_ID = /^[0-9a-f]{16}$/;
+
+/**
+ * At most this many commits in a secrets job's `include` and `exclude` together. Gitleaks takes them as one argument
+ * (`--log-opts`), and Linux refuses an argument longer than 128 KiB.
+ */
+export const MAX_SECRET_REVISIONS = 2000;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -228,6 +325,25 @@ export function parseJobRequest(input: unknown): Parsed<JobRequest> {
     timeout = timeoutSeconds;
   }
   const base = timeout === undefined ? { jobId } : { jobId, timeoutSeconds: timeout };
+
+  if (type === "secrets") {
+    const { repo, include, exclude, keyId } = input;
+    if (!isRecord(repo) || !isSafeRepoPath(repo.path)) {
+      return fail('repo.path must be a path inside the repos folder, like "owner/name" (no "..", no leading "/")');
+    }
+    if (!Array.isArray(include) || include.length === 0 || !include.every(isCommitId)) {
+      return fail("include must be a list of one or more full commit ids");
+    }
+    if (!Array.isArray(exclude) || !exclude.every(isCommitId)) return fail("exclude must be a list of full commit ids");
+    if (include.length + exclude.length > MAX_SECRET_REVISIONS) {
+      return fail(`include and exclude may name at most ${MAX_SECRET_REVISIONS} commits together`);
+    }
+    if (typeof keyId !== "string" || !KEY_ID.test(keyId)) return fail("keyId must be 16 lowercase hex characters");
+    return {
+      ok: true,
+      value: { ...base, type, repo: { path: repo.path }, include: [...new Set(include)], exclude: [...new Set(exclude)], keyId },
+    };
+  }
 
   if (type === "sbom") {
     const { repo, commit } = input;

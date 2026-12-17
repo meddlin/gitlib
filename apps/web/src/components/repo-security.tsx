@@ -7,6 +7,7 @@ import { RelativeTime } from "#/components/relative-time";
 import { CodeText } from "#/components/watched-repos";
 import { shortCommit, shortDigest, StateBadge, VulnerablePackageList } from "#/components/appsec-findings";
 import { RepoIssues } from "#/components/appsec-issues";
+import { RepoSecrets } from "#/components/appsec-secrets";
 import { getRepoSecurity, getSbomPackages, scanNow, type CommitScanView, type RepoSecurityView, type SbomPackagesView, type ScanAttemptView } from "#/server/appsec-scan";
 import { watchRepositories } from "#/server/appsec-watch";
 
@@ -14,9 +15,9 @@ const POLL_MS = 3_000;
 
 /**
  * A repository's Security tab: its dependency issues (open, suppressed, only in tags, gone) with their history and
- * triage, then for its default-branch tip and each tag the SBOM (packages, and the components that can't be matched),
- * the vulnerable packages with their advisories, and the match run that found them, with the OSV database snapshot it
- * used and when. Scan now scans this repository alone.
+ * triage, the secrets committed in its history with their rotation status, then for its default-branch tip and each tag
+ * the SBOM (packages, and the components that can't be matched), the vulnerable packages with their advisories, and the
+ * match run that found them, with the OSV database snapshot it used and when. Scan now scans this repository alone.
  */
 export function RepoSecurity({ relativePath }: { relativePath: string }) {
   const [view, setView] = useState<RepoSecurityView | null>(null);
@@ -125,6 +126,8 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
       ) : null}
 
       {view.issues ? <RepoIssues view={view.issues} copy={view.copy} tipState={tip && tipIsBranch ? tip.state : null} onChanged={load} /> : null}
+
+      {view.secrets ? <RepoSecrets view={view.secrets} copy={view.copy} onChanged={load} /> : null}
 
       {view.commits.length > 0 ? (
         <h3 className="-mb-3 text-base font-semibold" id="scans-heading">

@@ -85,7 +85,21 @@ class FakeRunner implements ScanRunner {
             skippedSymlinks: 0,
             ...times,
           }
-        : {
+        : request.type === "secrets"
+          ? {
+              jobId: request.jobId,
+              type: "secrets",
+              repo: request.repo,
+              include: request.include,
+              exclude: request.exclude,
+              missingExclude: [],
+              tool: { name: "gitleaks", version: "8.30.1" },
+              keyId: request.keyId,
+              commits: 2,
+              findings: [],
+              ...times,
+            }
+          : {
             jobId: request.jobId,
             type: "match",
             tool: { name: "osv-scanner", version: "2.7.1" },
@@ -175,7 +189,12 @@ describe("scanning from the web app", () => {
     await settleScanNow();
 
     // The tip and the tag, through the runner's repos folder; two commits with the same dependencies: one SBOM, matched once.
-    expect(runner.submitted.map((request) => (request.type === "sbom" ? `sbom ${request.repo.path}` : "match"))).toEqual(["sbom widget", "sbom widget", "match"]);
+    expect(runner.submitted.map((request) => (request.type === "match" ? "match" : `${request.type} ${request.repo.path}`))).toEqual([
+      "sbom widget",
+      "sbom widget",
+      "match",
+      "secrets widget",
+    ]);
 
     const overview = buildSecurityOverview(app);
     expect(overview.schedule.scanNow).toBeNull();

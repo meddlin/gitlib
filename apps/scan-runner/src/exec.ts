@@ -36,6 +36,8 @@ export interface RunOptions {
   maxOutputBytes: number;
   /** How long a tool gets between SIGTERM and SIGKILL. */
   killGraceMs?: number;
+  /** Written to the tool's stdin, which is then closed. Without it the tool's stdin is empty. */
+  stdin?: string;
 }
 
 export class OutputTooLarge extends Error {
@@ -65,10 +67,15 @@ export function runTool(command: readonly string[], args: readonly string[], opt
     const child = spawn(bin, [...prefix, ...args], {
       cwd: opts.cwd,
       env: opts.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       // Its own process group, so a stop also reaches anything the tool started.
       detached: true,
     });
+    if (opts.stdin !== undefined) {
+      // EPIPE when the tool exits without reading it all: its exit code says how it went.
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(opts.stdin);
+    }
     const stopper = groupStopper(child, opts.killGraceMs ?? 5_000);
     const chunks: Buffer[] = [];
     let size = 0;
