@@ -18,8 +18,9 @@ const isBusy = (schedule: ScheduleView, coverage: readonly CoverageRowView[]) =>
 
 /**
  * The Security page's findings: the open issues at every watched repository's default-branch tip, by kind and
- * severity, the committed secrets not rotated yet, the ecosystems that could not be checked, and coverage (when each repository was last scanned, what
- * failed, what can't be scanned). Loaded after the page renders; while a scan runs it refreshes itself.
+ * severity, the committed secrets not rotated yet, the ecosystems that could not be checked, and coverage (when each
+ * repository was last scanned, what failed, what can't be scanned). Loaded after the page renders; while a scan runs it
+ * refreshes itself.
  */
 export function SecurityOverview() {
   const [view, setView] = useState<SecurityOverviewView | null>(null);
@@ -144,7 +145,7 @@ function UncheckedEcosystems({ view }: { view: SecurityOverviewView }) {
     <div role="status" className="grid gap-1 border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-sm" data-testid="unchecked-ecosystems">
       <p className="inline-flex items-start gap-2 font-medium">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-        Not checked: the scan runner had no advisory database for these, so their packages were not looked up.
+        Not checked: the packages of these ecosystems were not looked up, so finding no issues there means nothing.
       </p>
       <ul className="ml-6 list-disc text-xs">
         {view.unchecked.map((item) => (

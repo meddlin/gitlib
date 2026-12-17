@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { GitPullRequestArrow, TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type {
+  CommitState,
   CopyIssues,
   DependencyIssue,
   IssueOverview,
@@ -698,9 +699,33 @@ function AliasCorrection({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+/**
+ * Why the open issues are not known, when the default-branch tip has no match run: "no open issues" would claim a
+ * commit nobody matched is clean.
+ */
+const TIP_NOT_KNOWN: Partial<Record<CommitState, string>> = {
+  "not-scanned": "the default-branch tip has not been scanned yet",
+  scanning: "the default-branch tip is being scanned",
+  "scan-failed": "scanning the default-branch tip failed",
+  "not-matched": "the default-branch tip has not been matched against advisories yet",
+  "match-failed": "matching the default-branch tip against advisories failed",
+};
+
 /** A repository's issues on its Security tab: open, suppressed, tags only and gone, with history and triage. */
-export function RepoIssues({ view, copy, onChanged }: { view: CopyIssues; copy: string | null; onChanged: () => void }) {
+export function RepoIssues({
+  view,
+  copy,
+  tipState = null,
+  onChanged,
+}: {
+  view: CopyIssues;
+  copy: string | null;
+  /** The default-branch tip's state, when the repository has one. */
+  tipState?: CommitState | null;
+  onChanged: () => void;
+}) {
   const open = view.issues.filter((issue) => issue.state === "open");
+  const notKnown = tipState ? TIP_NOT_KNOWN[tipState] : undefined;
   const suppressed = view.issues.filter((issue) => issue.state === "suppressed");
   const tagsOnly = view.issues.filter((issue) => issue.state === "tags-only");
   const siblings = view.issues;
@@ -721,7 +746,15 @@ export function RepoIssues({ view, copy, onChanged }: { view: CopyIssues; copy: 
           {view.unsorted} {view.unsorted === 1 ? "finding is" : "findings are"} not sorted into issues yet. They will be in a moment; reload to see them.
         </p>
       ) : null}
-      <IssueGroup title="Open" issues={open} copy={copy} siblings={siblings} onChanged={onChanged} open empty="No open dependency issues at the default-branch tip." />
+      <IssueGroup
+        title="Open"
+        issues={open}
+        copy={copy}
+        siblings={siblings}
+        onChanged={onChanged}
+        open
+        empty={notKnown ? `Not known: ${notKnown}. See Scans below.` : "No open dependency issues at the default-branch tip."}
+      />
       <IssueGroup title="Suppressed" issues={suppressed} copy={copy} siblings={siblings} onChanged={onChanged} />
       <IssueGroup title="Only in tags" issues={tagsOnly} copy={copy} siblings={siblings} onChanged={onChanged} />
       <IssueGroup title="No longer found" issues={view.gone} copy={copy} siblings={siblings} onChanged={onChanged} />

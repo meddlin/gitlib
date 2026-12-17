@@ -15,9 +15,9 @@ const POLL_MS = 3_000;
 
 /**
  * A repository's Security tab: its dependency issues (open, suppressed, only in tags, gone) with their history and
- * triage, the secrets committed in its history with their rotation status, then for its default-branch tip and each tag the SBOM (packages, and the components that can't be matched),
- * the vulnerable packages with their advisories, and the match run that found them, with the OSV database snapshot it
- * used and when. Scan now scans this repository alone.
+ * triage, the secrets committed in its history with their rotation status, then for its default-branch tip and each tag
+ * the SBOM (packages, and the components that can't be matched), the vulnerable packages with their advisories, and the
+ * match run that found them, with the OSV database snapshot it used and when. Scan now scans this repository alone.
  */
 export function RepoSecurity({ relativePath }: { relativePath: string }) {
   const [view, setView] = useState<RepoSecurityView | null>(null);
@@ -125,7 +125,7 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
         </p>
       ) : null}
 
-      {view.issues ? <RepoIssues view={view.issues} copy={view.copy} onChanged={load} /> : null}
+      {view.issues ? <RepoIssues view={view.issues} copy={view.copy} tipState={tip && tipIsBranch ? tip.state : null} onChanged={load} /> : null}
 
       {view.secrets ? <RepoSecrets view={view.secrets} copy={view.copy} onChanged={load} /> : null}
 
@@ -256,8 +256,8 @@ function CommitDetails({ commit }: { commit: CommitScanView }) {
         <p role="status" className="inline-flex items-start gap-2 border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-xs" data-testid="unchecked">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span>
-            Not checked: {match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}. The scan runner had no advisory database for
-            these, so their packages were not looked up.
+            Not checked: {match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}. Their packages were not looked up, so this
+            says nothing either way about them.
           </span>
         </p>
       ) : null}
@@ -286,7 +286,8 @@ function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
     <div className="grid gap-1" data-testid="sbom">
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         <span>
-          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects} packages
+          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects}{" "}
+          {sbom.components - sbom.unmatchable - sbom.projects === 1 ? "package" : "packages"}
           {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}
           {sbom.projects > 0 ? `, ${sbom.projects} of the repository's own` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
         </span>

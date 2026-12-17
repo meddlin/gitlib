@@ -193,7 +193,10 @@ export function renderReleaseReport(report: ReleaseReport): string {
     "",
   );
   const { comparable, learned, noLongerReported } = report.learnedSinceShipping;
-  lines.push(`Learned since shipping: ${learned.length === 0 && noLongerReported.length === 0 ? "nothing" : plural(learned.length, "vulnerability", "vulnerabilities")}`);
+  // With no match run now there is nothing to compare, which is not the same as nothing learned.
+  const unknownNow =
+    report.knownNow.state === "not-scanned" ? "not known: the commit has not been scanned" : report.knownNow.state === "not-matched" ? "not known: the commit has not been matched against advisories yet" : null;
+  lines.push(`Learned since shipping: ${unknownNow ?? (learned.length === 0 && noLongerReported.length === 0 ? "nothing" : plural(learned.length, "vulnerability", "vulnerabilities"))}`);
   if (!comparable) lines.push(`  gitlib had ${report.knewAtShipTime.state === "not-scanned" ? "not scanned" : "not matched"} this commit by ship time, so all of it was learned after.`);
   lines.push(...learned.map(learnedLine));
   if (noLongerReported.length > 0) lines.push("No longer reported (withdrawn, or the matcher stopped reporting it):", ...noLongerReported.map(learnedLine));

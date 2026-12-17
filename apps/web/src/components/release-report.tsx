@@ -178,7 +178,13 @@ function ReleaseReportPage({ repo, tag }: { repo: string; tag: string }) {
         badge={<Badge variant="secondary">Reconstructed</Badge>}
         explain="Today's advisories for this commit, kept by their own published date. Reconstructed from the newest version of each advisory gitlib holds: an advisory whose affected versions changed after the ship time can differ from what was public then."
         view={report.publicAtShipTime}
-        empty={report.publicAtShipTime.state === "not-scanned" ? "The commit has not been scanned, so this can't be worked out yet." : undefined}
+        empty={
+          report.publicAtShipTime.state === "not-scanned"
+            ? "The commit has not been scanned, so this can't be worked out yet."
+            : report.publicAtShipTime.state === "not-matched"
+              ? "The commit has not been matched against advisories, so this can't be worked out yet."
+              : undefined
+        }
         footer={report.publicAtShipTime.undated > 0 ? `${report.publicAtShipTime.undated} advisories give no published date and are left out.` : undefined}
       />
       <ViewSection
@@ -282,7 +288,11 @@ function Learned({ report }: { report: ReleaseReportView }) {
       ) : null}
       {learned.length === 0 && noLongerReported.length === 0 ? (
         <p className="border-y py-4 text-center text-sm text-muted-foreground">
-          {report.knownNow.state === "not-scanned" ? "Nothing to compare: the commit has not been scanned." : "Nothing new since it shipped."}
+          {report.knownNow.state === "not-scanned"
+            ? "Nothing to compare: the commit has not been scanned."
+            : report.knownNow.state === "not-matched"
+              ? "Nothing to compare: the commit has not been matched against advisories yet."
+              : "Nothing new since it shipped."}
         </p>
       ) : null}
       {learned.length > 0 ? <LearnedList items={learned} label="Learned since shipping" /> : null}

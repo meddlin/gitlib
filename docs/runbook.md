@@ -342,6 +342,11 @@ Go, Hex, Maven, NuGet, Packagist, Pub, PyPI, RubyGems, crates.io and npm: about 
 snapshot has arrived, `database` is `null` for that ecosystem. Other ecosystems are downloaded the first time an SBOM
 needs them (for example GitHub Actions, for the actions a repository's workflows use).
 
+OSV-Scanner (2.7.1, and 2.8.0 too) can't compare GitHub Actions versions: as soon as an action a workflow uses has an
+advisory, it crashes with `panic: unsupported ecosystem GitHub Actions`. The runner then runs it again without that
+database, so the other ecosystems are still matched, and lists GitHub Actions under **Not checked** with that reason.
+The job log says `crashed on GitHub Actions ("unsupported ecosystem"); running it again without that database`.
+
 **4. See it from gitlib.** With appsec on, **Settings > Application security** has a **Scan runner** line under the
 switch. It asks the runner when the page opens, and again on **Check again**:
 
@@ -837,6 +842,8 @@ with the reason, once until the reason changes); each SBOM once per content, and
 | **Can't be scanned:** shallow clone, no default branch, no commits | See [Appsec watched list](#appsec-watched-list) |
 | **SBOM made, not matched yet** / **matching failed**          | The SBOM is stored; matching it did not happen or failed. The daily re-match tries again; **Scan now** at once |
 | **Not checked:** an ecosystem (e.g. `GitHub Actions (no database)`) | The runner had no OSV database for it, so those packages were not looked up. It downloads missing ones on the next match; check its snapshots (step 3 of [Appsec scan runner](#appsec-scan-runner-scan-runner)) |
+| **Not checked:** `GitHub Actions (osv-scanner … cannot match GitHub Actions packages …)` | OSV-Scanner crashes on an advisory of an action the repository uses, so the runner matched everything else without that database (see [Appsec scan runner](#appsec-scan-runner-scan-runner)). Nothing to fix on your side; a later OSV-Scanner may lift it |
+| **Open (0)** with **Not known:** … the default-branch tip … | The tip has no match run (not scanned yet, or scanning or matching it failed), so its issues are not known. The **Scans** section says why |
 | **None found in the ecosystems checked**                       | Clean only for what was checked: see **Not checked** |
 | **No known vulnerabilities**                                   | The matcher checked every ecosystem in the SBOM and found nothing, as of the snapshot shown |
 | ***user:cli* is scanning it**                                 | Someone else holds its lease; it is scanned when they finish |
