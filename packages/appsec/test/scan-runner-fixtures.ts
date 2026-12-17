@@ -1,4 +1,18 @@
-import type { CodeResult, HealthResponse, JobEvent, JobRequest, JobResult, JobStatus, MatchResult, OsvStatus, SbomResult, ScanRunner } from "../src/index.js";
+import type {
+  CodeResult,
+  HealthResponse,
+  JobEvent,
+  JobRequest,
+  JobResult,
+  JobStatus,
+  MatchResult,
+  OsvStatus,
+  SbomResult,
+  ScanRunner,
+  SecretFinding,
+  SecretsJobRequest,
+  SecretsResult,
+} from "../src/index.js";
 
 export const COMMIT = "c".repeat(40);
 export const DB_SHA = "d".repeat(64);
@@ -52,6 +66,23 @@ export const CODE_RESULT: CodeResult = {
   startedAt: "2026-12-14T12:00:03.000Z",
   finishedAt: "2026-12-14T12:00:04.000Z",
 };
+/** A secrets job's result: what the request asked for, with `findings` (none by default). */
+export function secretsResult(request: SecretsJobRequest, findings: SecretFinding[] = [], commits = 1): SecretsResult {
+  return {
+    jobId: request.jobId,
+    type: "secrets",
+    repo: request.repo,
+    include: request.include,
+    exclude: request.exclude,
+    missingExclude: [],
+    tool: { name: "gitleaks", version: "8.30.1" },
+    keyId: request.keyId,
+    commits,
+    findings,
+    startedAt: "2026-12-14T12:02:00.000Z",
+    finishedAt: "2026-12-14T12:02:01.000Z",
+  };
+}
 
 export const OSV_STATUS: OsvStatus = {
   refreshHours: 24,
@@ -65,9 +96,10 @@ export const OSV_STATUS: OsvStatus = {
 export const HEALTH: HealthResponse = {
   running: null,
   queued: 0,
-  tools: { git: "2.39.5", syft: "1.57.2", osvScanner: "2.7.1", opengrep: "2.1.0" },
+  tools: { git: "2.39.5", syft: "1.57.2", osvScanner: "2.7.1", gitleaks: "8.30.1", opengrep: "2.1.0" },
   osv: OSV_STATUS,
   rules: { code: CODE_RESULT.rules },
+  secretKey: { id: null, error: "The secret-hashing key is not at /appsec-key/secret-hash.key." },
 };
 
 interface FakeJob {
@@ -110,6 +142,8 @@ export class FakeScanRunner implements ScanRunner {
         ? { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit }
         : request.type === "code"
           ? { ...CODE_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit }
+          : request.type === "secrets"
+            ? secretsResult(request)
           : { ...MATCH_RESULT, jobId: request.jobId };
     const script = this.scripts.get(request.jobId) ?? this.scriptFor?.(request) ?? {};
     this.jobs.set(request.jobId, {

@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1
 # The scan-runner container: runs the appsec feature's scanners (apps/scan-runner). Syft makes an SBOM of a clean copy
-# of one commit; OSV-Scanner matches SBOMs against OSV database snapshots
-# the runner keeps; Opengrep scans code with GitLab's SAST rules. It sees the repos folder read-only, holds no tokens, has no Docker socket and
-# publishes no port; only `web` reaches it. See docs/runbook.md, "Appsec scan runner".
+# of one commit; OSV-Scanner matches SBOMs against OSV database snapshots the runner keeps; Gitleaks looks for committed
+# secrets in a repository's history, which the runner hashes with the secret-hashing key before anything leaves it;
+# Opengrep scans code with GitLab's SAST rules. It sees the repos folder and the key read-only, holds no tokens, has no
+# Docker socket and publishes no port; only `web` reaches it. See docs/runbook.md, "Appsec scan runner" and "Secret
+# scanning".
 #
 # Every image is pinned by digest, resolved from the tool's own registry. Docker uses the digest; the tag in front of
 # it says which release that is, for people and for Dependabot (a Dockerfile line cannot end in a comment). To move to
@@ -19,6 +21,8 @@ ARG TARGETARCH
 FROM ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
 # OSV-Scanner v2.7.1, https://github.com/google/osv-scanner
 FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde AS osv-scanner
+# Gitleaks v8.30.1, https://github.com/gitleaks/gitleaks (the current release on 2026-12-17)
+FROM ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f AS gitleaks
 
 # Opengrep v2.1.0, https://github.com/opengrep/opengrep (LGPL-2.1). It publishes no image: the release binary for the
 # platform is downloaded and checked against the SHA-256 GitHub records for that release asset. To upgrade, change the
@@ -47,13 +51,14 @@ FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2ee
 WORKDIR /app
 # Only the root, runner and appsec manifests: npm ci then skips the other workspaces' dependencies. The runner has no
 # runtime dependencies; the build bundles it into one file. From @gitlib/appsec it takes only the HTTP contract it
-# shares with web (one file that imports nothing), so only that file is copied in.
+# shares with web (one file that imports nothing) and the secret-hashing functions (one file that imports only
+# node:crypto), so only those files are copied in.
 COPY package.json package-lock.json ./
 COPY apps/scan-runner/package.json apps/scan-runner/
 COPY packages/appsec/package.json packages/appsec/
 RUN npm ci
 COPY tsconfig.base.json tsconfig.json ./
-COPY packages/appsec/src/scan-runner/contract.ts packages/appsec/src/scan-runner/
+COPY packages/appsec/src/scan-runner/contract.ts packages/appsec/src/scan-runner/secret-hash.ts packages/appsec/src/scan-runner/
 COPY apps/scan-runner apps/scan-runner
 RUN npm run build -w @gitlib/scan-runner
 
@@ -77,16 +82,21 @@ COPY --from=osv-scanner /osv-scanner /usr/local/bin/osv-scanner
 COPY --from=opengrep-binary /opengrep /usr/local/bin/opengrep
 # The rules, read-only to the runner.
 COPY --from=rules /opt/scan-rules /opt/scan-rules
-RUN SYFT_CHECK_FOR_APP_UPDATE=false syft version && osv-scanner --version && git --version && tar --version | head -1 \
+COPY --from=gitleaks /usr/bin/gitleaks /usr/local/bin/gitleaks
+RUN SYFT_CHECK_FOR_APP_UPDATE=false syft version && osv-scanner --version && gitleaks version && git --version && tar --version | head -1 \
     && opengrep --version
 
 # The runner's own unprivileged user. Not uid 1000, which owns the repos on a Linux host (the web container writes
 # them as 1000): the runner reads the repos but is never their owner.
+# /appsec-key is where the appsec-key volume is mounted read-only. Made here exactly as the web image makes
+# /data/appsec-key (owner 1000, group 10001 = scanner, setgid, 2750), so the volume's folder is the same whichever
+# container creates the volume: web (uid 1000) writes the key there as 0640, and the runner's group may read it.
 RUN groupadd --gid 10001 scanner \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
          --no-log-init scanner \
     && install -d -o scanner -g scanner -m 0700 /scratch /osv-db \
-    && install -d -m 0755 /repos
+    && install -d -m 0755 /repos \
+    && install -d -o 1000 -g 10001 -m 2750 /appsec-key
 
 # Owned by root and read-only to the runner.
 WORKDIR /app

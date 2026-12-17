@@ -1,4 +1,4 @@
-import { ScanRunnerClient, checkScanRunner, scanRunnerUrlFromEnv, type ScanRunner } from "@gitlib/appsec";
+import { AppsecSecretKeyError, ScanRunnerClient, checkScanRunner, readSecretKey, scanRunnerUrlFromEnv, type ScanRunner } from "@gitlib/appsec";
 import { isGitLibError, type GitLibApp } from "@gitlib/core";
 import { requireAppsec } from "./appsec.server";
 import { getApp } from "./gitlib.server";
@@ -11,10 +11,18 @@ export interface ScanRunnerStatusView {
   reachable: boolean;
   /** Why it could not be reached; null when it could. */
   error: string | null;
-  /** Each tool's version, or null when it could not be run. Null when the runner was not reached. */
-  tools: { git: string | null; syft: string | null; osvScanner: string | null; opengrep?: string | null } | null;
+  /**
+   * Each tool's version, or null when it could not be run. Null when the runner was not reached. `gitleaks` is missing
+   * from a runner built before secret scanning, `opengrep` from one built before code scanning.
+   */
+  tools: { git: string | null; syft: string | null; osvScanner: string | null; gitleaks?: string | null; opengrep?: string | null } | null;
   /** The rules code scans run with, e.g. "gitlab-sast-rules v2.10.3 (386 rules)"; null when the runner has none. */
   codeRules?: string | null;
+  /**
+   * The secret-hashing key: the id of gitlib's (null before the first secret scan makes one) and of the one the runner
+   * reads (null when it reads none). Null when the runner was not reached or predates secret scanning.
+   */
+  secretKey: { gitlib: string | null; runner: string | null } | null;
   /** OSV database snapshots: how many ecosystems have one, of those the runner keeps. */
   osv: { ready: number; total: number; refreshing: boolean } | null;
   running: string | null;
@@ -45,6 +53,7 @@ export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: 
     reachable: false,
     error,
     tools: null,
+    secretKey: null,
     osv: null,
     running: null,
     queued: 0,
@@ -60,15 +69,26 @@ export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: 
     throw error;
   }
 
-  const check = await checkScanRunner(runner ?? scanRunnerFromEnv(env));
+  // gitlib's key, if it has one: the runner's must be the same, or its secret scans fail. Never made here.
+  let keyId: string | null = null;
+  const keyProblems: string[] = [];
+  try {
+    keyId = readSecretKey(app.config.appHome)?.id ?? null;
+  } catch (error) {
+    if (!(error instanceof AppsecSecretKeyError)) throw error;
+    keyProblems.push(error.message);
+  }
+  const check = await checkScanRunner(runner ?? scanRunnerFromEnv(env), undefined, { secretKeyId: keyId });
   if (!check.reachable) return unreachable(url, urlFromEnv, check.error);
-  const { health, problems } = check;
+  const { health } = check;
+  const problems = [...check.problems, ...keyProblems];
   return {
     url,
     urlFromEnv,
     reachable: true,
     error: null,
     tools: health.tools,
+    secretKey: health.secretKey ? { gitlib: keyId, runner: health.secretKey.id } : null,
     osv: {
       ready: health.osv.ecosystems.filter((item) => item.database !== null).length,
       total: health.osv.ecosystems.length,

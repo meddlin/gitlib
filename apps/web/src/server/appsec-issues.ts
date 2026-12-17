@@ -4,10 +4,12 @@ import { requireAppsec } from "./appsec.server";
 import {
   aliasFromWeb,
   mergeFromWeb,
+  rotationFromWeb,
   splitFromWeb,
   suppressFromWeb,
   unmergeFromWeb,
   withdrawFromWeb,
+  type RotationRequest,
   type StatementRequest,
 } from "./appsec-issues.server";
 
@@ -64,6 +66,27 @@ export const suppressIssue = createServerFn({ method: "POST" })
     requireAppsec();
     return attempt(() => {
       const written = suppressFromWeb(data);
+      return { issue: written.issue, backdated: written.backdated };
+    });
+  });
+
+const ROTATION_STATUSES = ["not_rotated", "in_progress", "rotated", "not_a_secret"];
+
+/** Sets the rotation status of a committed secret: where it stands, with who set it, when and why. */
+export const setSecretRotation = createServerFn({ method: "POST" })
+  .validator((input: RotationRequest): RotationRequest => {
+    if (typeof input?.status !== "string" || !ROTATION_STATUSES.includes(input.status)) throw new Error("Choose a rotation status.");
+    return {
+      issue: issueKey(input.issue),
+      status: input.status,
+      reason: optionalText(input.reason, "The reason"),
+      at: optionalText(input.at, "The date", 40),
+    };
+  })
+  .handler(async ({ data }): Promise<Result<{ issue: string; backdated: boolean }>> => {
+    requireAppsec();
+    return attempt(() => {
+      const written = rotationFromWeb(data);
       return { issue: written.issue, backdated: written.backdated };
     });
   });

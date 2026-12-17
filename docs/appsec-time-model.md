@@ -450,10 +450,53 @@ written. Where they fill in what "How questions 1–3 read the model" left open:
   before it, grouped among themselves; "learned since" compares "known now" with "gitlib knew" per package by advisory
   ids, so a vulnerability whose group gained aliases since is not counted as new.
 
+## As built (slice 4: secrets)
+
+Secret scanning (E8) is built in `packages/appsec/src/secrets` and the scan runner's `secrets` job, as appsec migration
+7. Where it fills in or adds to the sections above:
+
+- **A secret scan is a job recording of its own kind, `secret_scan`,** not `scan`: SBOM coverage reads every `scan`
+  recording of a copy as an attempt on a commit, and a history scan is not one. Start row when the runner's job is
+  handed over (copy, lineage, how many commits included and excluded, whether it reads the whole history, the key's
+  id); outcome `ok` written with its facts, `failed` with why and whether the scanner (`job`) or the runner (`runner`)
+  failed, or one-shot `skipped` with the reason (no key, a runner built before secret scanning), written again only when
+  the reason changes. A recordings index by copy covers them as `recordings_scans_by_copy` covers SBOM scans.
+- **Three fact tables:** `secret_findings` (one row per occurrence, written once: a scan that covers a commit again adds
+  nothing), `secret_scan_heads` (key: lineage and commit; "the history behind this commit was scanned in this
+  lineage") and `secret_rotations` (key: issue; the newest row is the status in force).
+- **What is scanned is worked out from the heads,** as "has this commit an SBOM?" is from observations: the commits the
+  copy's refs point at that are not heads of its lineage are included, and the lineage's newest heads are excluded
+  (`git log <included> ^<excluded>` in the runner). The first scan of a lineage has no heads, so it reads the whole
+  history behind the tip and every tag. Gitleaks takes both lists as one argument, which Linux limits to 128 KiB, so a
+  job names at most 2,000 commits; heads beyond that are left out of the bound (an older head is almost always behind a
+  newer one) and included commits beyond half of it wait for the next pass. An excluded commit the clone no longer has
+  (rewritten history) is dropped by the runner and reported; its history is scanned again, and occurrences already
+  recorded add nothing.
+- **A secret occurrence is at a commit,** keyed by lineage, commit, file, line, column, rule and keyed hash. Its link
+  in `issue_links` has `commit_sha` set and no lineage: the issue belongs to none. The lineage and the copy it was read
+  through are in `secret_findings`. Findings are sorted into issues in the same transaction that records them, so they
+  are never "not sorted yet"; `syncIssues` also sorts any recorded secret finding without a current link (after a
+  rules change).
+- **Rotation status is a fact about the issue,** with `valid_from` like a statement: the recording's time unless you
+  say it happened earlier, which reads flag as backdated (decision 4). A date later than the recording is refused. It
+  has no scope and no expiry: a secret is rotated everywhere or nowhere. OpenVEX statements are refused on secret
+  issues.
+- **Facts about the key:** each finding and head records the id of the key its hash was made with (`key_id`, an HMAC of
+  a fixed string, 16 hex characters, that says nothing about the key). That is how a missing or changed key is told
+  apart from "no secrets": reads compare the key in the app home with the ids recorded.
+- **Ship time and "as of":** `currentRotations(db, issues, { asOf })` reads the status gitlib knew at a time. The
+  release report does not show secrets yet.
+
+Checked against the runner's pinned Gitleaks 8.30.1 image (2026-12-17): `gitleaks git <scratch repository> --log-opts
+"--full-history --diff-filter=tuxdb <included> ^<excluded>" --report-path -` reads history through a bare repository
+that only borrows the clone's objects, as a non-root user, with every capability dropped and a read-only root
+filesystem; its JSON carries `Secret` and `Match` but no `Line` or `Fragment` (both are `json:"-"` or empty in git
+mode); `Fingerprint` is `commit:file:rule:line`; a bad revision is logged as `ERR [git] fatal: …` and the exit code is
+still 0 with an empty report.
 ## As built (code findings: E9)
 
 Code scanning is built in `packages/appsec/src/findings` (the module is shared with infrastructure findings, E10) and
-`apps/scan-runner/src/code.ts`, as appsec migration 7. Where it adds to the sections above:
+`apps/scan-runner/src/code.ts`, as appsec migration 8. Where it adds to the sections above:
 
 - **Findings are stored once per content, like SBOMs.** A code scan's findings are normalised (sorted, every stored
   field in a fixed form) and hashed: `finding_sets` (one row per content; key `sha256`, with the kind and the
@@ -484,5 +527,5 @@ Code scanning is built in `packages/appsec/src/findings` (the module is shared w
   otherwise the oldest issue whose own parts, or any of whose linked occurrences' parts, have a rule of the same alias
   group, the same anchor (the fingerprint) and the same file or the file it was renamed from at its base. Occurrences
   are sorted in the order their commits' scans were recorded, so a chain of renames (or a rename then a rule rename)
-  is followed through the links in between. `syncIssues` sorts dependency, code and infrastructure occurrences in one
-  `job:issues` recording.
+  is followed through the links in between. `syncIssues` sorts dependency, secret, code and infrastructure occurrences
+  in one `job:issues` recording.

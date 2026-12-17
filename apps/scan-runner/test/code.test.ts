@@ -66,7 +66,7 @@ async function deps(script: Record<string, unknown>): Promise<CodeDeps> {
   return {
     git: g,
     opengrep,
-    versions: new ToolVersions({ syft: [], osvScanner: [], opengrep }, g, BASE_ENV),
+    versions: new ToolVersions({ syft: [], osvScanner: [], gitleaks: [], opengrep }, g, BASE_ENV),
     rules: (await loadRuleIndex(rulesDir)).index,
     reposDir: mount,
     maxOutputBytes: 1024 * 1024,

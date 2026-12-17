@@ -10,6 +10,7 @@ export interface ToolCommands {
   syft: string[];
   osvScanner: string[];
   opengrep: string[];
+  gitleaks: string[];
 }
 
 export class ToolVersions {
@@ -51,6 +52,16 @@ export class ToolVersions {
     });
   }
 
+  /** "8.30.1", from `gitleaks version` ("v8.30.1"). */
+  gitleaks(signal: AbortSignal): Promise<string> {
+    return this.cached("gitleaks", async () => {
+      const out = await this.run("gitleaks", this.commands.gitleaks, ["version"], signal);
+      const version = /^v?(\d+\.\d+\.\d+\S*)/.exec(out.trim())?.[1];
+      if (!version) throw new Error(`gitleaks version printed no version: ${out.slice(0, 200)}`);
+      return version;
+    });
+  }
+
   gitVersion(signal: AbortSignal): Promise<string> {
     return this.cached("git", () => this.git.version(signal));
   }
@@ -58,13 +69,14 @@ export class ToolVersions {
   /** For /health: each version, or null for a tool that cannot be run. */
   async all(): Promise<HealthResponse["tools"]> {
     const signal = AbortSignal.timeout(30_000);
-    const [git, syft, osvScanner, opengrep] = await Promise.all([
+    const [git, syft, osvScanner, gitleaks, opengrep] = await Promise.all([
       this.gitVersion(signal).catch(() => null),
       this.syft(signal).catch(() => null),
       this.osvScanner(signal).catch(() => null),
+      this.gitleaks(signal).catch(() => null),
       this.opengrep(signal).catch(() => null),
     ]);
-    return { git, syft, osvScanner, opengrep };
+    return { git, syft, osvScanner, gitleaks, opengrep };
   }
 
   /** The binaries do not change while the container runs; a failed lookup is retried next time. */

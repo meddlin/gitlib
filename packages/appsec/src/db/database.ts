@@ -23,7 +23,7 @@ export type ActorKind = (typeof ACTOR_KINDS)[number];
 export type Actor = `${ActorKind}:${string}`;
 
 /** What kind of act wrote the facts. `purge` is written only by `AppsecDatabase.purge`. */
-export const RECORDING_KINDS = ["scan", "match", "advisory_sync", "user", "job", "purge"] as const;
+export const RECORDING_KINDS = ["scan", "secret_scan", "match", "advisory_sync", "user", "job", "purge"] as const;
 export type RecordingKind = (typeof RECORDING_KINDS)[number];
 
 export const RECORDING_OUTCOMES = ["ok", "partial", "failed", "skipped"] as const;
