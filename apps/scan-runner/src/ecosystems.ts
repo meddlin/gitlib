@@ -87,3 +87,33 @@ export function ecosystemsInSbom(sbom: Record<string, unknown>): string[] {
   }
   return [...found].sort();
 }
+
+/**
+ * The package names among the SBOM's components (nested ones included), by OSV ecosystem: each purl's name (its last
+ * path segment, decoded) and the component's own name. Used to cut a large database down to the advisories that name
+ * them (osv-subset.ts), so both spellings are kept.
+ */
+export function packageNamesInSbom(sbom: Record<string, unknown>): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>();
+  const stack: unknown[] = [sbom.components];
+  while (stack.length > 0) {
+    const list = stack.pop();
+    if (!Array.isArray(list)) continue;
+    for (const component of list) {
+      if (!isRecord(component)) continue;
+      if (typeof component.purl === "string") {
+        const ecosystem = ecosystemOfPurl(component.purl);
+        if (ecosystem) {
+          const names = found.get(ecosystem) ?? new Set<string>();
+          const path = /^pkg:[A-Za-z0-9.+-]+\/([^@?#]*)/.exec(component.purl.trim())?.[1] ?? "";
+          const last = path.split("/").filter(Boolean).pop();
+          if (last) names.add(safeDecode(last));
+          if (typeof component.name === "string" && component.name !== "") names.add(component.name);
+          found.set(ecosystem, names);
+        }
+      }
+      if (component.components !== undefined) stack.push(component.components);
+    }
+  }
+  return found;
+}

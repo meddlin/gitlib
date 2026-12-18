@@ -9,14 +9,20 @@
 // version against an advisory of an ecosystem it has no version rules for. That happens as soon as an SBOM lists a
 // GitHub Action that has any advisory, and it would fail the whole match, losing every other ecosystem's findings.
 // The runner then runs it again without that ecosystem's database and lists the ecosystem as unchecked, with why.
+//
+// OSV-Scanner loads a whole ecosystem database on every run, which for npm (214 MiB) took 6–7 s of each match. For a
+// large database the run gets its own copy with only the advisories that name one of the SBOM's packages
+// (osv-subset.ts): the same records, so the same findings, in well under a second. The result names the snapshot
+// the copy was cut from.
 
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord, type MatchJobRequest, type MatchOutcome, type MatchResult, type UncheckedEcosystem } from "./contract.js";
-import { ecosystemsInSbom } from "./ecosystems.js";
+import { ecosystemsInSbom, packageNamesInSbom } from "./ecosystems.js";
 import { runTool, tail, toolEnv, type ToolRun } from "./exec.js";
 import type { JobContext } from "./jobs.js";
 import type { SnapshotStore } from "./osv-db.js";
+import { entriesFor, type SubsetIndexes, writeSubset } from "./osv-subset.js";
 import type { ToolVersions } from "./tools.js";
 
 export interface MatchDeps {
@@ -28,6 +34,8 @@ export interface MatchDeps {
   baseEnv: NodeJS.ProcessEnv;
   killGraceMs?: number;
   now?: () => Date;
+  /** Indexes of large snapshots, kept between runs. Without it every database is used whole. */
+  subsets?: SubsetIndexes;
 }
 
 /** OSV-Scanner recognises an SBOM by its file name; `.cdx.json` is CycloneDX's convention. */
@@ -49,6 +57,7 @@ export async function runMatchJob(request: MatchJobRequest, ctx: JobContext, dep
 
   const pinned = await deps.store.pin(request.jobId);
   try {
+    if (deps.subsets) await cutDatabases(request, ctx, pinned, deps.subsets, needed);
     const sbomPath = join(ctx.jobDir, SBOM_FILE);
     await writeFile(sbomPath, JSON.stringify(request.sbom), { mode: 0o600 });
     const home = join(ctx.jobDir, "home");
@@ -99,6 +108,34 @@ export async function runMatchJob(request: MatchJobRequest, ctx: JobContext, dep
     };
   } finally {
     await pinned.release();
+  }
+}
+
+/**
+ * Replaces each large database the SBOM needs, in this run's own folder, with one holding only the advisories that
+ * name its packages. A database that can't be cut is left whole: slower, never less complete.
+ */
+async function cutDatabases(
+  request: MatchJobRequest,
+  ctx: JobContext,
+  pinned: { cacheDir: string; databases: readonly { ecosystem: string; sha256: string }[] },
+  subsets: SubsetIndexes,
+  needed: readonly string[],
+): Promise<void> {
+  const names = packageNamesInSbom(request.sbom);
+  for (const db of pinned.databases) {
+    if (!needed.includes(db.ecosystem)) continue;
+    const path = join(pinned.cacheDir, "osv-scalibr", db.ecosystem, "all.zip");
+    try {
+      if (!(await subsets.wants(path))) continue;
+      const started = Date.now();
+      const index = await subsets.get(db.sha256, path);
+      const positions = entriesFor(index, names.get(db.ecosystem) ?? []);
+      await writeSubset(path, index, positions, path);
+      ctx.log(`${db.ecosystem}: ${positions.length} of ${index.entries.length} advisories name a package in the SBOM (${Date.now() - started} ms)`);
+    } catch (error) {
+      ctx.log(`${db.ecosystem}: using the whole database (${error instanceof Error ? error.message : String(error)})`);
+    }
   }
 }
 

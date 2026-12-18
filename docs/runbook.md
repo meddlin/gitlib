@@ -308,6 +308,13 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
   the runner keeps. Every result names the snapshot of each ecosystem it was matched against (SHA-256 of OSV's
   `all.zip` and when it was downloaded), and lists any ecosystem it had no database for as *unchecked*, so "no
   findings" is never confused with "not looked at".
+  OSV-Scanner reads a whole database on every run, and npm's is about 214 MiB (230,000 advisories, most of them
+  `MAL-` records of malicious packages): 6–7 s per npm match. So for a database of 8 MiB or more the runner gives each
+  run its own `all.zip` holding only the advisories that name one of the SBOM's packages, copied byte for byte from
+  the snapshot (names compared loosely, so a spelling difference never leaves one out). Findings are the same; a
+  match takes about 0.2 s. The runner indexes each such snapshot the first time it is used (about 2.5 s for npm) and
+  keeps the indexes of the newest four in memory, which costs it a few hundred MiB more while it runs. The job log
+  says how many advisories each run kept; a database it can't index is used whole.
 - **Secrets**: [Gitleaks](https://github.com/gitleaks/gitleaks) over a repository's history between commits `web`
   names, unredacted (a redacted secret leaves nothing to hash). The runner hashes each secret with the secret-hashing
   key and sends back the hash and where it is, never the secret, the matched text, the line or the commit's author and

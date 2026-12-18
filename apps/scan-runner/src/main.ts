@@ -8,6 +8,7 @@ import { RegistryClient } from "./registry.js";
 import { loadConfig } from "./config.js";
 import { JobQueue } from "./jobs.js";
 import { runMatchJob } from "./match.js";
+import { SubsetIndexes } from "./osv-subset.js";
 import { SnapshotStore } from "./osv-db.js";
 import { Git } from "./repo.js";
 import { loadRuleIndex } from "./rules.js";
@@ -30,6 +31,8 @@ async function main(): Promise<void> {
   await mkdir(config.scratchDir, { recursive: true });
 
   const git = new Git();
+  // Indexes of large OSV databases, so each match reads only the advisories its SBOM can match (osv-subset.ts).
+  const subsets = new SubsetIndexes();
   const commands = { syft: ["syft"], osvScanner: ["osv-scanner"], gitleaks: ["gitleaks"], opengrep: ["opengrep"], trivy: ["trivy"] };
   const registry = new RegistryClient();
   const rules = await loadRuleIndex(config.rulesDir);
@@ -63,6 +66,7 @@ async function main(): Promise<void> {
           store,
           maxOutputBytes: config.maxOutputBytes,
           baseEnv: process.env,
+          subsets,
         }),
       code: (request, ctx) =>
         runCodeJob(request, ctx, {

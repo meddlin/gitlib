@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MatchJobRequest } from "../src/contract.js";
 import { interpret, runMatchJob, unsupportedEcosystem, type MatchDeps } from "../src/match.js";
 import { SnapshotStore } from "../src/osv-db.js";
+import { entriesFor, indexSnapshot, SubsetIndexes, writeSubset } from "../src/osv-subset.js";
 import { Git } from "../src/repo.js";
 import { ToolVersions } from "../src/tools.js";
 import {
@@ -20,6 +21,7 @@ import {
   sha256,
   tempDir,
   zipBytes,
+  makeZip,
 } from "./helpers.js";
 
 let bucket: FakeOsvBucket;
@@ -152,6 +154,31 @@ describe("runMatchJob", () => {
     expect(seen.env).not.toHaveProperty("SECRET_TOKEN");
     // The run's frozen view is gone afterwards.
     expect(await readdir(join(dbDir, "runs"))).toEqual([]);
+  });
+
+  it("gives OSV-Scanner only the advisories that name the SBOM's packages, and still names the whole snapshot", async () => {
+    const npm = makeZip([
+      { name: "GHSA-lodash.json", text: JSON.stringify({ id: "GHSA-lodash", affected: [{ package: { ecosystem: "npm", name: "lodash" } }] }) },
+      { name: "MAL-evil.json", text: JSON.stringify({ id: "MAL-evil", affected: [{ package: { ecosystem: "npm", name: "evil" } }] }) },
+    ]);
+    bucket.set("npm", { feed: feed("2026-12-14T10:00:00Z", "GHSA-npm"), zip: npm });
+    const seenFile = join(scripts, "seen.json");
+    const ctx = context(jobDir);
+    const result = await runMatchJob(request(), ctx, { ...(await deps({ seenFile, exitCode: 0 })), subsets: new SubsetIndexes({ minBytes: 1 }) });
+
+    // What OSV-Scanner read for npm: the lodash advisory alone, as writeSubset makes it from the snapshot.
+    const dir = await tempDir("expected");
+    await writeFile(join(dir, "all.zip"), npm);
+    const index = await indexSnapshot(join(dir, "all.zip"));
+    await writeSubset(join(dir, "all.zip"), index, entriesFor(index, ["lodash"]), join(dir, "subset.zip"));
+    const seen = JSON.parse(await readFile(seenFile, "utf8")) as { seenDatabases: Record<string, string> };
+    expect(seen.seenDatabases.npm).toBe(sha256(await readFile(join(dir, "subset.zip"))));
+    // PyPI's snapshot is not a zip gitlib can read: it is used whole.
+    expect(seen.seenDatabases.PyPI).toBe(sha256(PYPI_V1));
+    expect(ctx.logs.some((line) => /^npm: 1 of 2 advisories name a package in the SBOM \(\d+ ms\)$/.test(line))).toBe(true);
+    expect(ctx.logs.some((line) => line.startsWith("PyPI: using the whole database"))).toBe(true);
+    // The result names the snapshot the subset was cut from.
+    expect(result.databases.find((db) => db.ecosystem === "npm")?.sha256).toBe(sha256(npm));
   });
 
   it("reports a clean result as clean", async () => {
