@@ -68,6 +68,7 @@ import {
   type SecretScanOutcome,
   type SyncResult,
   type WatchedRepo,
+  tipBehindWarning,
   type CopyFindingIssues,
   type FindingIssue,
   type FindingIssueDetail,
@@ -146,7 +147,7 @@ export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
 export const isAppsecInvocation = (invocation: { name: string }): invocation is AppsecInvocation => invocation.name in APPSEC_COMMAND_WORDS;
 
 const short = (commit: string) => commit.slice(0, 12);
-const branchName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "");
+const branchName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes)\//, "");
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 function watchedToDict(repo: WatchedRepo): Record<string, unknown> {
@@ -160,6 +161,7 @@ function watchedToDict(repo: WatchedRepo): Record<string, unknown> {
     lineage_root: repo.lineage?.root ?? null,
     default_branch: repo.lineage?.defaultBranch ?? null,
     default_tip: repo.defaultTip?.commit ?? null,
+    tip_behind: repo.tipBehind.map((branch) => ({ branch: branch.branch, tip: branch.tip, commits: branch.commits })),
     tags: repo.tags,
     releases: repo.releases,
     forge_copies: repo.forgeCopies.map((forge) => ({
@@ -184,7 +186,8 @@ export function renderWatched(repos: readonly WatchedRepo[]): string {
       if (repo.defaultTip) parts.push(`${branchName(repo.defaultTip.ref)} @ ${short(repo.defaultTip.commit)}`);
       parts.push(plural(repo.tags, "tag"), plural(repo.releases, "release"));
       for (const forge of repo.forgeCopies) parts.push(`${forge.remote}: ${forge.host}/${forge.slug ?? `#${forge.repoId}`}`);
-      return `${name}  ${parts.join("  ")}`;
+      const behind = tipBehindWarning(repo);
+      return `${name}  ${parts.join("  ")}${behind ? `\n${" ".repeat(width)}  Warning: ${behind}` : ""}`;
     })
     .join("\n");
 }

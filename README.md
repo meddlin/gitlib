@@ -194,10 +194,16 @@ With appsec off, each of these stops with "Application security is off" and how 
 `gitlib appsec status` works. For each watched repository gitlib records
 ([`docs/appsec-identities.md`](docs/appsec-identities.md)):
 
-- **Lineage:** the first commit on its default branch, following first parents. The default branch is the one
-  `origin/HEAD` names, else `main`, else `master`. A repository with none of those (a local-only repo on `trunk`), a
-  shallow clone, or one with no commits has no lineage. It stays on the list marked **can't be scanned**, with the
-  reason and the fix.
+- **Lineage:** the first commit on its default branch, following first parents. The default branch is the newest
+  of the default branches the clone's remotes name (`refs/remotes/<remote>/HEAD`): the one whose tip has the other
+  remotes' tips in its history. So a clone that pushes to GitLab and keeps GitHub as a mirror follows `gitlab/main`
+  whenever the mirror lags. Remotes on the same commit keep the branch followed before (else origin's); remotes that
+  have diverged follow origin's. With no remote default branch it is `main`, else `master`. A repository with none of
+  those (a local-only repo on `trunk`), a shallow clone, or one with no commits has no lineage. It stays on the list
+  marked **can't be scanned**, with the reason and the fix.
+- **A warning when the scanned tip is behind:** the watched list, the repo's Security tab and `watch list` say so
+  when another remote's default branch or your local `main` has commits the scanned tip lacks (a remote not fetched,
+  diverged remotes, or commits not pushed yet).
 - **Its local copy:** the clone gets an ID of its own that it keeps when it moves. A rescan (**Rescan** on the
   repository list, **Sync now**, or `gitlib appsec watch list`) follows a moved clone when exactly one clone has its
   lineage, the same way planning follows repos. When two clones could be the one that moved, gitlib asks: relink it.
@@ -592,8 +598,8 @@ name, or its whole path if another repo already has that name). Issues and proje
 folder, so they follow the repo when it moves:
 
 - After each scan, a repo that has gone from where planning expects it is looked for elsewhere by its **root
-  commit**: the first commit you reach by following first parents back from its default branch (`origin/HEAD` in a
-  clone, otherwise `main`, otherwise `master`). The branch you have checked out doesn't change it, and neither does
+  commit**: the first commit you reach by following first parents back from its default branch (the newest default
+  branch its remotes name, otherwise `main`, otherwise `master`). The branch you have checked out doesn't change it, and neither does
   merging in an unrelated history. If exactly one other repo has that root commit, planning follows it there on its
   own. Forks and second clones share a root commit, so when more than one repo could be the one that moved, nothing
   changes until you say which.

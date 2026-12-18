@@ -144,7 +144,7 @@ describe("lineage roots", () => {
       const args = command.slice(3).join(" ");
       asked.push(args);
       if (args === "rev-parse --is-shallow-repository") return ok("false\n");
-      if (args === "rev-parse --verify --quiet refs/heads/main^{commit}") return ok(`${tip}\n`);
+      if (args.startsWith("for-each-ref ")) return ok(`refs/heads/main\t\t${tip}\tcommit\n`);
       if (args === `rev-list --first-parent --max-parents=0 ${tip}`) return ok(`${root}\n`);
       return { status: 1, stdout: "", stderr: "" };
     };
@@ -152,8 +152,7 @@ describe("lineage roots", () => {
     expect(lineageRoot("/repo", fakeGit)).toBe(root);
     expect(asked).toEqual([
       "rev-parse --is-shallow-repository",
-      "rev-parse --verify --quiet refs/remotes/origin/HEAD^{commit}",
-      "rev-parse --verify --quiet refs/heads/main^{commit}",
+      "for-each-ref --format=%(refname)%09%(symref)%09%(objectname)%09%(objecttype) refs/remotes/*/HEAD refs/heads/main refs/heads/master",
       `rev-list --first-parent --max-parents=0 ${tip}`,
     ]);
     // A shallow clone is not looked into any further, and a git that cannot start has no answer.

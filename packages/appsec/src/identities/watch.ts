@@ -1,4 +1,4 @@
-import { describeLineageProblem, GitLibError, inspectLineage, type LineageProblem, type RepoRecord } from "@gitlib/core";
+import { branchesAheadOf, describeLineageProblem, GitLibError, inspectLineage, type BranchAhead, type LineageProblem, type RepoRecord } from "@gitlib/core";
 import type { Actor, RecordedRun } from "../db/database.js";
 import { isLocalCopyKey, newLocalCopyKey, parseForgeCopyKey, type ForgeProvider, type LocalCopyKey } from "./keys.js";
 import { copyLineages, forgeCopies, localCopies, readerOf, refsOf, releaseRowsOf, remotesOf, watchedCopies, type FactReader } from "./read.js";
@@ -163,9 +163,29 @@ export interface WatchedRepo {
   canScan: boolean;
   problem: string | null;
   defaultTip: { ref: string; commit: string } | null;
+  /**
+   * Branches the clone has (another remote's default branch, a local `main` or `master`) with commits the recorded
+   * default-branch tip lacks: appsec scans an older tip than the clone knows of. Empty when none, or not found.
+   */
+  tipBehind: BranchAhead[];
   tags: number;
   releases: number;
   forgeCopies: WatchedForgeCopy[];
+}
+
+/** A ref's short name: `refs/remotes/gitlab/main` is `gitlab/main`, `refs/heads/main` is `main`. */
+export const shortRefName = (ref: string): string => ref.replace(/^refs\/(?:heads|tags|remotes)\//, "");
+
+/**
+ * The warning for a scanned tip that is behind other branches of the clone, in words, or null when it isn't: e.g.
+ * "The scanned tip, origin/main @ 99843fc, is behind: gitlab/main has 3 commits it lacks."
+ */
+export function tipBehindWarning(repo: Pick<WatchedRepo, "defaultTip" | "tipBehind">): string | null {
+  if (!repo.defaultTip || repo.tipBehind.length === 0) return null;
+  const ahead = repo.tipBehind.map(
+    (branch) => `${branch.branch.startsWith("refs/heads/") ? "local " : ""}${shortRefName(branch.branch)} has ${branch.commits} ${branch.commits === 1 ? "commit" : "commits"}`,
+  );
+  return `The scanned tip, ${shortRefName(repo.defaultTip.ref)} @ ${repo.defaultTip.commit.slice(0, 7)}, is behind: ${ahead.join(", ")} it lacks.`;
 }
 
 /** Why a watched repo cannot be scanned, in words, or null when it can. */
@@ -215,6 +235,7 @@ export function listWatched(ctx: IdentityContext): WatchedRepo[] {
         lineage,
         lineageProblem,
         defaultTip: tip ? { ref: tip.ref, commit: tip.commit_sha } : null,
+        tipBehind: tip && record ? branchesAheadOf(record.absolutePath, run, tip.commit_sha, tip.ref) : [],
         tags: [...refs.keys()].filter((ref) => ref.startsWith("refs/tags/")).length,
         releases: new Set(releaseRowsOf(read, copy).filter((r) => r.source !== "forge").map((r) => r.tag)).size,
         forgeCopies: forgeLinks,

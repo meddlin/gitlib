@@ -8,6 +8,7 @@ import {
   matchMovedRepos,
   resolveDefaultBranch,
   runCommand,
+  branchesAheadOf,
   type FollowDeps,
   type RepoRecord,
 } from "../src/index.js";
@@ -107,8 +108,79 @@ describe("inspecting a repo's lineage", () => {
     const clone = path.join(fx.gitRoot, "clone");
     execFileSync("git", ["clone", "--quiet", `file://${upstream}`, clone], { stdio: "pipe" });
 
-    expect(resolveDefaultBranch(clone, runCommand)).toEqual({ ref: "refs/remotes/origin/HEAD", branch: "refs/remotes/origin/main", tip: first });
+    expect(resolveDefaultBranch(clone, runCommand)).toEqual({
+      ref: "refs/remotes/origin/HEAD",
+      branch: "refs/remotes/origin/main",
+      tip: first,
+      remote: "origin",
+      diverged: false,
+    });
     expect(inspectLineage(clone, runCommand)).toMatchObject({ root: first, defaultBranch: "refs/remotes/origin/main" });
+  });
+
+  it("follows the newest remote default branch, and says which branches the scanned tip is behind", () => {
+    // A GitHub mirror (origin) and the primary remote (gitlab), as a clone that switched remotes has them.
+    const upstream = fx.initRealGitRepo("upstream");
+    const first = commit(upstream, "first");
+    const clone = path.join(fx.gitRoot, "clone");
+    execFileSync("git", ["clone", "--quiet", `file://${upstream}`, clone], { stdio: "pipe" });
+    const primary = path.join(fx.gitRoot, "primary.git");
+    execFileSync("git", ["clone", "--quiet", "--bare", `file://${upstream}`, primary], { stdio: "pipe" });
+    git(clone, "remote", "add", "gitlab", `file://${primary}`);
+    git(clone, "fetch", "--quiet", "gitlab");
+    git(clone, "remote", "set-head", "gitlab", "main");
+
+    // Both on the same commit: a tie, kept by the branch followed before, else origin.
+    expect(resolveDefaultBranch(clone, runCommand)).toMatchObject({ branch: "refs/remotes/origin/main", remote: "origin", diverged: false });
+    expect(resolveDefaultBranch(clone, runCommand, { prefer: "refs/remotes/gitlab/main" })).toMatchObject({ branch: "refs/remotes/gitlab/main", tip: first });
+
+    // gitlab moves ahead: it is followed, and origin's branch is not ahead of it.
+    const work = path.join(fx.gitRoot, "work");
+    execFileSync("git", ["clone", "--quiet", `file://${primary}`, work], { stdio: "pipe" });
+    commit(work, "second");
+    const ahead = commit(work, "third");
+    git(work, "push", "--quiet", "origin", "main");
+    git(clone, "fetch", "--quiet", "gitlab");
+    expect(resolveDefaultBranch(clone, runCommand, { prefer: "refs/remotes/origin/main" })).toEqual({
+      ref: "refs/remotes/gitlab/HEAD",
+      branch: "refs/remotes/gitlab/main",
+      tip: ahead,
+      remote: "gitlab",
+      diverged: false,
+    });
+    expect(inspectLineage(clone, runCommand)).toMatchObject({ root: first, defaultBranch: "refs/remotes/gitlab/main", defaultBranchRef: "refs/remotes/gitlab/HEAD" });
+    expect(lineageRoot(clone, runCommand)).toBe(first);
+
+    // A tip scanned from origin is behind gitlab's branch; the branch it was read from never counts.
+    expect(branchesAheadOf(clone, runCommand, first, "refs/remotes/origin/main")).toEqual([{ branch: "refs/remotes/gitlab/main", tip: ahead, commits: 2 }]);
+    expect(branchesAheadOf(clone, runCommand, ahead, "refs/remotes/gitlab/main")).toEqual([]);
+
+    // A local main with a commit pushed nowhere yet is ahead too.
+    git(clone, "merge", "--quiet", "--ff-only", "gitlab/main");
+    const local = commit(clone, "local only");
+    expect(branchesAheadOf(clone, runCommand, ahead, "refs/remotes/gitlab/main")).toEqual([{ branch: "refs/heads/main", tip: local, commits: 1 }]);
+
+    // origin gets a commit gitlab lacks: diverged, so origin's is followed and gitlab's is ahead of it.
+    commit(upstream, "only on the mirror");
+    git(clone, "fetch", "--quiet", "origin");
+    const diverged = resolveDefaultBranch(clone, runCommand, { prefer: "refs/remotes/gitlab/main" });
+    expect(diverged).toMatchObject({ branch: "refs/remotes/origin/main", diverged: true });
+    const originTip = git(clone, "rev-parse", "origin/main");
+    expect(branchesAheadOf(clone, runCommand, originTip, "refs/remotes/origin/main").map((branch) => branch.branch)).toEqual(["refs/remotes/gitlab/main", "refs/heads/main"]);
+  });
+
+  it("falls back to a local main, then master, when no remote names a default branch", () => {
+    const repo = fx.initRealGitRepo("solo");
+    const first = commit(repo, "first");
+    git(repo, "branch", "-m", "main", "master");
+    expect(resolveDefaultBranch(repo, runCommand)).toEqual({ ref: "refs/heads/master", branch: "refs/heads/master", tip: first, remote: null, diverged: false });
+    // A remote without a recorded HEAD names no default branch.
+    const other = fx.initRealGitRepo("other");
+    commit(other, "elsewhere");
+    git(repo, "remote", "add", "other", `file://${other}`);
+    git(repo, "fetch", "--quiet", "other");
+    git(repo, "remote", "set-head", "other", "--delete");
+    expect(resolveDefaultBranch(repo, runCommand)).toMatchObject({ branch: "refs/heads/master" });
   });
 
   it("says why there is no lineage root", () => {
@@ -127,6 +199,6 @@ describe("inspecting a repo's lineage", () => {
     // A shallow clone still has a default branch and a tip to scan; only its root is unknown.
     expect(inspectLineage(shallow, runCommand)).toMatchObject({ root: null, problem: "shallow", shallow: true, tip });
 
-    expect(describeLineageProblem("no-default-branch")).toMatch(/no origin\/HEAD, main or master/);
+    expect(describeLineageProblem("no-default-branch")).toMatch(/no remote names one, and there is no main or master/);
   });
 });

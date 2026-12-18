@@ -126,6 +126,14 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
           </span>
         </p>
       ) : null}
+      {view.tipWarning ? (
+        <p role="status" className="inline-flex items-start gap-2 border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm" data-testid="tip-behind">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>
+            {view.tipWarning} Fetch that remote, or push the commits, and gitlib follows the newest remote default branch on its next sync.
+          </span>
+        </p>
+      ) : null}
 
       {view.issues ? <RepoIssues view={view.issues} copy={view.copy} tipState={tip && tipIsBranch ? tip.state : null} onChanged={load} /> : null}
       {view.codeIssues ? <RepoFindingIssues view={view.codeIssues} copy={view.copy} onChanged={load} /> : null}

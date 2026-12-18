@@ -17,6 +17,7 @@ import {
   relinkCopy,
   setShipTime,
   syncIdentities,
+  tipBehindWarning,
   unwatchRepos,
   watchRepos,
   type LocalCopyKey,
@@ -142,6 +143,40 @@ describe("the watched list", () => {
     expect(listWatched(fx.ctx())[0]).toMatchObject({ tags: 1, releases: 2 });
   });
 
+  it("follows the newest remote's default branch, and warns when the scanned tip is behind another branch", async () => {
+    // origin is a mirror that lags; gitlab is where work is pushed (as after a switch to GitLab).
+    const upstream = fx.repo("upstream");
+    const root = fx.git(upstream, "rev-parse", "HEAD");
+    const clone = fx.clone(upstream, "widget");
+    const primary = fx.path("primary.git");
+    fx.git(fx.gitRoot, "clone", "--quiet", "--bare", `file://${upstream}`, primary);
+    fx.git(clone, "remote", "add", "gitlab", `file://${primary}`);
+    const work = fx.clone(primary, "work");
+    const pushed = fx.commit(work, "pushed to gitlab only");
+    fx.git(work, "push", "--quiet", "origin", "main");
+    fx.git(clone, "fetch", "--quiet", "gitlab");
+    fx.git(clone, "remote", "set-head", "gitlab", "main");
+
+    const copy = await watchOne("widget");
+    const watched = () => listWatched(fx.ctx()).find((repo) => repo.copy === copy)!;
+    expect(watched()).toMatchObject({ lineage: { root, defaultBranch: "refs/remotes/gitlab/main" }, defaultTip: { ref: "refs/remotes/gitlab/main", commit: pushed }, tipBehind: [] });
+    expect(tipBehindWarning(watched())).toBeNull();
+
+    // The mirror catches up: a tie, so the branch followed before stays followed (no new lineage row).
+    fx.git(upstream, "pull", "--quiet", `file://${primary}`, "main");
+    fx.git(clone, "fetch", "--quiet", "origin");
+    const lineages = fx.rows("copy_lineages").length;
+    await syncIdentities(fx.ctx(), { trigger: "cli" });
+    expect(fx.rows("copy_lineages")).toHaveLength(lineages);
+    expect(watched().defaultTip).toEqual({ ref: "refs/remotes/gitlab/main", commit: pushed });
+
+    // A commit on local main that no remote has yet: the scanned tip is behind it, and the warning says so.
+    fx.git(clone, "merge", "--quiet", "--ff-only", "gitlab/main");
+    fx.commit(clone, "not pushed yet");
+    expect(watched().tipBehind).toEqual([{ branch: "refs/heads/main", tip: expect.any(String), commits: 1 }]);
+    expect(tipBehindWarning(watched())).toBe(`The scanned tip, gitlab/main @ ${pushed.slice(0, 7)}, is behind: local main has 1 commit it lacks.`);
+  });
+
   it("shows a watched repo without a lineage as one that can't be scanned, and records no lineage for it", async () => {
     const trunk = fx.repo("trunk-only");
     fx.git(trunk, "branch", "-m", "main", "trunk");
@@ -167,7 +202,7 @@ describe("the watched list", () => {
       ["shallow", false, "shallow"],
       ["trunk-only", false, "no-default-branch"],
     ]);
-    expect(watched.find((repo) => repo.path === "trunk-only")?.problem).toMatch(/^can't be scanned: it has no default branch: no origin\/HEAD, main or master/);
+    expect(watched.find((repo) => repo.path === "trunk-only")?.problem).toMatch(/^can't be scanned: it has no default branch: no remote names one, and there is no main or master/);
     expect(watched.find((repo) => repo.path === "shallow")?.problem).toMatch(/git fetch --unshallow/);
     expect(fx.rows("copy_lineages")).toEqual([]);
     // Refs have stable keys of their own, so the tags are still recorded.

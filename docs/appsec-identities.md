@@ -70,8 +70,13 @@ Following first parents only walks the default branch's own line of history, so 
 unrelated history cannot change the answer. On this repository it returns the same root as today's command, in about
 10 ms. The full set of roots is kept as data.
 
-The default branch is the forge copy's default branch when a local clone tracks one (`refs/remotes/origin/HEAD`).
-For a local-only repository it is `main`, else `master`, else a branch you choose.
+The default branch is a forge copy's default branch when a local clone tracks one (`refs/remotes/<remote>/HEAD`).
+With several remotes, the newest: the one whose tip has every other remote's default-branch tip in its history (as
+built 2026-12-18: a clone that pushes to GitLab and keeps GitHub as a push mirror otherwise followed the mirror,
+which lags until fetched). Remotes on the same commit keep the branch followed before, else origin's; remotes that
+have diverged follow origin's, and the scanned tip is shown as behind the other. For a local-only repository it is
+`main`, else `master`. The lineage root does not depend on which remote is picked: they share one first-parent
+history.
 
 ### Edge cases
 
@@ -175,7 +180,7 @@ fills in what this note left open:
   (`github:github.com:1296269`). Fact tables: `local_copies` (where a clone is; a row per move), `forge_copies`
   (slug, default branch and address as data), `copy_remotes` (which forge repository each remote of a clone names),
   `copy_lineages`, `watched_copies`, `ref_observations` and `releases`.
-- **No lineage, no lineage row.** A clone that is shallow, has no default branch (`origin/HEAD`, `main`, `master`;
+- **No lineage, no lineage row.** A clone that is shallow, has no default branch (a remote's `HEAD`, `main`, `master`;
   `init.defaultBranch` is not tried) or has no commits gets no `copy_lineages` row. It stays watched and is shown as
   "can't be scanned", with the reason from `inspectLineage` in `@gitlib/core`. Its refs are still recorded: they have
   keys of their own.
@@ -183,9 +188,9 @@ fills in what this note left open:
   or not, is claimed, as archived planning repos claim theirs. A clone found at its path stays the same copy even if
   its root changes there (a rewritten history shows as a new `copy_lineages` row). Relinking by hand is
   `gitlib appsec watch relink`.
-- **A forge copy's lineage** is recorded only when the clone's default branch came from `origin/HEAD` and the forge
-  names the same branch as its default.
-- **Refs** followed are the default branch (by the branch `origin/HEAD` points at, e.g. `refs/remotes/origin/main`)
+- **A forge copy's lineage** is recorded only when the clone's default branch came from that remote's `HEAD` and
+  the forge names the same branch as its default.
+- **Refs** followed are the default branch (by the branch the newest remote `HEAD` points at, e.g. `refs/remotes/gitlab/main`)
   and every tag that names a commit. A row is written when a ref is first seen, moves, or goes; "gone" also covers a
   branch that stopped being the default. When gitlib looked is in the sync job's recordings.
 - **Releases** have one row per source. Forge rows are on the forge copy (with GitHub's release ID; GitLab releases

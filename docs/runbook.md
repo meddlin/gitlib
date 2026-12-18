@@ -827,7 +827,8 @@ What the Security page (or `watch list`) can say about a watched repository, and
 | It says | Meaning and fix |
 | ------- | --------------- |
 | **can't be scanned:** it is a shallow clone | Cloned with `--depth`, so its first commit is unknown. In the repository on the host: `git fetch --unshallow`, then **Sync now** |
-| **can't be scanned:** it has no default branch | No `origin/HEAD`, `main` or `master`. For a clone, `git remote set-head origin --auto` sets `origin/HEAD`. A local-only repository needs a `main` (or `master`) branch |
+| **can't be scanned:** it has no default branch | No remote names a default branch (`refs/remotes/<remote>/HEAD`), and there is no `main` or `master`. For a clone, `git remote set-head origin --auto` records origin's. A local-only repository needs a `main` (or `master`) branch |
+| **The scanned tip, origin/main @ …, is behind:** gitlab/main has N commits it lacks | appsec follows the newest remote default branch, but this one has commits the scanned tip lacks. Usually the remotes have diverged (origin's is followed then), or the commits are only on your local `main`. Fetch the remote that is behind, or push, then **Sync now**. A remote whose `HEAD` isn't recorded is not looked at: `git remote set-head <remote> --auto` |
 | **can't be scanned:** it has no commits yet | Commit something, then **Sync now** |
 | **Not found** at its old path | It moved or was deleted. After a move gitlib follows it on the next rescan, unless two clones could be the one that moved. Then run `gitlib appsec watch relink <old path> <new path>` |
 | No GitHub or GitLab repository listed | The remote is on another host, the forge did not answer (the page says so under **Sync now**), or the repository is private and `GITLIB_GITHUB_TOKEN` / `GITLIB_GITLAB_TOKEN` is not set. A forge that answers "not found" removes the link |

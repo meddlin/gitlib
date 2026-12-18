@@ -16,6 +16,7 @@ import {
   SCAN_PASS_SOURCE,
   ScanScheduler,
   securityOverview,
+  tipBehindWarning,
   watchedCopies,
   type AllIssuesOverview,
   type CommitScan,
@@ -225,6 +226,8 @@ export interface RepoSecurityView {
   path: string;
   canScan: boolean;
   problem: string | null;
+  /** Says the scanned default-branch tip is behind other branches of the clone; null when it isn't. */
+  tipWarning: string | null;
   scanning: { by: string; since: string } | null;
   commits: CommitScanView[];
   attempts: ScanAttemptView[];
@@ -438,6 +441,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
       path: relativePath,
       canScan: false,
       problem: null,
+      tipWarning: null,
       scanning: null,
       commits: [],
       attempts: [],
@@ -454,6 +458,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
     path: results.repo.path,
     canScan: results.repo.canScan,
     problem: results.repo.problem,
+    tipWarning: tipBehindWarning(results.repo),
     scanning: leaseView(results.scanning),
     commits: results.commits.map(commitView),
     attempts: results.attempts.map(attemptView),

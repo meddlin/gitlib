@@ -6,6 +6,7 @@ import {
   openAppsecDatabase,
   readerOf,
   syncIdentities,
+  tipBehindWarning,
   watchedCopies,
   unwatchRepos,
   watchRepos,
@@ -31,6 +32,8 @@ export interface WatchedRepoView {
   lineageRoot: string | null;
   defaultBranch: string | null;
   defaultTip: string | null;
+  /** Says the scanned default-branch tip is behind other branches of the clone; null when it isn't. */
+  tipWarning: string | null;
   tags: number;
   releases: number;
   forgeCopies: { remote: string; label: string; url: string | null }[];
@@ -92,6 +95,7 @@ const toView = (repo: WatchedRepo): WatchedRepoView => ({
   lineageRoot: repo.lineage?.root ?? null,
   defaultBranch: repo.lineage?.defaultBranch ?? null,
   defaultTip: repo.defaultTip?.commit ?? null,
+  tipWarning: tipBehindWarning(repo),
   tags: repo.tags,
   releases: repo.releases,
   forgeCopies: repo.forgeCopies.map((forge) => ({
