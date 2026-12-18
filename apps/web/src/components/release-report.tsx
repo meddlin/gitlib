@@ -192,7 +192,15 @@ function ReleaseReportPage({ repo, tag }: { repo: string; tag: string }) {
         title="Known now"
         explain={`The commit's SBOM and its newest match run as of ${when(report.readAt)}.`}
         view={report.knownNow}
-        empty={report.knownNow.state === "not-scanned" ? "The commit has not been scanned yet." : report.knownNow.state === "not-matched" ? "Scanned, not matched yet." : undefined}
+        empty={
+          report.knownNow.state === "not-scanned"
+            ? "The commit has not been scanned yet."
+            : report.knownNow.state === "not-matched"
+              ? report.matchFailedNow
+                ? `Scanned, but matching its SBOM failed: ${report.matchFailedNow}`
+                : "Scanned, not matched yet."
+              : undefined
+        }
       />
       <Learned report={report} />
     </div>

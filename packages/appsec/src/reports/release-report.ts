@@ -27,7 +27,7 @@ import { listReleases, type ReleaseView } from "../identities/releases.js";
 import type { ReleaseSource } from "../identities/schema.js";
 import type { IdentityContext } from "../identities/sync.js";
 import { imagesAtCommits, type ImageAtCommit } from "../images/store.js";
-import { sbomsOfCommits, type SbomObservation } from "../scanning/attempts.js";
+import { latestMatchAttempts, sbomsOfCommits, type SbomObservation } from "../scanning/attempts.js";
 import { isClean, vulnerablePackages, type PackageVulnerability, type VulnerablePackage } from "../scanning/results.js";
 import { compareText } from "./read.js";
 
@@ -102,6 +102,8 @@ export interface ReleaseReport {
   /** Reconstructed: today's advisories filtered by their published dates. */
   publicAtShipTime: ReportView & { undated: number };
   knownNow: ReportView;
+  /** When known now is `not-matched` because the newest match of the commit's SBOM failed: why. Else null. */
+  matchFailedNow: string | null;
   learnedSinceShipping: {
     /** False when "gitlib knew at ship time" had nothing to compare against (not scanned or not matched by then). */
     comparable: boolean;
@@ -289,12 +291,20 @@ export function releaseReport(ctx: IdentityContext, copy: LocalCopyKey, tag: str
     knewAtShipTime,
     publicAtShipTime,
     knownNow,
+    matchFailedNow: matchFailure(ctx, knownNow),
     learnedSinceShipping: {
       comparable,
       learned: difference(allPackages(knownNow), allPackages(knewAtShipTime)).map((entry) => item(entry, true)).sort(order),
       noLongerReported: difference(allPackages(knewAtShipTime), allPackages(knownNow)).map((entry) => item(entry, false)).sort(order),
     },
   };
+}
+
+/** Why the newest match of a view's SBOM failed, when the view is not matched because of it. */
+function matchFailure(ctx: IdentityContext, view: ReportView): string | null {
+  if (view.state !== "not-matched" || !view.sbom) return null;
+  const attempt = latestMatchAttempts(ctx.db, [view.sbom.sha256]).get(view.sbom.sha256);
+  return attempt?.outcome === "failed" ? (attempt.error ?? "no reason recorded") : null;
 }
 
 /** When gitlib first recorded an SBOM of `commit`, through any clone. */

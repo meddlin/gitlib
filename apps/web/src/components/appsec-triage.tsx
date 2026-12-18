@@ -339,12 +339,20 @@ export function StatementDialog({
           {copy ? (
             <fieldset className="grid gap-1 text-sm">
               <legend className="mb-1 text-sm font-medium">Applies to</legend>
-              <label className="flex items-center gap-2">
-                <input type="radio" name={`${id}-scope`} checked={scope === "lineage"} onChange={() => setScope("lineage")} /> Every copy of this repository (clones
-                and forks of its history)
+              <label className="flex items-center gap-2" htmlFor={`${id}-scope-lineage`}>
+                <input
+                  type="radio"
+                  id={`${id}-scope-lineage`}
+                  name={`${id}-scope`}
+                  value="lineage"
+                  checked={scope === "lineage"}
+                  onChange={() => setScope("lineage")}
+                />{" "}
+                Every copy of this repository (clones and forks of its history)
               </label>
-              <label className="flex items-center gap-2">
-                <input type="radio" name={`${id}-scope`} checked={scope === "copy"} onChange={() => setScope("copy")} /> This clone only (takes precedence here)
+              <label className="flex items-center gap-2" htmlFor={`${id}-scope-copy`}>
+                <input type="radio" id={`${id}-scope-copy`} name={`${id}-scope`} value="copy" checked={scope === "copy"} onChange={() => setScope("copy")} /> This
+                clone only (takes precedence here)
               </label>
             </fieldset>
           ) : null}

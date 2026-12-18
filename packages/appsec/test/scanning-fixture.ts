@@ -84,6 +84,8 @@ export class ScanFixture extends IdentityFixture {
   readonly secretsAt = new Map<string, { file: string; line: number; secret: string; rule: string }[]>();
   /** When set, every secrets job fails with this reason. */
   secretsFailure: string | null = null;
+  /** When set, every match job fails with it. */
+  matchFailure: string | null = null;
 
   constructor() {
     super();
@@ -204,6 +206,14 @@ export class ScanFixture extends IdentityFixture {
         return { result: { ...SBOM_RESULT, tool, jobId: request.jobId, repo: request.repo, commit: request.commit, sbom } };
       }
       if (request.type !== "match") return undefined;
+      if (this.matchFailure !== null) {
+        const error = this.matchFailure;
+        return {
+          streams: [[{ type: "done" as const, state: "failed" as const, error }]],
+          status: { jobId: request.jobId, type: "match" as const, state: "failed" as const, queuedAt: "2026-12-14T12:00:00.000Z", error },
+          result: null,
+        };
+      }
       const packages: ReportPackage[] = componentsOf(request).flatMap(({ name, version }) => {
         const vulnerabilities = this.advisories.get(`${name}@${version}`);
         return vulnerabilities ? [{ name, version, ecosystem: this.ecosystems.get(name) ?? "npm", vulnerabilities }] : [];

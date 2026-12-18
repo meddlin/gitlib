@@ -28,7 +28,7 @@ function sinceWhenLine(entry: PackageSinceWhen): string | null {
 
 const GAP_WORDS = {
   "not-scanned": "not scanned",
-  "not-matched": "scanned, not matched yet",
+  "not-matched": "scanned, not matched against advisories",
   unchecked: "matched without a database for its ecosystem",
   "image-not-checked": "a base image was not checked",
   "cant-scan": "can't be scanned",
@@ -231,7 +231,13 @@ export function renderReleaseReport(report: ReleaseReport): string {
   const { comparable, learned, noLongerReported } = report.learnedSinceShipping;
   // With no match run now there is nothing to compare, which is not the same as nothing learned.
   const unknownNow =
-    report.knownNow.state === "not-scanned" ? "not known: the commit has not been scanned" : report.knownNow.state === "not-matched" ? "not known: the commit has not been matched against advisories yet" : null;
+    report.knownNow.state === "not-scanned"
+      ? "not known: the commit has not been scanned"
+      : report.knownNow.state === "not-matched"
+        ? report.matchFailedNow
+          ? `not known: matching the commit's SBOM failed (${report.matchFailedNow})`
+          : "not known: the commit has not been matched against advisories yet"
+        : null;
   lines.push(`Learned since shipping: ${unknownNow ?? (learned.length === 0 && noLongerReported.length === 0 ? "nothing" : plural(learned.length, "vulnerability", "vulnerabilities"))}`);
   if (!comparable) lines.push(`  gitlib had ${report.knewAtShipTime.state === "not-scanned" ? "not scanned" : "not matched"} this commit by ship time, so all of it was learned after.`);
   lines.push(...learned.map(learnedLine));

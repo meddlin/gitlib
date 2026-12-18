@@ -17,6 +17,7 @@ import {
   ScanScheduler,
   securityOverview,
   tipBehindWarning,
+  uncheckedReason,
   watchedCopies,
   type AllIssuesOverview,
   type CommitScan,
@@ -309,7 +310,7 @@ function commitView(commit: CommitScan): CommitScanView {
           complete: commit.match.complete,
           databasesSha256: commit.match.databasesSha256,
           databases: commit.match.databases.map((db) => ({ ecosystem: db.ecosystem, sha256: db.sha256, downloadedAt: db.downloadedAt })),
-          unchecked: commit.match.unchecked,
+          unchecked: commit.match.unchecked.map((item) => ({ ecosystem: item.ecosystem, reason: uncheckedReason(item.ecosystem, item.reason) })),
           recordedAt: commit.match.recordedAt,
           findings: commit.packages.reduce((sum, pkg) => sum + pkg.vulnerabilities.length, 0),
         }

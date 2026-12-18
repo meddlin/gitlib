@@ -23,7 +23,7 @@ import type { SeverityRating } from "../dependencies/severity.js";
 import { copyLineages, localCopies, readerOf, watchedCopies } from "../identities/read.js";
 import type { IdentityContext } from "../identities/sync.js";
 import { imagesAtCommits, type ImageAtCommit } from "../images/store.js";
-import { sbomsOfCommits } from "../scanning/attempts.js";
+import { latestMatchAttempts, sbomsOfCommits } from "../scanning/attempts.js";
 import type { AdvisoryNote, RefName } from "../scanning/results.js";
 import { commitsScannedThrough, compareText, componentsOf, ecosystemsOf, firstPublished, refTargetsAsOf } from "./read.js";
 import { gitManifestHistory, sinceWhen, type ManifestHistory, type SinceWhenResult } from "./since-when.js";
@@ -314,7 +314,12 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
       let gap: GapState | null = null;
       let detail: string | null = null;
       if (!observation) gap = "not-scanned";
-      else if (!match) gap = "not-matched";
+      else if (!match) {
+        gap = "not-matched";
+        // Read now, say whether its newest match failed or was never tried: "not matched yet" would hide a failure.
+        const attempt = asOf === undefined ? latestMatchAttempts(db, [observation.sbom]).get(observation.sbom) : undefined;
+        detail = attempt?.outcome === "failed" ? `its match failed: ${attempt.error ?? "no reason recorded"}` : asOf === undefined ? "no match run yet" : null;
+      }
       else if (!checked(match, ecosystems)) {
         gap = "unchecked";
         detail = `no advisory database for ${match.unchecked.map((item) => item.ecosystem).join(", ")}`;

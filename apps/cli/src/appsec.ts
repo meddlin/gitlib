@@ -69,6 +69,7 @@ import {
   type SyncResult,
   type WatchedRepo,
   tipBehindWarning,
+  uncheckedReason,
   type CopyFindingIssues,
   type FindingIssue,
   type FindingIssueDetail,
@@ -288,6 +289,8 @@ export function renderScanResults(results: CopyScanResults): string {
   if (results.repo.problem) lines.push(results.repo.problem);
   if (results.scanning) lines.push(`Being scanned by ${results.scanning.holder.split(":").slice(0, 2).join(":")} since ${results.scanning.takenAt}.`);
   if (results.commits.length === 0) lines.push("No default branch or tags recorded yet.");
+  // Most commits are matched against the same snapshots: list them once, the first time.
+  const shownDatabases = new Set<string>();
   for (const commit of results.commits) {
     const names = commit.refs.map((ref) => ref.name).join(", ");
     const state = commit.state === "vulnerable" ? `${plural(commit.packages.length, "vulnerable package")}` : STATE_WORDS[commit.state];
@@ -324,9 +327,11 @@ export function renderScanResults(results: CopyScanResults): string {
     for (const image of commit.unresolvedImages) lines.push(`  base image in ${image.file}:${image.line}: ${image.reason}`);
     if (commit.match) {
       lines.push(`  matched ${commit.match.recordedAt} by ${commit.match.matcher.name} ${commit.match.matcher.version} against OSV databases ${digest(commit.match.databasesSha256)}`);
-      for (const db of commit.match.databases) lines.push(`    ${db.ecosystem}: ${digest(db.sha256)}, downloaded ${db.downloadedAt}`);
+      if (shownDatabases.has(commit.match.databasesSha256)) lines.push("    (the same snapshots as above)");
+      else for (const db of commit.match.databases) lines.push(`    ${db.ecosystem}: ${digest(db.sha256)}, downloaded ${db.downloadedAt}`);
+      shownDatabases.add(commit.match.databasesSha256);
       if (commit.match.unchecked.length > 0) {
-        lines.push(`  not checked: ${commit.match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}`);
+        lines.push(`  not checked: ${commit.match.unchecked.map((item) => `${item.ecosystem} (${uncheckedReason(item.ecosystem, item.reason)})`).join(", ")}`);
       }
     }
     if (commit.matchFailure) lines.push(`  matching failed ${commit.matchFailure.endedAt ?? commit.matchFailure.startedAt}: ${commit.matchFailure.error}`);
