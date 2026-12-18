@@ -52,6 +52,7 @@ import { DEFAULT_IMAGE_PLATFORM, DEFAULT_MAX_IMAGE_MB, writeDockerfileImages, ty
 import { runnerRepoPath, runScanJob, WEB_REPOS_DIR } from "../scan-runner/run.js";
 import { syncIssues, type IssueSyncSummary } from "../issues/sorting.js";
 import { scanCopySecrets, SecretScanRunnerError, secretScanNeeded, type SecretScanOutcome } from "../secrets/scan.js";
+import { currentScanners, findingsOutdated, sbomOutdated, type CurrentScanners } from "./outdated.js";
 import { latestMatchAttempts, sbomsOfCommits, scanAttemptsOf, type ScanFailure, type ScanKind, type ScanTrigger } from "./attempts.js";
 import { SBOM_OBSERVATIONS } from "./schema.js";
 
@@ -96,6 +97,11 @@ export interface ScanPassOptions {
   onEvent?: (event: ScanEvent) => void;
   maxCommitsPerCopy?: number;
   leaseTtlMs?: number;
+  /**
+   * Also rescan tags whose newest scan was made with older scanners or rules than the runner has now. The
+   * default-branch tip is always rescanned then; tags only when asked (owner's decision, 2026-12-18).
+   */
+  rescanTags?: boolean;
 }
 
 export type ScanEvent =
@@ -117,6 +123,8 @@ export type ScanEvent =
   | { type: "skipped"; copy: string; path: string; reason: string }
   | { type: "busy"; copy: string; path: string; heldBy: Lease }
   | { type: "up-to-date"; copy: string; path: string }
+  /** A commit already scanned is scanned again: the runner's scanners or rules are newer than the ones it was scanned with. */
+  | { type: "rescan"; copy: string; path: string; commit: string; refs: string[]; reasons: string[] }
   | { type: "secrets"; copy: string; path: string; outcome: SecretScanOutcome };
 
 export type CopyScanStatus =
@@ -234,6 +242,10 @@ interface PassState {
   /** Why code or infrastructure scanning is left out for the rest of the pass (the runner refused the job), or null. */
   codeUnavailable: string | null;
   infrastructureUnavailable: string | null;
+  /** Rescan tags with outdated scans too, not only the tip. */
+  rescanTags: boolean;
+  /** The runner's scanners and rules, asked once per pass (null: it did not say, so nothing is rescanned). */
+  current: Promise<CurrentScanners | null> | null;
 }
 
 /**
@@ -264,6 +276,8 @@ export async function runScanPass(ctx: ScanContext, options: ScanPassOptions): P
     holder: `${actor}:${process.pid}:${randomBytes(4).toString("hex")}`,
     codeUnavailable: null,
     infrastructureUnavailable: null,
+    rescanTags: options.rescanTags ?? false,
+    current: null,
   };
 
   const copies: CopyScanSummary[] = [];
@@ -409,6 +423,8 @@ interface PlannedTarget extends RefTarget {
   sbom: boolean;
   code: boolean;
   infrastructure: boolean;
+  /** Why each scan of a commit already scanned is done again (older scanners or rules), by kind; empty for new ones. */
+  rescan: Partial<Record<ScanKind, string>>;
 }
 
 interface Plan {
@@ -419,37 +435,61 @@ interface Plan {
   unmatched: string[];
 }
 
-/** What a copy needs, read from the facts as they stand: commits with no SBOM, and with no code scan. */
-function planCopy(state: PassState, copy: string): Plan {
+/**
+ * What a copy needs, read from the facts as they stand: commits with no SBOM, and with no code or infrastructure
+ * scan; and the default-branch tip (every tag too with `rescanTags`) when its newest scan was made with older
+ * scanners or rules than `current`.
+ */
+function planCopy(state: PassState, copy: string, current: CurrentScanners | null): Plan {
   const { db } = state.ctx;
-  const all = refTargets(readerOf(db), copy);
+  const read = readerOf(db);
+  const all = refTargets(read, copy);
+  const defaultBranch = copyLineages(read).get(copy)?.default_branch ?? null;
   const commits = all.map((target) => target.commit);
   const observed = sbomsOfCommits(db, commits);
   const scannedCode = state.codeUnavailable === null ? findingsOfCommits(db, "code", commits) : null;
   const scannedInfra = state.infrastructureUnavailable === null ? findingsOfCommits(db, "infrastructure", commits) : null;
 
+  // The newest attempt of each kind at each commit.
+  const newest = new Map<string, { outcome: RecordingOutcome | null; failure: ScanFailure | null; endedAt: string | null; rescan: string | null }>();
+  for (const attempt of scanAttemptsOf(db, copy, { limit: 1000 })) {
+    const key = `${attempt.scanner}\u0000${attempt.commit}`;
+    if (attempt.commit && !newest.has(key)) newest.set(key, attempt);
+  }
   // A scheduled pass leaves alone what the scanner itself failed on recently: it would only fail again.
   const recentFailure = new Set<string>();
   if (state.trigger === "schedule") {
-    const newest = new Map<string, { outcome: RecordingOutcome | null; failure: ScanFailure | null; endedAt: string | null }>();
-    for (const attempt of scanAttemptsOf(db, copy, { limit: 1000 })) {
-      const key = `${attempt.scanner}\u0000${attempt.commit}`;
-      if (attempt.commit && !newest.has(key)) newest.set(key, attempt);
-    }
     const cutoff = db.now().getTime() - FAILED_COMMIT_RETRY_MS;
     for (const [key, last] of newest) {
       if (last.outcome === "failed" && last.failure === "job" && last.endedAt !== null && Date.parse(last.endedAt) > cutoff) recentFailure.add(key);
     }
   }
-  const wants = (kind: ScanKind, commit: string, done: boolean) => ({ needed: !done, due: !done && !recentFailure.has(`${kind}\u0000${commit}`) });
+  const wants = (kind: ScanKind, commit: string, done: boolean, found: string | null) => {
+    // A rescan for the same reason that already ran to its end changed nothing (the runner's health and its jobs
+    // disagree about a version): doing it again would not either.
+    const last = newest.get(`${kind}\u0000${commit}`);
+    const outdated = found !== null && last?.outcome === "ok" && last.rescan === found ? null : found;
+    const needed = !done || outdated !== null;
+    return { needed, due: needed && !recentFailure.has(`${kind}\u0000${commit}`), rescan: done ? outdated : null };
+  };
+  const none = { needed: false, due: false, rescan: null };
 
   let waiting = 0;
   const due: PlannedTarget[] = [];
   for (const target of all) {
-    const sbom = wants("sbom", target.commit, observed.has(target.commit));
-    const code = scannedCode === null ? { needed: false, due: false } : wants("code", target.commit, scannedCode.has(target.commit));
-    const infra = scannedInfra === null ? { needed: false, due: false } : wants("infrastructure", target.commit, scannedInfra.has(target.commit));
-    if (sbom.due || code.due || infra.due) due.push({ ...target, sbom: sbom.due, code: code.due, infrastructure: infra.due });
+    const checkVersions = current !== null && (state.rescanTags || (defaultBranch !== null && target.refs.includes(defaultBranch)));
+    const sbomScan = observed.get(target.commit);
+    const codeScan = scannedCode?.get(target.commit);
+    const infraScan = scannedInfra?.get(target.commit);
+    const sbom = wants("sbom", target.commit, sbomScan !== undefined, checkVersions && sbomScan ? sbomOutdated(sbomScan.generator, current) : null);
+    const code = scannedCode === null ? none : wants("code", target.commit, codeScan !== undefined, checkVersions && codeScan ? findingsOutdated("code", codeScan, current) : null);
+    const infra =
+      scannedInfra === null ? none : wants("infrastructure", target.commit, infraScan !== undefined, checkVersions && infraScan ? findingsOutdated("infrastructure", infraScan, current) : null);
+    const rescan: PlannedTarget["rescan"] = {};
+    if (sbom.due && sbom.rescan) rescan.sbom = sbom.rescan;
+    if (code.due && code.rescan) rescan.code = code.rescan;
+    if (infra.due && infra.rescan) rescan.infrastructure = infra.rescan;
+    if (sbom.due || code.due || infra.due) due.push({ ...target, sbom: sbom.due, code: code.due, infrastructure: infra.due, rescan });
     else if (sbom.needed || code.needed || infra.needed) waiting++;
   }
 
@@ -486,7 +526,8 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
     return emptySummary(repo, "skipped", where.problem);
   }
 
-  const first = planCopy(state, repo.copy);
+  const current = await currentScannersOf(state);
+  const first = planCopy(state, repo.copy, current);
   if (first.targets.length === 0 && first.unmatched.length === 0 && !secretScanNeeded(ctx.db, repo.copy, refTargets(readerOf(ctx.db), repo.copy), state.trigger)) {
     state.onEvent({ type: "up-to-date", copy: repo.copy, path: repo.path });
     return { ...emptySummary(repo, "up-to-date", null), remaining: first.remaining };
@@ -513,7 +554,7 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
   const summary = emptySummary(repo, "scanned", null);
   try {
     // Planned again under the lease: another holder may have scanned some of it meanwhile.
-    const plan = planCopy(state, repo.copy);
+    const plan = planCopy(state, repo.copy, current);
     summary.remaining = plan.remaining;
     state.onEvent({ type: "copy", copy: repo.copy, path: repo.path, commits: plan.targets.length, remaining: plan.remaining });
     const fresh: string[] = [];
@@ -524,6 +565,8 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
       infrastructure: newestFindingObservation(state.ctx.db, repo.copy, "infrastructure")?.commit ?? null,
     };
     for (const target of plan.targets) {
+      const reasons = [...new Set(Object.values(target.rescan))];
+      if (reasons.length > 0) state.onEvent({ type: "rescan", copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, reasons });
       if (target.sbom) {
         const scanned = await scanCommit(state, repo, where.path, target, signal, summary);
         if (scanned) (scanned.stored ? fresh : known).push(scanned.sbom);
@@ -589,6 +632,18 @@ async function scanCopy(state: PassState, repo: WatchedRepo, record: RepoRecord 
   return summary;
 }
 
+/**
+ * The runner's scanners and rules, asked once per pass and only when a copy gets that far. A runner that does not
+ * answer gives null: nothing is rescanned, and the scans themselves say what is wrong.
+ */
+function currentScannersOf(state: PassState): Promise<CurrentScanners | null> {
+  state.current ??= state.ctx.runner.health(state.signal).then(
+    (health) => currentScanners(health),
+    () => null,
+  );
+  return state.current;
+}
+
 /** Errors that mean the runner, not this commit, is the problem; the pass stops on them. */
 const isJobError = (error: unknown): boolean => error instanceof ScanJobFailedError || error instanceof AppsecMatchError;
 
@@ -600,13 +655,22 @@ async function scanCommit(
   state: PassState,
   repo: WatchedRepo,
   runnerPath: string,
-  target: RefTarget,
+  target: PlannedTarget,
   signal: AbortSignal,
   summary: CopyScanSummary,
 ): Promise<{ sbom: string; stored: boolean } | null> {
   const { db, runner } = state.ctx;
   const jobId = sbomJobId(target.commit);
-  const base = { copy: repo.copy, path: repo.path, commit: target.commit, refs: target.refs, trigger: state.trigger, pass: state.passId, jobId };
+  const base = {
+    copy: repo.copy,
+    path: repo.path,
+    commit: target.commit,
+    refs: target.refs,
+    trigger: state.trigger,
+    pass: state.passId,
+    jobId,
+    ...(target.rescan.sbom ? { rescan: target.rescan.sbom } : {}),
+  };
   const start = db.start({ kind: "scan", actor: state.actor, source: "syft", detail: base });
   const fail = (error: unknown, failure: ScanFailure) => {
     const text = message(error);
@@ -718,7 +782,7 @@ async function scanFindings(
   kind: FindingKind,
   repo: WatchedRepo,
   runnerPath: string,
-  target: RefTarget,
+  target: PlannedTarget,
   base: string | null,
   signal: AbortSignal,
   summary: CopyScanSummary,
@@ -735,6 +799,7 @@ async function scanFindings(
     jobId,
     scanner: kind,
     ...(base ? { base } : {}),
+    ...(target.rescan[kind] ? { rescan: target.rescan[kind] } : {}),
   };
   const scanned = kind === "code" ? summary.code : summary.infrastructure;
   const failures = kind === "code" ? summary.codeFailed : summary.infrastructureFailed;

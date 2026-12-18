@@ -88,7 +88,7 @@ export type AppsecInvocation =
   | { name: "appsec-watch-relink"; repo: string; path: string }
   | { name: "appsec-releases"; repo: string; json?: boolean }
   | { name: "appsec-ship-time"; repo: string; tag: string; time?: string; clear?: boolean }
-  | { name: "appsec-scan"; repo?: string }
+  | { name: "appsec-scan"; repo?: string; rescan?: boolean }
   | { name: "appsec-results"; repo: string; json?: boolean }
   | { name: "appsec-rematch" }
   | { name: "appsec-cve"; id: string; json?: boolean; asOf?: string }
@@ -245,6 +245,8 @@ function scanEventLine(event: ScanEvent): string {
       return `${event.path}: not scanned: ${event.heldBy.holder.split(":").slice(0, 2).join(":")} is scanning it (since ${event.heldBy.takenAt})`;
     case "up-to-date":
       return `${event.path}: up to date (every ref's commit has been scanned, and its history scanned for secrets)`;
+    case "rescan":
+      return `  ${refNames(event.refs)} @ ${short(event.commit)}: scanning again: ${event.reasons.join("; ")}`;
     case "secrets":
       return `  ${secretScanWords(event.outcome)}`;
   }
@@ -872,7 +874,12 @@ export async function runAppsecCommand(
       // Scanning first lets the sync follow repos that moved; the pass syncs identities, then scans under each copy's lease.
       app.refresh();
       const copies = invocation.repo ? [resolveWatchedCopy(ctx, invocation.repo)] : undefined;
-      const pass = await runScanPass(scanContext(), { trigger: "cli", ...(copies ? { copies } : {}), onEvent: (event) => print(scanEventLine(event)) });
+      const pass = await runScanPass(scanContext(), {
+        trigger: "cli",
+        ...(copies ? { copies } : {}),
+        ...(invocation.rescan ? { rescanTags: true } : {}),
+        onEvent: (event) => print(scanEventLine(event)),
+      });
       if (pass.copies.length === 0) print("No repositories are watched. Add one with `gitlib appsec watch add <repo>`.");
       if (pass.stopped) {
         print(`Stopped: ${pass.stopped}`);

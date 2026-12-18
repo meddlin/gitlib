@@ -68,6 +68,8 @@ export class ScanFixture extends IdentityFixture {
   readonly failingCode = new Map<string, string>();
   /** The rules the fake Opengrep says it ran with. */
   codeRules: RulesInfo = CODE_RESULT.rules;
+  /** Versions the fake Syft and Trivy report in their results (the canned ones by default). */
+  toolVersions: { syft?: string; trivy?: string } = {};
   /** What the fake infrastructure job finds in each commit, and the base images its Dockerfiles name. */
   readonly infra = new Map<string, { findings?: InfrastructureFinding[]; baseImages?: BaseImage[] }>();
   /** Commits whose infrastructure job fails, with the runner's reason. */
@@ -99,6 +101,7 @@ export class ScanFixture extends IdentityFixture {
         return {
           result: {
             ...INFRA_RESULT,
+            tools: INFRA_RESULT.tools.map((tool) => (tool.name === "trivy" && this.toolVersions.trivy ? { ...tool, version: this.toolVersions.trivy } : tool)),
             jobId: request.jobId,
             repo: request.repo,
             commit: request.commit,
@@ -197,7 +200,8 @@ export class ScanFixture extends IdentityFixture {
           };
         }
         const sbom = syftDocument(this.dependencies.get(request.commit) ?? VULNERABLE);
-        return { result: { ...SBOM_RESULT, jobId: request.jobId, repo: request.repo, commit: request.commit, sbom } };
+        const tool = this.toolVersions.syft ? { name: "syft", version: this.toolVersions.syft } : SBOM_RESULT.tool;
+        return { result: { ...SBOM_RESULT, tool, jobId: request.jobId, repo: request.repo, commit: request.commit, sbom } };
       }
       if (request.type !== "match") return undefined;
       const packages: ReportPackage[] = componentsOf(request).flatMap(({ name, version }) => {

@@ -6,6 +6,9 @@ import {
   clientActor,
   copyFindingIssues,
   copyScanResults,
+  currentScanners,
+  findingsOutdated,
+  sbomOutdated,
   FINDING_OBSERVATIONS,
   findingIssueDetail,
   normaliseFindings,
@@ -23,6 +26,7 @@ import {
   type CodeFinding,
   type FindingIssue,
 } from "../src/index.js";
+import { HEALTH } from "./scan-runner-fixtures.js";
 import { ScanFixture } from "./scanning-fixture.js";
 
 let fx: ScanFixture;
@@ -290,6 +294,89 @@ describe("code findings", () => {
     await fx.watch("acme/widget");
     await runScanPass(fx.scanCtx(), { trigger: "schedule" });
     expect(syncIssues(fx.db, { trigger: "cli" })).toMatchObject({ recordingId: null, linked: 0 });
+  });
+});
+
+describe("rescans after a scanner or rules upgrade", () => {
+  const NEW_RULES = { name: "gitlab-sast-rules", version: "v2.11.0", commit: "1".repeat(40), count: 401 };
+  const upgrade = () => {
+    fx.codeRules = NEW_RULES;
+    fx.toolVersions = { syft: "1.58.0", trivy: "0.78.0" };
+    fx.runner.healthAnswer = { ...HEALTH, tools: { ...HEALTH.tools, syft: "1.58.0", trivy: "0.78.0" }, rules: { ...HEALTH.rules!, code: NEW_RULES } };
+  };
+  const jobsOf = (from: number) => fx.runner.submitted.slice(from).map((request) => `${request.type} ${request.commit.slice(0, 7)}`);
+
+  it("rescan the default-branch tip on the next pass, leave tags alone unless asked, and say why", async () => {
+    const repo = fx.repo("acme/widget");
+    const tagged = commitFiles(repo, { "src/app.js": CODE }, "code");
+    fx.git(repo, "tag", "v1.0");
+    const tip = commitFiles(repo, { "README.md": "readme\n" }, "next");
+    await fx.watch("acme/widget");
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+
+    // Nothing changed: an up-to-date pass submits nothing.
+    let before = fx.runner.submitted.length;
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    expect(jobsOf(before)).toEqual([]);
+
+    upgrade();
+    before = fx.runner.submitted.length;
+    const events: unknown[] = [];
+    await runScanPass(fx.scanCtx(), { trigger: "schedule", onEvent: (event) => events.push(event) });
+    // The tip's SBOM (Syft changed), code (rules changed) and infrastructure (Trivy changed); not the tag's.
+    expect(jobsOf(before).filter((job) => !job.startsWith("match"))).toEqual([`sbom ${tip.slice(0, 7)}`, `code ${tip.slice(0, 7)}`, `infrastructure ${tip.slice(0, 7)}`]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "rescan",
+        commit: tip,
+        reasons: ["syft 1.57.2 → 1.58.0", "gitlab-sast-rules v2.10.3 → gitlab-sast-rules v2.11.0", "trivy 0.77.0 → 0.78.0"],
+      }),
+    );
+    const rescans = fx.db.listRuns({ kind: "scan" }).filter((run) => run.detail?.["rescan"] !== undefined);
+    expect(rescans.map((run) => run.detail?.["rescan"]).sort()).toEqual(["gitlab-sast-rules v2.10.3 → gitlab-sast-rules v2.11.0", "syft 1.57.2 → 1.58.0", "trivy 0.77.0 → 0.78.0"]);
+
+    // The tip is current now; the tag waits for --rescan.
+    before = fx.runner.submitted.length;
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    expect(jobsOf(before)).toEqual([]);
+    await runScanPass(fx.scanCtx(), { trigger: "cli", rescanTags: true });
+    expect(jobsOf(before).filter((job) => !job.startsWith("match"))).toEqual([`sbom ${tagged.slice(0, 7)}`, `code ${tagged.slice(0, 7)}`, `infrastructure ${tagged.slice(0, 7)}`]);
+  });
+
+  it("rescan a commit once for one reason, even when the runner's jobs report older versions than its health", async () => {
+    fx.repo("acme/widget");
+    await fx.watch("acme/widget");
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    fx.runner.healthAnswer = { ...HEALTH, tools: { ...HEALTH.tools, syft: "1.58.0" } };
+    let before = fx.runner.submitted.length;
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    expect(jobsOf(before).filter((job) => job.startsWith("sbom"))).toHaveLength(1);
+    before = fx.runner.submitted.length;
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    expect(jobsOf(before)).toEqual([]);
+  });
+
+  it("rescan nothing when the runner does not say what it has", async () => {
+    fx.repo("acme/widget");
+    await fx.watch("acme/widget");
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    upgrade();
+    fx.runner.healthAnswer = new Error("health is down");
+    const before = fx.runner.submitted.length;
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    expect(jobsOf(before)).toEqual([]);
+  });
+
+  it("compare tools and rules by name, version and commit", () => {
+    const current = currentScanners(HEALTH);
+    expect(sbomOutdated({ name: "syft", version: "1.57.2" }, current)).toBeNull();
+    expect(sbomOutdated({ name: "syft", version: "1.56.0" }, current)).toBe("syft 1.56.0 → 1.57.2");
+    const code = { tools: [{ name: "opengrep", version: "2.1.0" }], rules: [HEALTH.rules!.code!] };
+    expect(findingsOutdated("code", code, current)).toBeNull();
+    expect(findingsOutdated("code", { ...code, rules: [{ ...HEALTH.rules!.code!, commit: "2".repeat(40) }] }, current)).toBe("gitlab-sast-rules v2.10.3 changed");
+    expect(findingsOutdated("infrastructure", { tools: [{ name: "trivy", version: "0.77.0" }], rules: [] }, current)).toBe("opengrep 2.1.0 added, gitlib-compose-rules 1 added");
+    // A runner that cannot run a tool says null: never a reason to rescan.
+    expect(findingsOutdated("code", { ...code, tools: [{ name: "opengrep", version: "2.0.0" }] }, currentScanners({ ...HEALTH, tools: { ...HEALTH.tools, opengrep: null } }))).toBeNull();
   });
 });
 

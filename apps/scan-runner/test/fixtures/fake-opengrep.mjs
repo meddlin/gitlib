@@ -5,7 +5,8 @@
 // `results` are Opengrep results without `extra.lines`, `extra.message` and `extra.metavars`, which the fake fills in
 // the way Opengrep does (the matched code, a message quoting it), so a test can check that none of it leaves the runner.
 // A result's `path` is relative to the scanned folder; the fake prefixes the folder, as Opengrep prints paths.
-// With `matchText`, it instead finds every line of every file containing that text (rule "fake-rule").
+// With `matchText`, it instead finds every line of every file containing that text (rule "fake-rule"). Like Opengrep,
+// a `.semgrepignore` at the top of the scanned folder decides what is skipped (here: path prefixes, one per line).
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
@@ -41,9 +42,12 @@ const textOf = (path) => {
 let results = script.results ?? [];
 if (script.matchText) {
   results = [];
+  const ignoreFile = join(target, ".semgrepignore");
+  const ignored = existsSync(ignoreFile) ? readFileSync(ignoreFile, "utf8").split("\n").map((line) => line.trim()).filter(Boolean) : [];
   const walk = (dir) => {
     for (const name of readdirSync(dir).sort()) {
       const path = join(dir, name);
+      if (ignored.some((prefix) => relative(target, path).startsWith(prefix))) continue;
       if (statSync(path).isDirectory()) walk(path);
       else
         readFileSync(path, "utf8")

@@ -50,6 +50,8 @@ export interface ScanAttempt {
   findings: number | null;
   /** The scan pass it was part of (that pass's start row). */
   passId: number | null;
+  /** Why a commit already scanned was scanned again (newer scanners or rules), or null for a first scan. */
+  rescan: string | null;
 }
 
 interface RunRow {
@@ -102,6 +104,7 @@ function toAttempt(row: RunRow): ScanAttempt {
     findingSet: text(detail["set"]),
     findings: typeof detail["findings"] === "number" ? (detail["findings"] as number) : null,
     passId: typeof pass === "number" ? pass : null,
+    rescan: text(detail["rescan"]),
   };
 }
 

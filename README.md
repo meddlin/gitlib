@@ -268,7 +268,9 @@ would keep a hash of the code around it.
   (the rule's own: critical, high, medium, low or info), and a fingerprint the runner makes of the matched lines. Never
   the code itself: not in `appsec.db`, the pages, the CLI or the logs. To see the code, open the file at the line.
 - **Which files:** Opengrep's own list of what to skip (tests, `node_modules`, build output, vendored and minified
-  files, files over 1 MB) unless the repository has a `.semgrepignore`, which replaces that list.
+  files, files over 1 MB). A `.semgrepignore` committed in the repository is ignored (the runner deletes it from its
+  copy first), because it would replace that list and could hide any file from the scan; the scan's log says so. This
+  is how secret scanning treats a committed `.gitleaks.toml`.
 - **Issues:** one per rule, file and matched code. A finding that moves within its file keeps its issue (the
   fingerprint has no line numbers and ignores whitespace), and so does one whose file is renamed: each code scan is
   compared with the repository's previous one, and the files git sees as renamed in between are followed. Two

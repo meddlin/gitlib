@@ -281,9 +281,14 @@ function buildProgram(
     .action((repo: string, options: { json?: boolean }) => onInvoke({ name: "appsec-releases", repo, json: options.json }));
   appsec
     .command("scan")
-    .description("Scan watched repositories now: each default-branch tip and tag whose commit has no SBOM yet, then match new SBOMs")
+    .description(
+      "Scan watched repositories now: each default-branch tip and tag whose commit has no scan yet, the tip again when the runner's scanners or rules are newer than its scan, then match new SBOMs",
+    )
     .argument("[repo]", "one watched repository's path or name (default: every watched repository)")
-    .action((repo: string | undefined) => onInvoke({ name: "appsec-scan", ...(repo ? { repo } : {}) }));
+    .option("--rescan", "also rescan tags whose scan was made with older scanners or rules than the runner has now")
+    .action((repo: string | undefined, options: { rescan?: boolean }) =>
+      onInvoke({ name: "appsec-scan", ...(repo ? { repo } : {}), ...(options.rescan ? { rescan: true } : {}) }),
+    );
   appsec
     .command("results")
     .description("Show what scans found in a watched repository: each tip and tag's SBOM, match run and vulnerable packages")

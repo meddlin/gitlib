@@ -108,7 +108,7 @@ export async function settleScanNow(): Promise<void> {
  * Scan now: starts a pass over one watched copy (or every one) in the background and answers at once; the page
  * follows it through the copies' leases. Null when it started, else why not.
  */
-export function startScanNow(copy: string | null, app: GitLibApp = getApp()): string | null {
+export function startScanNow(copy: string | null, app: GitLibApp = getApp(), options: { rescanTags?: boolean } = {}): string | null {
   if (holder.manual) return "A scan started from this page is still running.";
   if (copy !== null && !isLocalCopyKey(copy)) return "Choose a watched repository.";
   const ctx = scanContext(app);
@@ -116,6 +116,7 @@ export function startScanNow(copy: string | null, app: GitLibApp = getApp()): st
   const promise = runScanPass(ctx, {
     trigger: "web",
     ...(copy ? { copies: [copy as LocalCopyKey] } : {}),
+    ...(options.rescanTags ? { rescanTags: true } : {}),
     sync: (copies) => syncBeforeScan(app, "web", copies),
   })
     .catch((error: unknown) => {

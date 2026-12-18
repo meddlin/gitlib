@@ -58,16 +58,19 @@ export const getSbomPackages = createServerFn({ method: "GET" })
     return buildSbomPackages(data.sha256);
   });
 
-/** Scan now: one watched repository (by copy key) or every one. It runs in the background; the page follows it. */
+/**
+ * Scan now: one watched repository (by copy key) or every one. It runs in the background; the page follows it. With
+ * `rescanTags`, tags scanned with older scanners or rules than the runner has now are scanned again too.
+ */
 export const scanNow = createServerFn({ method: "POST" })
-  .validator((input: { copy: string | null }): { copy: string | null } => {
+  .validator((input: { copy: string | null; rescanTags?: boolean }): { copy: string | null; rescanTags: boolean } => {
     const copy = input?.copy ?? null;
     if (copy !== null && (typeof copy !== "string" || !copy.startsWith("local:"))) throw new Error("Choose a watched repository.");
-    return { copy };
+    return { copy, rescanTags: input?.rescanTags === true };
   })
   .handler(async ({ data }): Promise<Result<{ started: true }>> => {
     requireAppsec();
-    const started = attemptScan(() => startScanNow(data.copy));
+    const started = attemptScan(() => startScanNow(data.copy, undefined, { rescanTags: data.rescanTags }));
     if (!started.ok) return started;
     return started.value === null ? { ok: true, started: true } : { ok: false, error: started.value };
   });

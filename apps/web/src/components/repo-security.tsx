@@ -24,7 +24,7 @@ const POLL_MS = 3_000;
 export function RepoSecurity({ relativePath }: { relativePath: string }) {
   const [view, setView] = useState<RepoSecurityView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [acting, setActing] = useState<"scan" | "watch" | null>(null);
+  const [acting, setActing] = useState<"scan" | "rescan" | "watch" | null>(null);
 
   const load = useCallback(() => {
     getRepoSecurity({ data: { relativePath } })
@@ -45,11 +45,14 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
     return () => clearInterval(timer);
   }, [busy, sorting, load]);
 
-  async function act(kind: "scan" | "watch") {
+  async function act(kind: "scan" | "rescan" | "watch") {
     setActing(kind);
     setError(null);
     try {
-      const result = kind === "scan" ? await scanNow({ data: { copy: view?.copy ?? null } }) : await watchRepositories({ data: { paths: [relativePath] } });
+      const result =
+        kind === "watch"
+          ? await watchRepositories({ data: { paths: [relativePath] } })
+          : await scanNow({ data: { copy: view?.copy ?? null, rescanTags: kind === "rescan" } });
       if (!result.ok) setError(result.error);
       load();
     } catch (caught) {
@@ -112,10 +115,22 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
             </>
           )}
         </p>
-        <Button type="button" variant="outline" size="sm" disabled={busy || acting !== null || !view.canScan} onClick={() => void act("scan")}>
-          <Play className="size-3.5" aria-hidden />
-          {busy ? "Scanning…" : acting === "scan" ? "Starting…" : "Scan now"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1">
+          <Button type="button" variant="outline" size="sm" disabled={busy || acting !== null || !view.canScan} onClick={() => void act("scan")}>
+            <Play className="size-3.5" aria-hidden />
+            {busy ? "Scanning…" : acting === "scan" ? "Starting…" : "Scan now"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy || acting !== null || !view.canScan}
+            onClick={() => void act("rescan")}
+            title="Scan now, and also scan again every tag whose scan was made with older scanners or rules than the scan runner has now. The default-branch tip is rescanned after an upgrade on its own."
+          >
+            {acting === "rescan" ? "Starting…" : "Rescan tags"}
+          </Button>
+        </div>
       </div>
       {errorLine}
       {view.problem ? (

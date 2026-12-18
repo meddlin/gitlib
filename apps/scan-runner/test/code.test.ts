@@ -194,6 +194,14 @@ describe("runCodeJob", () => {
     expect(changed[0]![2]).not.toBe(first[0]![2]);
   });
 
+  it("ignores the repository's own .semgrepignore files, so a committed one can't hide code from the scan", async () => {
+    const commit = await commitFiles({ ".semgrepignore": "src/\n", "lib/.semgrepignore": "x\n", "src/app.js": APP }, "hide src");
+    const ctx = context(jobDir);
+    const result = await runCodeJob(request(commit), ctx, await deps({ matchText: "eval(" }));
+    expect(result.findings.map((finding) => finding.file)).toEqual(["src/app.js"]);
+    expect(ctx.logs).toContain("Ignored the repository's own .semgrepignore, lib/.semgrepignore: Opengrep's default skip list applies");
+  });
+
   it("names the files renamed since the base commit, and ignores a base the repository does not have", async () => {
     const base = await commitFiles({ "src/app.js": APP, "README.md": "hello\n" }, "first");
     await rename(join(repo, "src", "app.js"), join(repo, "src", "server.js"));
