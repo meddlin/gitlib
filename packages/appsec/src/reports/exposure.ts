@@ -22,7 +22,7 @@ import { getSbomComponents, type SbomComponent } from "../dependencies/sbom.js";
 import type { SeverityRating } from "../dependencies/severity.js";
 import { copyLineages, localCopies, readerOf, watchedCopies } from "../identities/read.js";
 import type { IdentityContext } from "../identities/sync.js";
-import { imagesAtCommits, type ImageAtCommit } from "../images/store.js";
+import { distinctImages, imagesAtCommits, type ImageAtCommit } from "../images/store.js";
 import { latestMatchAttempts, sbomsOfCommits } from "../scanning/attempts.js";
 import type { AdvisoryNote, RefName } from "../scanning/results.js";
 import { commitsScannedThrough, compareText, componentsOf, ecosystemsOf, firstPublished, refTargetsAsOf } from "./read.js";
@@ -290,7 +290,7 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
       const matchedAt = packages.length > 0 ? [match!.recordedAt] : [];
       // Its base images: their SBOMs' packages, and the images that say nothing.
       const imageGaps: string[] = [];
-      for (const image of images.get(item.commit)?.images ?? []) {
+      for (const image of distinctImages(images.get(item.commit)?.images ?? [])) {
         const imageSbom = image.sbom?.sbom;
         const imageMatch = imageSbom ? matchOf(imageSbom) : null;
         if (!imageSbom || !imageMatch) {

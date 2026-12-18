@@ -193,6 +193,20 @@ export function currentResolution(resolutions: ReadonlyMap<string, ImageResoluti
   return { current: newest(matching.filter((item) => item.outcome !== "failed")), latest: newest(matching) };
 }
 
+/**
+ * Base images once each by Dockerfile, image, reference and platform: a multi-stage Dockerfile can name one image in
+ * several `FROM`s. The first (in file order) stands for the rest.
+ */
+export function distinctImages<T extends Pick<BaseImage, "file" | "image" | "platform"> & { reference: string }>(images: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return images.filter((image) => {
+    const key = [image.file, image.image, image.reference, image.platform ?? ""].join("\u0000");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** The base images of `commits`, each with its current resolution and SBOM (as gitlib knew them at `asOf`). By commit. */
 export function imagesAtCommits(
   db: AppsecDatabase,

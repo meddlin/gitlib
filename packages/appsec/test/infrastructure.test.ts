@@ -173,10 +173,11 @@ describe("base images", () => {
 
   it("show up in the CVE search and the release report, and an image with no SBOM is never read as not affected", async () => {
     const repo = fx.repo("acme/widget");
-    const tip = commitFiles(repo, { Dockerfile: "FROM node:24-slim\n" }, "dockerfile");
+    // Two stages FROM the same image: one image, listed once.
+    const tip = commitFiles(repo, { Dockerfile: "FROM node:24-slim AS build\nFROM node:24-slim\n" }, "dockerfile");
     fx.git(repo, "tag", "v1.0");
     fx.dependencies.set(tip, []);
-    fx.infra.set(tip, { baseImages: [baseImage()] });
+    fx.infra.set(tip, { baseImages: [baseImage({ final: false }), baseImage({ line: 2, stage: 1 })] });
     fx.images.set("docker.io/library/node:24-slim", { digest: `sha256:${"a".repeat(64)}`, components: [OPENSSL_OLD] });
     fx.advisories.set(`openssl@${OPENSSL_OLD.version}`, [DSA]);
     fx.ecosystems.set("openssl", "Debian:12");

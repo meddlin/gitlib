@@ -26,7 +26,7 @@ import { localCopies, readerOf, refsOf } from "../identities/read.js";
 import { listReleases, type ReleaseView } from "../identities/releases.js";
 import type { ReleaseSource } from "../identities/schema.js";
 import type { IdentityContext } from "../identities/sync.js";
-import { imagesAtCommits, type ImageAtCommit } from "../images/store.js";
+import { distinctImages, imagesAtCommits, type ImageAtCommit } from "../images/store.js";
 import { latestMatchAttempts, sbomsOfCommits, type SbomObservation } from "../scanning/attempts.js";
 import { isClean, vulnerablePackages, type PackageVulnerability, type VulnerablePackage } from "../scanning/results.js";
 import { compareText } from "./read.js";
@@ -167,7 +167,7 @@ function view(
 /** The commit's base images and their SBOMs' newest match runs, as gitlib knew them at `asOf`. */
 function readImages(ctx: IdentityContext, commit: string | null, asOf: AsOf | undefined): ImageRead[] {
   if (commit === null) return [];
-  const images = imagesAtCommits(ctx.db, [commit], asOf === undefined ? {} : { asOf }).get(commit)?.images ?? [];
+  const images = distinctImages(imagesAtCommits(ctx.db, [commit], asOf === undefined ? {} : { asOf }).get(commit)?.images ?? []);
   return images.map((image) => {
     const match = image.sbom ? latestMatch(ctx.db, image.sbom.sbom, asOf === undefined ? {} : { asOf }) : null;
     return { image, match, findings: match?.findings ?? [] };
