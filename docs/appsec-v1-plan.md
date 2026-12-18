@@ -191,6 +191,8 @@ Built alongside the slices.
    now" and "learned since shipping", and "not scanned by ship time" where it applies.
 5. **SBOM view and exports** (slice 6): an SBOM per commit, the difference between two releases, and exports as
    CycloneDX or SPDX, findings as SARIF, JSON or CSV, and triage as OpenVEX.
+   *Built 2026-12-18 (`packages/appsec/src/exports`): see "As built (slice 6: the SBOM view, the SBOM difference and
+   exports)" in `docs/appsec-time-model.md`.*
 
 ### E8. Secrets
 

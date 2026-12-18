@@ -4,7 +4,9 @@
 // the author and the commit message, as Gitleaks does), Scan now in the web app, appsec.db, the Security page and repo
 // tab views the server functions return, their rendered HTML, and the CLI. None of them may hold a secret's value or the
 // code around it, anywhere: database bytes, runner results and events, the runner's scratch volume, API responses,
-// pages, CLI output or logs.
+// pages, CLI output or logs. Nor may any export (E7 step 5): SBOMs as CycloneDX and SPDX, findings as SARIF, JSON
+// and CSV, triage as OpenVEX, and the SBOM difference, through the web's download route, its server functions and the
+// CLI. Each export is also checked against its official schema.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -25,6 +27,10 @@ import { runSecretsJob, secretKeyStatus } from "../../scan-runner/src/secrets";
 import { createRunnerServer } from "../../scan-runner/src/server";
 import { ToolVersions } from "../../scan-runner/src/tools";
 import { runAppsecCommand } from "../../cli/src/appsec";
+import { GHSA_LODASH, matchResult, osvReport } from "../../../packages/appsec/test/dependencies-fixtures";
+import { schemaErrors } from "../../../packages/appsec/test/schemas/validate";
+import { exportFor, handleAppsecExport, buildSbomDiff, buildDiffChoices } from "../src/server/appsec-exports.server";
+import { suppressFromWeb } from "../src/server/appsec-issues.server";
 import { RepoSecrets, SecretsOverview } from "../src/components/appsec-secrets";
 import { applyAppsecEnabled } from "../src/server/appsec.server";
 import { rotationFromWeb } from "../src/server/appsec-issues.server";
@@ -40,6 +46,14 @@ const IN_PATH = `ghp_${"Pa9Th3Ex".repeat(4)}Mp1E`;
 /** The code around them: the lines they are on and next to, a commit message, the author. */
 const AROUND = ["BILLING_TOKEN", "connect to the billing service", "billing.example.com", "rotate me", "export const billing", "add billing token", "Tess Tester", "tess@example.com"];
 const FORBIDDEN = [TOKEN, IN_PATH, ...AROUND];
+/** A package with an advisory, which Syft's stand-in lists in every commit. */
+const LODASH = {
+  type: "library",
+  name: "lodash",
+  version: "4.17.20",
+  purl: "pkg:npm/lodash@4.17.20",
+  properties: [{ name: "syft:location:0:path", value: "/package-lock.json" }],
+};
 
 let base: string;
 let gitRoot: string;
@@ -110,7 +124,9 @@ async function startRunner(app: GitLibApp): Promise<ScanRunner> {
   const scripts = path.join(base, "scripts");
   fs.mkdirSync(scripts);
   const tool = (name: string) => {
-    fs.writeFileSync(path.join(scripts, `${name}.json`), "{}");
+    // Syft lists every file, as the stand-in does, and a lodash with an advisory, so the exports have a dependency issue.
+    const script = name === "syft" ? { extraComponents: [LODASH] } : {};
+    fs.writeFileSync(path.join(scripts, `${name}.json`), JSON.stringify(script));
     return [process.execPath, path.join(FIXTURES, `fake-${name}.mjs`), "--fake-script", path.join(scripts, `${name}.json`)];
   };
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", TZ: "UTC" };
@@ -125,17 +141,14 @@ async function startRunner(app: GitLibApp): Promise<ScanRunner> {
     handlers: {
       sbom: (request, ctx) =>
         runSbomJob(request, ctx, { git: g, syft: commands.syft, versions, reposDir: gitRoot, maxOutputBytes: 1 << 20, maxCopyBytes: 1 << 24, baseEnv: env, killGraceMs: 200 }),
-      match: async (request) => ({
-        jobId: request.jobId,
-        type: "match",
-        tool: { name: "osv-scanner", version: "2.7.1" },
-        databases: [],
-        unchecked: [],
-        outcome: "no-packages",
-        report: { results: [] },
-        startedAt: "2026-12-17T12:00:00.000Z",
-        finishedAt: "2026-12-17T12:00:01.000Z",
-      }),
+      match: async (request) => {
+        const lodash = Array.isArray(request.sbom.components) && request.sbom.components.some((component) => JSON.stringify(component).includes(LODASH.purl));
+        return {
+          ...matchResult(osvReport(lodash ? [{ name: "lodash", version: "4.17.20", ecosystem: "npm", vulnerabilities: [GHSA_LODASH] }] : []), { jobId: request.jobId }),
+          startedAt: "2026-12-17T12:00:00.000Z",
+          finishedAt: "2026-12-17T12:00:01.000Z",
+        };
+      },
       secrets: (request, ctx) =>
         runSecretsJob(request, ctx, { git: g, gitleaks: commands.gitleaks, versions, reposDir: gitRoot, keyPath, maxOutputBytes: 1 << 20, baseEnv: env, killGraceMs: 200 }),
     },
@@ -241,7 +254,7 @@ describe("committed secrets, end to end", () => {
     ]);
     const named = overview.secrets.open.find((secret) => secret !== shared)!;
     expect(named.places).toEqual([expect.objectContaining({ file: "(path withheld: it contains the secret)" })]);
-    expect(overview.issues.kinds).toEqual([expect.objectContaining({ kind: "secret", total: 2 })]);
+    expect(overview.issues.kinds).toEqual([expect.objectContaining({ kind: "dependency", total: 2 }), expect.objectContaining({ kind: "secret", total: 2 })]);
 
     // Rotation status, set from the web, is part of the issue's history.
     expect(rotationFromWeb({ issue: shared.issue, status: "rotated", reason: "revoked on GitHub", at: null }, app)).toMatchObject({ status: "rotated" });
@@ -263,6 +276,51 @@ describe("committed secrets, end to end", () => {
       expect(await runAppsecCommand(invocation, app, print)).toBe(0);
     }
     expect(printed.join("\n")).toContain(shared.handle);
+
+    // Every export: through the download route, and the builders behind it, for each repository and for all; and the CLI's.
+    for (const repo of ["acme/api", "acme/web"]) {
+      const lodash = buildRepoSecurity(repo, app).issues!.issues.find((issue) => issue.name === "lodash")!;
+      suppressFromWeb({ issue: lodash.issue, status: "not_affected", justification: "vulnerable_code_not_in_execute_path", reason: "Only in tests.", validFrom: null, validTo: null, copy: null }, app);
+    }
+    const exported: { name: string; text: string }[] = [];
+    const schemaOf = { cyclonedx: "cyclonedx", spdx: "spdx", sarif: "sarif", vex: "openvex" } as const;
+    for (const repo of ["acme/api", "acme/web", null]) {
+      const asks: { what: string; format: string | null; schema: keyof typeof schemaOf | null }[] = [
+        ...(repo ? [{ what: "sbom", format: "cyclonedx", schema: "cyclonedx" as const }, { what: "sbom", format: "spdx", schema: "spdx" as const }] : []),
+        { what: "findings", format: "sarif", schema: "sarif" },
+        { what: "findings", format: "json", schema: null },
+        { what: "findings", format: "csv", schema: null },
+        { what: "vex", format: null, schema: "vex" },
+      ];
+      for (const ask of asks) {
+        const answer = exportFor({ what: ask.what, format: ask.format, repo, ref: null, image: null, asOf: null }, app);
+        expect(answer.status, `${ask.what} ${ask.format} ${repo}: ${"message" in answer ? answer.message : ""}`).toBe(200);
+        if (answer.status !== 200) continue;
+        exported.push({ name: answer.file.fileName, text: answer.file.text });
+        if (ask.schema) expect(schemaErrors(schemaOf[ask.schema], JSON.parse(answer.file.text)), answer.file.fileName).toEqual([]);
+      }
+    }
+    const findings = JSON.parse(exported.find((file) => file.name === "all-repositories.findings.json")!.text) as { issues: { kind: string; issue: string; locations: { file: string | null }[] }[] };
+    const sharedRows = findings.issues.filter((issue) => issue.issue === shared.issue);
+    expect(sharedRows.flatMap((row) => row.locations.map((location) => location.file)).sort()).toEqual(["config/settings.py", "deploy/env.sh", "src/keys.ts"]);
+    expect(findings.issues.find((issue) => issue.issue === named.issue)!.locations).toEqual([expect.objectContaining({ file: null })]);
+    const route = handleAppsecExport(new Request("http://gitlib.test/api/appsec/export?what=findings&format=sarif&repo=acme%2Fapi"), app);
+    expect(route.status).toBe(200);
+    expect(route.headers.get("content-disposition")).toBe('attachment; filename="acme-api.sarif"');
+    exported.push({ name: "the download route", text: await route.text() });
+    exported.push({ name: "the SBOM difference", text: JSON.stringify([buildSbomDiff("acme/api", "tip", "main", app), buildDiffChoices("acme/api", app)]) });
+    const cliExports: string[] = [];
+    for (const invocation of [
+      { name: "appsec-export", what: "sbom", repo: "acme/api", format: "spdx" },
+      { name: "appsec-export", what: "findings", format: "csv" },
+      { name: "appsec-export", what: "vex" },
+      { name: "appsec-sbom", repo: "acme/api" },
+      { name: "appsec-sbom-diff", repo: "acme/web", from: "tip", to: "main", json: true },
+    ] as const) {
+      expect(await runAppsecCommand(invocation, app, (text) => void cliExports.push(text))).toBe(0);
+    }
+    for (const file of exported) expectNoValues(file.name, file.text);
+    expectNoValues("the CLI's exports", cliExports.join("\n"));
 
     // Nowhere: appsec.db's bytes (and its journal), its text, the runner's answers and its scratch volume, the views the
     // server functions return, the pages they render, the CLI, the logs.
@@ -300,6 +358,10 @@ describe("committed secrets, end to end", () => {
     applyAppsecEnabled(false, app);
     expect(() => buildSecurityOverview(app)).toThrow();
     expect(() => rotationFromWeb({ issue: "a".repeat(64), status: "rotated", reason: null, at: null }, app)).toThrow();
+    // No export either: the download route answers 404, as an absent route would, and the diff refuses.
+    expect(handleAppsecExport(new Request("http://gitlib.test/api/appsec/export?what=findings&format=json"), app).status).toBe(404);
+    expect(exportFor({ what: "sbom", format: "cyclonedx", repo: "acme/api", ref: null, image: null, asOf: null }, app)).toEqual({ status: 404, message: "Not found." });
+    expect(() => buildSbomDiff("acme/api", "tip", "tip", app)).toThrow();
     expect(calls).toBe(0);
     expect(fs.existsSync(path.join(app.config.appHome, "appsec-key"))).toBe(false);
   });

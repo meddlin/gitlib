@@ -8,6 +8,7 @@ import { CodeText } from "#/components/watched-repos";
 import { shortCommit, StateBadge } from "#/components/appsec-findings";
 import { OpenIssues } from "#/components/appsec-issues";
 import { SecretsOverview } from "#/components/appsec-secrets";
+import { FindingsExports } from "#/components/appsec-sbom";
 import { getSecurityOverview, scanNow, type CoverageRowView, type ScheduleView, type SecurityOverviewView } from "#/server/appsec-scan";
 
 /** While anything is scanning, the page looks again this often. */
@@ -83,6 +84,7 @@ export function SecurityOverview() {
       <OpenIssues overview={view.issues} />
       <SecretsOverview overview={view.secrets} onChanged={load} />
       <Coverage rows={view.coverage} />
+      {view.coverage.length > 0 ? <FindingsExports /> : null}
     </div>
   );
 }

@@ -433,6 +433,35 @@ gitlib appsec cve <id> [--json] [--as-of <time>]     # who has it, where, since 
 gitlib appsec release-report <repo> <tag> [--json]   # the four views of a release
 ```
 
+### SBOMs, releases compared, and exports
+
+Each scanned commit on a repository's **Security** tab shows its SBOM (**Show packages**: the packages, the
+components that can't be matched, and the repository's own), and each base image its Dockerfiles name shows that
+image's SBOM the same way. Both download as **CycloneDX** (the document Syft made, as gitlib stored it, with
+`metadata.component` naming the commit or image you asked for) or **SPDX 2.3** (JSON, made from the same components).
+
+**Compare releases**, on the same tab, shows what changed between two tags (or a tag and the tip): packages added,
+removed and changed version, per manifest; base images added, removed or moved to another tag or digest; and the
+issues **fixed** (at the first, not the second) and **introduced**, as gitlib knows them now (each commit's newest
+match run and scans). A kind of issue is only compared when both commits were scanned for it. Secrets are not
+compared: they are found in history, not in one commit's files.
+
+Each repository's tab, and the Security page for every watched repository, has downloads of its issues as **SARIF
+2.1.0** (for code-scanning tools), **JSON** (gitlib's own format, every field) and **CSV** (one row per issue), and of
+its triage as **OpenVEX 0.2.0** (the statements in force on dependency issues). Every export reflects what gitlib has
+recorded. **Secrets never leave in an export:** a secret issue exports as its id (a hash), the places it was committed
+(commit, file, line) and its rotation status, never its value or the code around it; and every string of every
+export is checked against the secrets gitlib has found before it is sent, so a file or package named after a secret
+is withheld.
+
+```bash
+gitlib appsec sbom <repo> [<tag>|tip|<commit>] [--image <digest>] [--json]   # a commit's SBOM, or a base image's
+gitlib appsec sbom-diff <repo> <from> <to> [--json]                         # packages, images, issues fixed and introduced
+gitlib appsec export sbom <repo> [<ref>] [--format cyclonedx|spdx] [--image <digest>] [-o <file>]
+gitlib appsec export findings [<repo>] [--format sarif|json|csv] [-o <file>] # every watched repository when left out
+gitlib appsec export vex [<repo>] [--as-of <time>] [-o <file>]              # --as-of: statements in force then, as recorded by then
+```
+
 ## Chat
 
 With AI on (see [AI features](#ai-features)), the **Ask** button in the web app's top bar slides out a chat panel on

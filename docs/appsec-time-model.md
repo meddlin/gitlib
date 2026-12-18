@@ -555,3 +555,26 @@ Infrastructure scanning uses the code-findings tables (kind `infrastructure`); b
   two issues, and a commit's own occurrences keep their old keys), with the manifest `<file> FROM <image>`. The
   dependency sorting rules apply as they are. `sbomsAtCurrentRefs` includes image SBOMs, so the daily re-match takes
   them.
+
+## As built (slice 6: the SBOM view, the SBOM difference and exports)
+
+E7 step 5 is built in `packages/appsec/src/exports` as reads only: no migration, no new fact table, nothing written.
+
+- **A commit is named** by a tag, the default branch (or `tip`), or a commit id (7 hex characters or more) among the
+  copy's followed refs and the commits scanned through it. Its SBOM is the newest observation of it from any copy; its
+  base images are what its newest infrastructure scan recorded, with their current resolution and SBOM.
+- **The SBOM difference** is "as known now": each commit's newest SBOM, each SBOM's newest match run, each commit's
+  newest code and infrastructure scans, and the issue each occurrence is linked to now (merges followed; an occurrence
+  not sorted yet counts under the issue the sorting rules would start for it). Packages are compared per package (purl
+  without version, or type and name) and manifest, the repository's own left out. A kind of issue is compared only
+  when both commits were scanned for it. Secrets are not compared: they are found in history, not in a commit's tree.
+- **Exports reflect what is recorded.** SBOMs: the stored CycloneDX document (only `metadata.component`, naming the
+  commit or image asked for, and a `gitlib:sbom:sha256` property change), or SPDX 2.3 made from the normalised
+  components with the SBOM's first-stored time as its creation time, so the same SBOM exports the same way every time.
+  Findings: the issue reads the Security tab uses, now. OpenVEX: the statements in force now, or with `asOf` the ones
+  in force at T as recorded by T (`statementsInForce(validAt: T, asOf: T)`, alias groups as of T).
+- **No export holds a secret.** Every string of every export goes through one scrubber last: each string's candidate
+  pieces (runs bounded by letters and digits, at least 6 characters, and the whole string) are hashed with the
+  secret-hashing key exactly as the runner hashes a secret, and a string with a hit is replaced whole. Only hashes
+  recorded with the key in the app home can be searched for. This covers what the stored SBOM documents can hold (slice
+  4's known limit: a file or package named after a secret); the documents themselves are unchanged.

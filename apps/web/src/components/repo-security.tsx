@@ -9,6 +9,7 @@ import { shortCommit, shortDigest, StateBadge, VulnerablePackageList } from "#/c
 import { RepoIssues } from "#/components/appsec-issues";
 import { RepoFindingIssues } from "#/components/appsec-finding-issues";
 import { RepoSecrets } from "#/components/appsec-secrets";
+import { FindingsExports, SbomCompare, SbomExportLinks } from "#/components/appsec-sbom";
 import { getRepoSecurity, getSbomPackages, scanNow, type CommitScanView, type RepoSecurityView, type SbomPackagesView, type ScanAttemptView } from "#/server/appsec-scan";
 import { watchRepositories } from "#/server/appsec-watch";
 
@@ -141,7 +142,7 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
       {view.commits.length === 0 ? (
         <p className="border-y py-6 text-center text-sm text-muted-foreground">No default branch or tags recorded yet. Sync it on the Security page.</p>
       ) : null}
-      {tip && tipIsBranch ? <CommitSection commit={tip} open /> : null}
+      {tip && tipIsBranch ? <CommitSection commit={tip} repo={view.path} open /> : null}
       {tags.length > 0 ? (
         <section className="grid gap-2" aria-labelledby="tags-heading">
           <h3 id="tags-heading" className="text-sm font-semibold">
@@ -150,11 +151,13 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
           </h3>
           <div className="divide-y border-y">
             {tags.map((commit) => (
-              <CommitSection key={commit.commit} commit={commit} />
+              <CommitSection key={commit.commit} commit={commit} repo={view.path} />
             ))}
           </div>
         </section>
       ) : null}
+      <SbomCompare relativePath={view.path} />
+      <FindingsExports repo={view.path} />
       <p className="text-sm">
         <Link to="/security/releases" search={{ repo: view.path }} className="underline">
           Release reports
@@ -167,7 +170,7 @@ export function RepoSecurity({ relativePath }: { relativePath: string }) {
 }
 
 /** One commit (the tip, or a tag): a summary line, and when opened its SBOM, match run and vulnerable packages. */
-function CommitSection({ commit, open = false }: { commit: CommitScanView; open?: boolean }) {
+function CommitSection({ commit, repo, open = false }: { commit: CommitScanView; repo: string; open?: boolean }) {
   const names = commit.refs.map((ref) => ref.name);
   const summary = (
     <span className="flex flex-wrap items-center gap-2">
@@ -181,7 +184,7 @@ function CommitSection({ commit, open = false }: { commit: CommitScanView; open?
       <section className="grid gap-3" aria-label={`Default branch ${names.join(", ")}`} data-testid="tip-commit">
         <h3 className="text-sm font-semibold">Default branch</h3>
         {summary}
-        <CommitDetails commit={commit} />
+        <CommitDetails commit={commit} repo={repo} />
       </section>
     );
   }
@@ -189,13 +192,13 @@ function CommitSection({ commit, open = false }: { commit: CommitScanView; open?
     <details className="group py-2" data-testid="tag-commit">
       <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">{summary}</summary>
       <div className="mt-3 grid gap-3 pl-2">
-        <CommitDetails commit={commit} />
+        <CommitDetails commit={commit} repo={repo} />
       </div>
     </details>
   );
 }
 
-function CommitDetails({ commit }: { commit: CommitScanView }) {
+function CommitDetails({ commit, repo }: { commit: CommitScanView; repo: string }) {
   const { sbom, match } = commit;
   return (
     <div className="grid gap-3 text-sm">
@@ -212,7 +215,7 @@ function CommitDetails({ commit }: { commit: CommitScanView }) {
           )}
         </p>
       ) : (
-        <SbomLine sbom={sbom} />
+        <SbomLine sbom={sbom} repo={repo} commit={commit.commit} />
       )}
 
       {sbom && !match ? (
@@ -268,7 +271,7 @@ function CommitDetails({ commit }: { commit: CommitScanView }) {
 
       <FindingScanLine what="Code" scan={commit.code} failure={commit.codeFailure} />
       <FindingScanLine what="Configuration" scan={commit.infrastructure} failure={commit.infrastructureFailure} />
-      <BaseImages commit={commit} />
+      <BaseImages commit={commit} repo={repo} />
 
       {commit.packages.length > 0 ? <VulnerablePackageList packages={commit.packages} /> : null}
       {match && commit.packages.length === 0 && commit.state === "clean" ? (
@@ -303,7 +306,7 @@ function FindingScanLine({ what, scan, failure }: { what: string; scan: CommitSc
 const IMAGE_STATE_TEXT: Record<string, string> = { ok: "resolved", "too-large": "over the size limit, not pulled", failed: "could not be resolved" };
 
 /** The base images the commit's Dockerfiles name: what each resolved to, and whether it has an SBOM. */
-function BaseImages({ commit }: { commit: CommitScanView }) {
+function BaseImages({ commit, repo }: { commit: CommitScanView; repo: string }) {
   if (commit.images.length === 0 && commit.unresolvedImages.length === 0) return null;
   return (
     <div className="grid gap-1 text-xs" data-testid="base-images">
@@ -326,12 +329,8 @@ function BaseImages({ commit }: { commit: CommitScanView }) {
                 </>
               ) : null}
               {image.error ? `: ${image.error}` : ""}
-              {image.sbom ? (
-                <>
-                  ; SBOM <span className="font-mono">{shortDigest(image.sbom.sha256)}</span>
-                </>
-              ) : null}
             </span>
+            {image.sbom && image.digest ? <SbomLine sbom={image.sbom} repo={repo} commit={commit.commit} image={image.digest} /> : null}
           </li>
         ))}
         {commit.unresolvedImages.map((image) => (
@@ -345,7 +344,20 @@ function BaseImages({ commit }: { commit: CommitScanView }) {
   );
 }
 
-function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
+/**
+ * An SBOM, a commit's or (with `image`) one of its base images': what it holds, its packages on demand, and downloads.
+ */
+function SbomLine({
+  sbom,
+  repo,
+  commit,
+  image,
+}: {
+  sbom: Pick<NonNullable<CommitScanView["sbom"]>, "sha256" | "recordedAt"> & Partial<NonNullable<CommitScanView["sbom"]>>;
+  repo: string;
+  commit: string;
+  image?: string;
+}) {
   const [packages, setPackages] = useState<SbomPackagesView | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -358,14 +370,20 @@ function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
   }
 
   return (
-    <div className="grid gap-1" data-testid="sbom">
+    <div className="grid w-full gap-1" data-testid={image ? "image-sbom" : "sbom"}>
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-        <span>
-          SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects}{" "}
-          {sbom.components - sbom.unmatchable - sbom.projects === 1 ? "package" : "packages"}
-          {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}
-          {sbom.projects > 0 ? `, ${sbom.projects} of the repository's own` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
-        </span>
+        {sbom.components !== undefined && sbom.unmatchable !== undefined && sbom.projects !== undefined ? (
+          <span>
+            SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>: {sbom.components - sbom.unmatchable - sbom.projects}{" "}
+            {sbom.components - sbom.unmatchable - sbom.projects === 1 ? "package" : "packages"}
+            {sbom.unmatchable > 0 ? `, ${sbom.unmatchable} that can't be matched` : ""}
+            {sbom.projects > 0 ? `, ${sbom.projects} of the repository's own` : ""}. Made by {sbom.generator} <RelativeTime iso={sbom.recordedAt} />.
+          </span>
+        ) : (
+          <span>
+            SBOM <span className="font-mono">{shortDigest(sbom.sha256)}</span>, made <RelativeTime iso={sbom.recordedAt} />.
+          </span>
+        )}
         <Button type="button" variant="ghost" size="xs" onClick={toggle} aria-expanded={open}>
           {open ? "Hide packages" : "Show packages"}
         </Button>
@@ -379,6 +397,7 @@ function SbomLine({ sbom }: { sbom: NonNullable<CommitScanView["sbom"]> }) {
           <SbomPackages packages={packages} />
         )
       ) : null}
+      <SbomExportLinks repo={repo} commit={commit} {...(image ? { image } : {})} />
     </div>
   );
 }

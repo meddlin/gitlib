@@ -1,8 +1,9 @@
 // A stand-in for `syft`. The runner gives tools a scrubbed environment, so it takes its script from a JSON file
 // named by `--fake-script <path>` (the tests put that in the command prefix) and records what it got in `seenFile`.
 //
-// Script: { exitCode?, stderr?, hangMs?, stdoutBytes?, notJson?, seenFile?, components?, syftJson?, syftJsonText? }
-// `components` replaces the CycloneDX components (by default one `file` component per file of the target). Asked for
+// Script: { exitCode?, stderr?, hangMs?, stdoutBytes?, notJson?, seenFile?, components?, extraComponents?, syftJson?, syftJsonText? }
+// `components` replaces the CycloneDX components (by default one `file` component per file of the target, then
+// `extraComponents`). Asked for
 // `-o syft-json=<path>`, it writes `syftJson` (or the raw `syftJsonText`) there, and nothing when neither is given.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -47,9 +48,9 @@ if (script.stdoutBytes) {
   const bom = {
     bomFormat: "CycloneDX",
     specVersion: "1.6",
-    serialNumber: "urn:uuid:fake",
+    serialNumber: "urn:uuid:00000000-0000-4000-8000-00000000fa4e",
     metadata: { component: { name: args.find((a) => a.startsWith("--source-name="))?.slice(14) } },
-    components: script.components ?? files.map((file) => ({ type: "file", name: `/${file.path}` })),
+    components: script.components ?? [...files.map((file) => ({ type: "file", name: `/${file.path}` })), ...(script.extraComponents ?? [])],
   };
   process.stdout.write(JSON.stringify(bom));
 }

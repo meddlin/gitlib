@@ -416,6 +416,39 @@ function buildProgram(
     .option("--json", "machine-readable output")
     .action((repo: string, tag: string, options: { json?: boolean }) => onInvoke({ name: "appsec-release-report", repo, tag, json: options.json }));
   appsec
+    .command("sbom")
+    .description("A commit's SBOM: its packages, and the base images its Dockerfiles name (--image for one image's packages)")
+    .argument("<repo>", "a watched repository's path or name")
+    .argument("[ref]", "a tag, the default branch or tip (the default), or a scanned commit's id")
+    .option("--image <image>", "a base image's digest or name: list its SBOM's packages instead")
+    .option("--json", "machine-readable output")
+    .action((repo: string, ref: string | undefined, options: { image?: string; json?: boolean }) =>
+      onInvoke({ name: "appsec-sbom", repo, ...(ref ? { ref } : {}), ...options }),
+    );
+  appsec
+    .command("sbom-diff")
+    .description("What changed between two releases or commits: packages added, removed and changed, base images, issues fixed and introduced")
+    .argument("<repo>", "a watched repository's path or name")
+    .argument("<from>", "a tag, tip, or a scanned commit's id")
+    .argument("<to>", "a tag, tip, or a scanned commit's id")
+    .option("--json", "machine-readable output")
+    .action((repo: string, from: string, to: string, options: { json?: boolean }) => onInvoke({ name: "appsec-sbom-diff", repo, from, to, json: options.json }));
+  appsec
+    .command("export")
+    .description(
+      "Export an SBOM (cyclonedx, spdx), findings (sarif, json, csv) or triage (OpenVEX) to stdout or a file. Secrets export by id, place and rotation status only",
+    )
+    .argument("<what>", "sbom, findings or vex")
+    .argument("[repo]", "a watched repository's path or name (findings and vex: every watched repository when left out)")
+    .argument("[ref]", "sbom: a tag, tip (the default) or a scanned commit's id")
+    .option("--format <format>", "sbom: cyclonedx (default) or spdx; findings: sarif (default), json or csv")
+    .option("--image <image>", "sbom: a base image's digest or name at that commit")
+    .option("--as-of <time>", "vex: the statements in force at this time, as recorded by then")
+    .option("-o, --output <file>", "write to this file (or into this folder) instead of stdout")
+    .action((what: string, repo: string | undefined, ref: string | undefined, options: { format?: string; image?: string; asOf?: string; output?: string }) =>
+      onInvoke({ name: "appsec-export", what, ...(repo ? { repo } : {}), ...(ref ? { ref } : {}), ...options }),
+    );
+  appsec
     .command("ship-time")
     .description("Set when a release shipped by hand; it takes precedence over the forge's time")
     .argument("<repo>", "a watched repository's path or name")
