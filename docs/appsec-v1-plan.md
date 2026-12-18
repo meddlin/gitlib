@@ -269,6 +269,16 @@ repository that day):
 | Infrastructure issue key (E10 step 1) | Lineage + file + rule + resource; without a resource, a fingerprint of the flagged lines; without lines, the file alone |
 | Base images (E10 step 2) | Every registry image in a Dockerfile `FROM`; images over 1 GiB compressed skipped; tags re-resolved at most daily; one SBOM per image digest. Their vulnerabilities are dependency issues keyed by Dockerfile path + image name (no tag) |
 
+## v1.0 gaps decisions
+
+Made by the owner on 2026-12-18, from what the slice 3–5 sessions and the first real end-to-end scan wrote up:
+
+| Question | Decision |
+|---|---|
+| Which tip appsec scans | The **newest remote default branch**: of every remote's `HEAD`, the one whose tip has the others' in its history (`gitlab/main` when the GitHub mirror lags). Ties keep the branch followed before, else origin's; diverged remotes follow origin's. Without a remote default branch, `main`, then `master`. The watched list, the repo's Security tab and `watch list` **warn** when another remote's default branch or local `main` has commits the scanned tip lacks. Not chosen: the upstream of local `main` (still `origin/main` in every clone), local `main` (weeks behind in the owner's clones), a remote set per repository |
+| A repository's own `.semgrepignore` | **Ignored**: the runner deletes it from its copy before Opengrep runs, so Opengrep's default skip list applies, as a committed `.gitleaks.toml` is ignored |
+| Rescans after a scanner or rules upgrade | **Default-branch tips automatically**, on the next pass, when the runner's Syft, Opengrep, Trivy, code rules or Compose rules differ from the ones the tip's newest scan used. Tags only on demand (`gitlib appsec scan --rescan`, **Rescan tags** on the repo's Security tab), so release reports read as before. Secret history is not rescanned |
+
 ## Open items, decided in their step
 
 - ~~The Semgrep rule source and its licence (E9 step 1).~~ Decided: see "Slice 5 decisions".

@@ -359,6 +359,12 @@ stays the same.
 images, the registries Dockerfiles name (Docker Hub is `registry-1.docker.io` and `auth.docker.io`, then the CDN it
 redirects layers to). It never needs Docker. Code and configuration scans are offline.
 
+**After an upgrade** of the runner image (a new Syft, Opengrep or Trivy, or new code or Compose rules), the next scan
+pass scans each watched repository's default-branch tip again; `gitlib appsec scan` prints "scanning again: …" with
+what changed, and the scan's recording keeps it as `rescan`. Tags keep the scans they had, so release reports read as
+before; `gitlib appsec scan --rescan` (or **Rescan tags** on the repository's Security tab) scans them again too.
+Secret scanning is not repeated: Gitleaks only scans commits new since the last scan.
+
 To **upgrade Opengrep**, change the version and both digests in the Dockerfile (the command is in the comment above
 them); prefer a release that has been out for a couple of weeks. To **upgrade the rules**, put the new tag and its
 commit in the `ADD` and `RUN` lines of the `rules` stage. A rules upgrade that renames rules is handled by rule aliases
