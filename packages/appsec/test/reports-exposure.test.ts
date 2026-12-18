@@ -62,7 +62,7 @@ describe("the CVE exposure search", () => {
       [commits.widget.v10, ["v1.0"], false],
     ]);
     expect(widget.commits[0]!.packages).toEqual([
-      { ecosystem: "npm", name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", manifests: ["/package-lock.json"], advisories: ["GHSA-35jh-r3h4-6jhm"] },
+      { ecosystem: "npm", name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", manifests: ["/package-lock.json"], advisories: ["GHSA-35jh-r3h4-6jhm"], baseImage: null },
     ]);
     // Since when: walked back from the tip, the commit lodash 4.17.20 arrived in.
     expect(widget.sinceWhen).toEqual([
