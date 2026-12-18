@@ -30,8 +30,13 @@ const GAP_WORDS = {
   "not-scanned": "not scanned",
   "not-matched": "scanned, not matched yet",
   unchecked: "matched without a database for its ecosystem",
+  "image-not-checked": "a base image was not checked",
   "cant-scan": "can't be scanned",
 } as const;
+
+/** A package as a line names it: `musl 1.2.5-r0 (base image alpine:3.20 in Dockerfile)`. */
+const packageWords = (pkg: CveExposure["exposed"][number]["commits"][number]["packages"][number]): string =>
+  `${pkg.name} ${pkg.version}${pkg.baseImage ? ` (base image ${pkg.baseImage.image}${pkg.baseImage.reference.startsWith("sha256:") ? "@" : ":"}${pkg.baseImage.reference} in ${pkg.baseImage.file})` : ""}`;
 
 const TIP_WORDS = { affected: "at the default-branch tip", "not-affected": "not at the tip any more", "not-checked": "tip not checked" } as const;
 
@@ -60,7 +65,7 @@ export function renderExposure(exposure: CveExposure): string {
       lines.push(`${repo.path}${repo.tip ? `  ${TIP_WORDS[repo.tip.state]}` : ""}`);
       for (const commit of repo.commits) {
         const refs = commit.refs.length > 0 ? commit.refs.map((ref) => ref.name).join(", ") : "earlier scan";
-        lines.push(`  ${refs} @ ${short(commit.commit)}  ${commit.packages.map((pkg) => `${pkg.name} ${pkg.version}`).join(", ")}`);
+        lines.push(`  ${refs} @ ${short(commit.commit)}  ${commit.packages.map(packageWords).join(", ")}`);
       }
       for (const entry of repo.sinceWhen) {
         const line = sinceWhenLine(entry);
@@ -110,7 +115,15 @@ export function exposureToDict(exposure: CveExposure): Record<string, unknown> {
         refs: commit.refs.map((ref) => ref.ref),
         sbom: commit.sbom,
         matched_at: commit.matchedAt,
-        packages: commit.packages.map((pkg) => ({ ecosystem: pkg.ecosystem, name: pkg.name, version: pkg.version, purl: pkg.purl, manifests: pkg.manifests, advisories: pkg.advisories })),
+        packages: commit.packages.map((pkg) => ({
+          ecosystem: pkg.ecosystem,
+          name: pkg.name,
+          version: pkg.version,
+          purl: pkg.purl,
+          manifests: pkg.manifests,
+          advisories: pkg.advisories,
+          base_image: pkg.baseImage,
+        })),
       })),
       since_when: repo.sinceWhen.map((entry) => ({
         ecosystem: entry.ecosystem,
@@ -148,7 +161,27 @@ function packageLines(packages: readonly VulnerablePackage[]): string[] {
   );
 }
 
-const count = (view: ReportView) => view.packages.reduce((sum, pkg) => sum + pkg.vulnerabilities.length, 0);
+const vulnerabilities = (packages: readonly VulnerablePackage[]) => packages.reduce((sum, pkg) => sum + pkg.vulnerabilities.length, 0);
+const count = (view: ReportView) => vulnerabilities(view.packages) + view.baseImages.reduce((sum, image) => sum + vulnerabilities(image.packages), 0);
+
+const IMAGE_STATE_WORDS: Record<ReportView["state"], string> = {
+  "not-scanned": "no SBOM (not looked up, over the size limit, or the registry failed)",
+  "not-matched": "not matched against advisories",
+  vulnerable: "vulnerable",
+  clean: "no known vulnerabilities",
+  "clean-unchecked": "none found in the ecosystems checked",
+  "no-packages": "no packages to look up",
+};
+
+/** A view's base images: each one's state, then its vulnerable packages. */
+function imageLines(view: ReportView): string[] {
+  return view.baseImages.flatMap((image) => [
+    `  base image ${image.image}${image.reference.startsWith("sha256:") ? "@" : ":"}${image.reference} (${image.file}): ${
+      image.state === "vulnerable" ? plural(vulnerabilities(image.packages), "vulnerability", "vulnerabilities") : IMAGE_STATE_WORDS[image.state]
+    }`,
+    ...packageLines(image.packages).map((line) => `  ${line}`),
+  ]);
+}
 
 function viewLines(title: string, view: ReportView, notScanned: string): string[] {
   switch (view.state) {
@@ -157,19 +190,22 @@ function viewLines(title: string, view: ReportView, notScanned: string): string[
     case "not-matched":
       return [`${title}: scanned, not matched against advisories`];
     case "clean":
-      return [`${title}: no known vulnerabilities`];
-    case "clean-unchecked":
-      return [`${title}: none found in the ecosystems checked (not checked: ${view.match?.unchecked.map((item) => item.ecosystem).join(", ") ?? "?"})`];
+      return [`${title}: no known vulnerabilities`, ...imageLines(view)];
+    case "clean-unchecked": {
+      const unchecked = view.match?.unchecked.map((item) => item.ecosystem) ?? [];
+      return [`${title}: none found in what was checked${unchecked.length > 0 ? ` (not checked: ${unchecked.join(", ")})` : ""}`, ...imageLines(view)];
+    }
     case "no-packages":
-      return [`${title}: no packages to look up`];
+      return [`${title}: no packages to look up`, ...imageLines(view)];
     case "vulnerable":
-      return [`${title}: ${plural(count(view), "vulnerability", "vulnerabilities")}`, ...packageLines(view.packages)];
+      return [`${title}: ${plural(count(view), "vulnerability", "vulnerabilities")}`, ...packageLines(view.packages), ...imageLines(view)];
   }
 }
 
 function learnedLine(item: LearnedItem): string {
   const when = item.publicAtShipTime === true ? "  public at ship time" : item.publicAtShipTime === false ? "  published after shipping" : "";
-  return `  ${item.vulnerability.severity.level.padEnd(8)}  ${item.name} ${item.version} (${item.ecosystem})  ${item.vulnerability.displayId}${when}`;
+  const where = item.baseImage ? `  in base image ${item.baseImage.image} (${item.baseImage.file})` : "";
+  return `  ${item.vulnerability.severity.level.padEnd(8)}  ${item.name} ${item.version} (${item.ecosystem})  ${item.vulnerability.displayId}${where}${when}`;
 }
 
 /** The release report as text. */
@@ -210,14 +246,26 @@ function viewToDict(view: ReportView): Record<string, unknown> {
     match: view.match
       ? { recorded_at: view.match.recordedAt, matcher: view.match.matcher, databases_sha256: view.match.databasesSha256, unchecked: view.match.unchecked, complete: view.match.complete }
       : null,
-    vulnerable_packages: view.packages.map((pkg) => ({
-      ecosystem: pkg.ecosystem,
-      name: pkg.name,
-      version: pkg.version,
-      purl: pkg.purl,
-      vulnerabilities: pkg.vulnerabilities.map((vulnerability) => ({ display_id: vulnerability.displayId, ids: vulnerability.ids, severity: vulnerability.severity.level })),
+    vulnerable_packages: packagesToDict(view.packages),
+    base_images: view.baseImages.map((image) => ({
+      file: image.file,
+      image: image.image,
+      reference: image.reference,
+      digest: image.digest,
+      state: image.state,
+      vulnerable_packages: packagesToDict(image.packages),
     })),
   };
+}
+
+function packagesToDict(packages: readonly VulnerablePackage[]): Record<string, unknown>[] {
+  return packages.map((pkg) => ({
+    ecosystem: pkg.ecosystem,
+    name: pkg.name,
+    version: pkg.version,
+    purl: pkg.purl,
+    vulnerabilities: pkg.vulnerabilities.map((vulnerability) => ({ display_id: vulnerability.displayId, ids: vulnerability.ids, severity: vulnerability.severity.level })),
+  }));
 }
 
 const learnedToDict = (item: LearnedItem) => ({
@@ -227,6 +275,7 @@ const learnedToDict = (item: LearnedItem) => ({
   display_id: item.vulnerability.displayId,
   ids: item.vulnerability.ids,
   severity: item.vulnerability.severity.level,
+  base_image: item.baseImage,
   public_at_ship_time: item.publicAtShipTime,
 });
 

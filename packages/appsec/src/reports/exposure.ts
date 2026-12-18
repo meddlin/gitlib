@@ -8,6 +8,10 @@
 //
 // Only scanned and matched commits are known. A followed commit that was not scanned, not matched, or matched without
 // a database for the vulnerability's ecosystem is listed as not checked, never as not affected.
+//
+// A commit's base images (the registry images its Dockerfiles' FROM lines name, E10) count as part of it: a package in
+// one is exposure of the commit, marked with the image, and an image with no SBOM or match makes the commit not
+// checked.
 
 import type { AsOfQuery } from "../db/facts.js";
 import { isoTime } from "../db/time.js";
@@ -18,6 +22,7 @@ import { getSbomComponents, type SbomComponent } from "../dependencies/sbom.js";
 import type { SeverityRating } from "../dependencies/severity.js";
 import { copyLineages, localCopies, readerOf, watchedCopies } from "../identities/read.js";
 import type { IdentityContext } from "../identities/sync.js";
+import { imagesAtCommits, type ImageAtCommit } from "../images/store.js";
 import { sbomsOfCommits } from "../scanning/attempts.js";
 import type { AdvisoryNote, RefName } from "../scanning/results.js";
 import { commitsScannedThrough, compareText, componentsOf, ecosystemsOf, firstPublished, refTargetsAsOf } from "./read.js";
@@ -49,6 +54,12 @@ export interface ExposedPackage {
   manifests: string[];
   /** The advisory ids the match run reported for it. */
   advisories: string[];
+  /**
+   * Set when the package is in a base image the commit's Dockerfile names, not in the repository: the Dockerfile, the
+   * image and the reference it names, and the digest that reference resolved to. Then `manifests` are paths inside the
+   * image, and "since when" is not worked out.
+   */
+  baseImage: { file: string; image: string; reference: string; digest: string } | null;
 }
 
 export interface ExposedCommit {
@@ -57,8 +68,9 @@ export interface ExposedCommit {
   refs: RefName[];
   /** True when the default branch pointed at it. */
   tip: boolean;
-  sbom: string;
-  /** When gitlib recorded the match run that found it. */
+  /** The commit's own SBOM; null when only a base image's SBOM has the package and the commit's own has none. */
+  sbom: string | null;
+  /** When gitlib recorded the (newest) match run that found it. */
   matchedAt: string;
   packages: ExposedPackage[];
 }
@@ -94,9 +106,11 @@ export interface RepoExposure {
  * Why a followed commit says nothing about the vulnerability:
  * - `not-scanned`: no SBOM (or the repository can't be scanned: no lineage, so no commits are followed);
  * - `not-matched`: an SBOM no match run had been recorded for;
- * - `unchecked`: matched without a database for the vulnerability's ecosystem.
+ * - `unchecked`: matched without a database for the vulnerability's ecosystem;
+ * - `image-not-checked`: the commit itself was checked, but a base image it names has no SBOM (not resolved yet, over
+ *   the size limit, or the registry failed), no match run, or no database for the vulnerability's ecosystem.
  */
-export type GapState = "not-scanned" | "not-matched" | "unchecked" | "cant-scan";
+export type GapState = "not-scanned" | "not-matched" | "unchecked" | "image-not-checked" | "cant-scan";
 
 export interface CoverageGap {
   copy: string;
@@ -173,7 +187,12 @@ function checked(match: Pick<SbomMatch, "unchecked">, ecosystems: readonly strin
   return ecosystems.every((ecosystem) => !missing.has(ecosystem));
 }
 
-function exposedPackages(findings: readonly MatchFinding[], ids: ReadonlySet<string>, components: readonly SbomComponent[]): ExposedPackage[] {
+function exposedPackages(
+  findings: readonly MatchFinding[],
+  ids: ReadonlySet<string>,
+  components: readonly SbomComponent[],
+  baseImage: ExposedPackage["baseImage"] = null,
+): ExposedPackage[] {
   const byPackage = new Map<string, ExposedPackage>();
   for (const finding of findings) {
     if (!ids.has(finding.advisoryId)) continue;
@@ -185,6 +204,7 @@ function exposedPackages(findings: readonly MatchFinding[], ids: ReadonlySet<str
       purl: finding.purl,
       manifests: [...new Set(componentsOf(finding, components).flatMap((component) => component.locations))].sort(compareText),
       advisories: [],
+      baseImage,
     };
     pkg.purl ??= finding.purl;
     if (!pkg.advisories.includes(finding.advisoryId)) pkg.advisories.push(finding.advisoryId);
@@ -256,6 +276,7 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
     const earlier = commitsScannedThrough(db, copy, asOf).filter((scanned) => !targets.some((target) => target.commit === scanned.commit));
     const all = [...targets.map((target) => ({ commit: target.commit, refs: target.refs })), ...earlier.map((scanned) => ({ commit: scanned.commit, refs: [] as RefName[] }))];
     const observations = sbomsOfCommits(db, all.map((item) => item.commit), { asOf });
+    const images = imagesAtCommits(db, all.map((item) => item.commit), asOf === undefined ? {} : { asOf });
 
     const exposed: ExposedCommit[] = [];
     let tipState: "affected" | "not-affected" | "not-checked" | null = null;
@@ -266,8 +287,26 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
       const observation = observations.get(item.commit);
       const match = observation ? matchOf(observation.sbom) : null;
       const packages = match && ids.size > 0 ? exposedPackages(match.findings, ids, componentsOfSbom(observation!.sbom)) : [];
+      const matchedAt = packages.length > 0 ? [match!.recordedAt] : [];
+      // Its base images: their SBOMs' packages, and the images that say nothing.
+      const imageGaps: string[] = [];
+      for (const image of images.get(item.commit)?.images ?? []) {
+        const imageSbom = image.sbom?.sbom;
+        const imageMatch = imageSbom ? matchOf(imageSbom) : null;
+        if (!imageSbom || !imageMatch) {
+          imageGaps.push(`${imageLabel(image)}: ${imageSbom ? "its SBOM is not matched yet" : imageProblem(image)}`);
+          continue;
+        }
+        const found = ids.size > 0 ? exposedPackages(imageMatch.findings, ids, componentsOfSbom(imageSbom), { file: image.file, image: image.image, reference: image.reference, digest: image.sbom!.digest }) : [];
+        if (found.length > 0) {
+          packages.push(...found);
+          matchedAt.push(imageMatch.recordedAt);
+        } else if (!checked(imageMatch, ecosystems)) {
+          imageGaps.push(`${imageLabel(image)}: no advisory database for ${imageMatch.unchecked.map((each) => each.ecosystem).join(", ")}`);
+        }
+      }
       if (packages.length > 0) {
-        exposed.push({ commit: item.commit, refs: item.refs, tip: isTip, sbom: observation!.sbom, matchedAt: match!.recordedAt, packages });
+        exposed.push({ commit: item.commit, refs: item.refs, tip: isTip, sbom: observation?.sbom ?? null, matchedAt: matchedAt.sort(compareText).at(-1)!, packages });
         if (isTip) tipState = "affected";
         continue;
       }
@@ -279,6 +318,9 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
       else if (!checked(match, ecosystems)) {
         gap = "unchecked";
         detail = `no advisory database for ${match.unchecked.map((item) => item.ecosystem).join(", ")}`;
+      } else if (imageGaps.length > 0) {
+        gap = "image-not-checked";
+        detail = `base image ${imageGaps.join("; base image ")}`;
       }
       if (gap) {
         result.gaps.push({ copy, path, commit: item.commit, refs: item.refs, state: gap, detail });
@@ -308,6 +350,17 @@ export function cveExposure(ctx: IdentityContext, query: string, options: Exposu
   return result;
 }
 
+/** A base image as its Dockerfile names it: `node:22 (Dockerfile)`. */
+const imageLabel = (image: ImageAtCommit): string => `${image.image}${image.reference.startsWith("sha256:") ? "@" : ":"}${image.reference} (${image.file})`;
+
+/** Why a base image has no SBOM, in words. */
+function imageProblem(image: ImageAtCommit): string {
+  if (image.resolution?.outcome === "too-large") return "larger than the size limit, so it was not pulled";
+  if (image.failure) return `its registry lookup failed (${image.failure.error ?? "no reason given"})`;
+  if (!image.resolution) return "not looked up yet";
+  return "no SBOM made yet";
+}
+
 /**
  * "Since when" for each affected package of each manifest, walked back from its newest affected commit: the tip when
  * it is affected, else the newest affected tag, else the newest earlier scanned commit.
@@ -323,6 +376,8 @@ function sinceWhenFor(
   let reader: ManifestHistory | null | undefined;
   for (const commit of commits) {
     for (const pkg of commit.packages) {
+      // A base image's packages are not in the repository's history; the commit's own SBOM is needed to look.
+      if (pkg.baseImage !== null || commit.sbom === null) continue;
       const components = componentsOf(
         { purl: pkg.purl, ecosystem: pkg.ecosystem, packageName: pkg.name, packageVersion: pkg.version },
         componentsOfSbom(commit.sbom),

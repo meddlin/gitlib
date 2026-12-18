@@ -408,6 +408,11 @@ has it, and **since when**. A repository whose tip and tags were all scanned and
 affected; a commit that was not scanned, not matched yet, or matched without a database for the vulnerability's
 ecosystem is listed as **not checked**, never as not affected.
 
+A commit's **base images** count as part of it: a package in the image a Dockerfile's `FROM` names (`openssl` in
+`node:24-slim`, say) is listed under that commit with the image and the Dockerfile. A commit whose base image has no
+SBOM (not looked up yet, over the size limit, or its registry failed) or no match is **not checked**, with the image
+named. "Since when" is only worked out for the repository's own manifests.
+
 **Since when** is the commit on the default branch where the affected version arrived in the manifest the SBOM found
 it in (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`,
 `Pipfile.lock`, `Cargo.lock`, `go.mod`, `go.sum`, `Gemfile.lock`, `composer.lock`, or an installed `package.json`),
@@ -433,6 +438,11 @@ shipped has four parts:
 - **Publicly known at ship time:** today's advisories for the commit, kept by their own published date. It is
   reconstructed from the newest version of each advisory gitlib holds, and labelled so.
 - **Known now:** the commit's newest match run.
+
+Each part includes the commit's **base images**, read as of the same time: each image's state and vulnerable packages
+are listed under the commit's own, a part is vulnerable when the commit or an image is, and a clean commit with an
+image that has no SBOM reads "none found in what was checked". "Learned since shipping" names the image a package is
+in.
 - **Learned since shipping:** what is known now that gitlib did not know then, each marked **public at ship time**
   (already published, not matched yet) or **published after shipping**, and anything no longer reported.
 

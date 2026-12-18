@@ -304,7 +304,7 @@ describe("rescans after a scanner or rules upgrade", () => {
     fx.toolVersions = { syft: "1.58.0", trivy: "0.78.0" };
     fx.runner.healthAnswer = { ...HEALTH, tools: { ...HEALTH.tools, syft: "1.58.0", trivy: "0.78.0" }, rules: { ...HEALTH.rules!, code: NEW_RULES } };
   };
-  const jobsOf = (from: number) => fx.runner.submitted.slice(from).map((request) => `${request.type} ${request.commit.slice(0, 7)}`);
+  const jobsOf = (from: number) => fx.runner.submitted.slice(from).map((request) => `${request.type} ${"commit" in request ? request.commit.slice(0, 7) : ""}`);
 
   it("rescan the default-branch tip on the next pass, leave tags alone unless asked, and say why", async () => {
     const repo = fx.repo("acme/widget");

@@ -199,6 +199,17 @@ function ReleaseReportPage({ repo, tag }: { repo: string; tag: string }) {
   );
 }
 
+const imageName = (image: { image: string; reference: string }) => `${image.image}${image.reference.startsWith("sha256:") ? "@" : ":"}${image.reference}`;
+
+const IMAGE_STATE_TEXT: Record<ReportView["state"], string> = {
+  "not-scanned": "no SBOM (not looked up yet, over the size limit, or its registry failed)",
+  "not-matched": "not matched against advisories yet",
+  vulnerable: "vulnerable",
+  clean: "no known vulnerabilities",
+  "clean-unchecked": "none found in the ecosystems checked",
+  "no-packages": "no packages to look up",
+};
+
 function ViewSection({
   id,
   title,
@@ -223,7 +234,9 @@ function ViewSection({
           {title}
         </h3>
         {badge}
-        {view.state === "not-scanned" || view.state === "not-matched" ? null : <StateBadge state={view.state} count={view.packages.length} />}
+        {view.state === "not-scanned" || view.state === "not-matched" ? null : (
+          <StateBadge state={view.state} count={view.packages.length + view.baseImages.reduce((sum, image) => sum + image.packages.length, 0)} />
+        )}
       </div>
       <p className="max-w-2xl text-xs text-muted-foreground">{explain}</p>
       {empty ? (
@@ -239,6 +252,17 @@ function ViewSection({
             </p>
           ) : null}
           {view.packages.length > 0 ? <VulnerablePackageList packages={view.packages} /> : null}
+          {view.baseImages.map((image) => (
+            <div key={`${image.file}\u0000${image.image}`} className="grid gap-1" data-testid="report-base-image">
+              <p className="text-xs">
+                <span className="font-medium">Base image</span> <span className="font-mono">{imageName(image)}</span>{" "}
+                <span className="text-muted-foreground">
+                  ({image.file}): {IMAGE_STATE_TEXT[image.state]}
+                </span>
+              </p>
+              {image.packages.length > 0 ? <VulnerablePackageList packages={image.packages} /> : null}
+            </div>
+          ))}
         </>
       )}
       {footer ? <p className="text-xs text-muted-foreground">{footer}</p> : null}
@@ -250,9 +274,10 @@ function LearnedList({ items, label }: { items: readonly LearnedItem[]; label: s
   return (
     <ul className="divide-y border-y" aria-label={label}>
       {items.map((item) => (
-        <li key={`${item.ecosystem}/${item.name}@${item.version}/${item.vulnerability.ids[0]}`} className="grid gap-1 py-2 sm:grid-cols-[14rem_minmax(0,1fr)] sm:gap-4">
+        <li key={`${item.baseImage?.file ?? ""}/${item.ecosystem}/${item.name}@${item.version}/${item.vulnerability.ids[0]}`} className="grid gap-1 py-2 sm:grid-cols-[14rem_minmax(0,1fr)] sm:gap-4">
           <p className="truncate font-mono text-sm font-medium" title={item.purl ?? undefined}>
             {item.name} <span className="text-muted-foreground">{item.version}</span>
+            {item.baseImage ? <span className="block truncate font-sans text-xs font-normal text-muted-foreground">in base image {item.baseImage.image} ({item.baseImage.file})</span> : null}
           </p>
           <div className="flex min-w-0 flex-wrap items-start gap-2">
             <SeverityBadge level={item.vulnerability.severity.level} score={item.vulnerability.severity.score} />
