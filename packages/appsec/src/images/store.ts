@@ -4,6 +4,8 @@
 import type { SQLInputValue } from "node:sqlite";
 import { GitLibError } from "@gitlib/core";
 import type { AppsecDatabase, FactWriter } from "../db/database.js";
+import type { AsOfQuery } from "../db/facts.js";
+import { isoTime } from "../db/time.js";
 import type { BaseImage, UnresolvedImage } from "../scan-runner/contract.js";
 import { DOCKERFILE_IMAGES, IMAGE_RESOLUTIONS, IMAGE_SBOMS } from "./schema.js";
 
@@ -101,10 +103,10 @@ interface ResolutionRow {
   recorded_at: string;
 }
 
-/** The newest resolution of each image, reference and platform, by `imageKey`. */
-export function imageResolutions(db: AppsecDatabase): Map<string, ImageResolution> {
+/** The newest resolution of each image, reference and platform (as gitlib knew them at `asOf`), by `imageKey`. */
+export function imageResolutions(db: AppsecDatabase, asOf?: AsOfQuery["asOf"]): Map<string, ImageResolution> {
   return new Map(
-    db.readAsOf<ResolutionRow>(IMAGE_RESOLUTIONS).map((row) => [
+    db.readAsOf<ResolutionRow>(IMAGE_RESOLUTIONS, asOf === undefined ? {} : { asOf }).map((row) => [
       imageKey(row.image, row.reference, row.platform),
       {
         image: row.image,
@@ -144,12 +146,13 @@ export interface ImageSbom {
   recordedAt: string;
 }
 
-/** The SBOM of each image digest gitlib has scanned, by digest. */
-export function imageSboms(db: AppsecDatabase): Map<string, ImageSbom> {
+/** The SBOM of each image digest gitlib has scanned (by `asOf`), by digest. */
+export function imageSboms(db: AppsecDatabase, asOf?: AsOfQuery["asOf"]): Map<string, ImageSbom> {
   return new Map(
     db
       .readAsOf<{ digest: string; image: string; platform: string; sbom_sha256: string; size_bytes: number; generator: string; generator_version: string; recorded_at: string }>(
         IMAGE_SBOMS,
+        asOf === undefined ? {} : { asOf },
       )
       .map((row) => [
         row.digest,
@@ -190,12 +193,31 @@ export function currentResolution(resolutions: ReadonlyMap<string, ImageResoluti
   return { current: newest(matching.filter((item) => item.outcome !== "failed")), latest: newest(matching) };
 }
 
-/** The base images of `commits`, each with its current resolution and SBOM. By commit. */
-export function imagesAtCommits(db: AppsecDatabase, commits: readonly string[]): Map<string, { images: ImageAtCommit[]; unresolved: UnresolvedImage[] }> {
-  const named = imagesOfCommits(db, commits);
+/**
+ * Base images once each by Dockerfile, image, reference and platform: a multi-stage Dockerfile can name one image in
+ * several `FROM`s. The first (in file order) stands for the rest.
+ */
+export function distinctImages<T extends Pick<BaseImage, "file" | "image" | "platform"> & { reference: string }>(images: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return images.filter((image) => {
+    const key = [image.file, image.image, image.reference, image.platform ?? ""].join("\u0000");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** The base images of `commits`, each with its current resolution and SBOM (as gitlib knew them at `asOf`). By commit. */
+export function imagesAtCommits(
+  db: AppsecDatabase,
+  commits: readonly string[],
+  options: { asOf?: AsOfQuery["asOf"] } = {},
+): Map<string, { images: ImageAtCommit[]; unresolved: UnresolvedImage[] }> {
+  const asOf = options.asOf === undefined ? undefined : isoTime(options.asOf);
+  const named = imagesOfCommits(db, commits, asOf === undefined ? {} : { asOf });
   if (named.size === 0) return new Map();
-  const resolutions = imageResolutions(db);
-  const sboms = imageSboms(db);
+  const resolutions = imageResolutions(db, asOf);
+  const sboms = imageSboms(db, asOf);
   return new Map(
     [...named].map(([commit, found]) => [
       commit,

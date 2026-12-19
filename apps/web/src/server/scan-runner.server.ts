@@ -1,4 +1,4 @@
-import { AppsecSecretKeyError, ScanRunnerClient, checkScanRunner, readSecretKey, scanRunnerUrlFromEnv, type ScanRunner } from "@gitlib/appsec";
+import { AppsecSecretKeyError, ScanRunnerClient, UNMATCHABLE_ECOSYSTEMS, checkScanRunner, readSecretKey, scanRunnerUrlFromEnv, type ScanRunner } from "@gitlib/appsec";
 import { isGitLibError, type GitLibApp } from "@gitlib/core";
 import { requireAppsec } from "./appsec.server";
 import { getApp } from "./gitlib.server";
@@ -28,11 +28,15 @@ export interface ScanRunnerStatusView {
   secretKey: { gitlib: string | null; runner: string | null } | null;
   /** OSV database snapshots: how many ecosystems have one, of those the runner keeps. */
   osv: { ready: number; total: number; refreshing: boolean } | null;
+  /** Ecosystems no OSV-Scanner version can match, and why (shown whatever the runner's state). */
+  unmatchable: { ecosystem: string; why: string }[];
   running: string | null;
   queued: number;
   /** What keeps some scans from working, in words. */
   problems: string[];
 }
+
+const UNMATCHABLE_LIST = Object.entries(UNMATCHABLE_ECOSYSTEMS).map(([ecosystem, why]) => ({ ecosystem, why }));
 
 /** The health check is quick when the runner is up; a stopped container fails at once on the Compose network. */
 const STATUS_TIMEOUT_MS = 10_000;
@@ -54,6 +58,7 @@ export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: 
     url,
     urlFromEnv,
     reachable: false,
+    unmatchable: UNMATCHABLE_LIST,
     error,
     tools: null,
     secretKey: null,
@@ -100,6 +105,7 @@ export async function buildScanRunnerStatus(app: GitLibApp = getApp(), runner?: 
     running: health.running,
     queued: health.queued,
     problems,
+    unmatchable: UNMATCHABLE_LIST,
     ...(health.rules ? { codeRules: health.rules.code ? `${health.rules.code.name} ${health.rules.code.version} (${health.rules.code.count} rules)` : null } : {}),
     ...(health.rules?.compose !== undefined
       ? { composeRules: health.rules.compose ? `${health.rules.compose.name} ${health.rules.compose.version} (${health.rules.compose.count} rules)` : null }

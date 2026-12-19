@@ -1,3 +1,4 @@
+import { crc32, deflateRawSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -149,4 +150,74 @@ export class Clock {
   advanceHours(hours: number): void {
     this.time = new Date(this.time.getTime() + hours * 3600_000);
   }
+}
+
+export interface ZipFixtureEntry {
+  name: string;
+  text: string;
+  /** 0 stored, 8 deflated (default). */
+  method?: 0 | 8;
+}
+
+/**
+ * A zip as OSV publishes one. With `zip64`, the end records say the counts and the directory's place only in the Zip64
+ * records (0xffff and 0xffffffff in the classic one), as a zip with more than 65,535 entries must.
+ */
+export function makeZip(entries: readonly ZipFixtureEntry[], options: { zip64?: boolean } = {}): Buffer {
+  const parts: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const raw = Buffer.from(entry.text);
+    const method = entry.method ?? 8;
+    const data = method === 8 ? deflateRawSync(raw) : raw;
+    const name = Buffer.from(entry.name);
+    const crc = crc32(raw);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    parts.push(local, name, data);
+    const header = Buffer.alloc(46);
+    header.writeUInt32LE(0x02014b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(20, 6);
+    header.writeUInt16LE(method, 10);
+    header.writeUInt32LE(crc, 16);
+    header.writeUInt32LE(data.length, 20);
+    header.writeUInt32LE(raw.length, 24);
+    header.writeUInt16LE(name.length, 28);
+    header.writeUInt32LE(offset, 42);
+    central.push(header, name);
+    offset += 30 + name.length + data.length;
+  }
+  const directory = Buffer.concat(central);
+  const end: Buffer[] = [];
+  if (options.zip64) {
+    const record = Buffer.alloc(56);
+    record.writeUInt32LE(0x06064b50, 0);
+    record.writeBigUInt64LE(44n, 4);
+    record.writeUInt16LE(45, 12);
+    record.writeUInt16LE(45, 14);
+    record.writeBigUInt64LE(BigInt(entries.length), 24);
+    record.writeBigUInt64LE(BigInt(entries.length), 32);
+    record.writeBigUInt64LE(BigInt(directory.length), 40);
+    record.writeBigUInt64LE(BigInt(offset), 48);
+    const locator = Buffer.alloc(20);
+    locator.writeUInt32LE(0x07064b50, 0);
+    locator.writeBigUInt64LE(BigInt(offset + directory.length), 8);
+    locator.writeUInt32LE(1, 16);
+    end.push(record, locator);
+  }
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(options.zip64 ? 0xffff : entries.length, 8);
+  eocd.writeUInt16LE(options.zip64 ? 0xffff : entries.length, 10);
+  eocd.writeUInt32LE(options.zip64 ? 0xffffffff : directory.length, 12);
+  eocd.writeUInt32LE(options.zip64 ? 0xffffffff : offset, 16);
+  return Buffer.concat([...parts, directory, ...end, eocd]);
 }

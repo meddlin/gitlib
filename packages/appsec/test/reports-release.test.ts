@@ -93,7 +93,7 @@ describe("the release report", () => {
     expect(report).toMatchObject({ source: "tag_seen", approximate: true });
     expect(report.shippedAt < scanAt).toBe(true);
     expect(report.firstScannedAt! >= scanAt).toBe(true);
-    expect(report.knewAtShipTime).toEqual({ state: "not-scanned", sbom: null, match: null, packages: [] });
+    expect(report.knewAtShipTime).toEqual({ state: "not-scanned", sbom: null, match: null, packages: [], baseImages: [] });
     expect(report.knownNow.state).toBe("vulnerable");
     // Everything known now was learned after shipping; nothing to compare it with.
     expect(report.learnedSinceShipping.comparable).toBe(false);

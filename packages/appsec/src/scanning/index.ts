@@ -1,4 +1,5 @@
 export * from "./attempts.js";
+export * from "./outdated.js";
 export * from "./rematch.js";
 export * from "./results.js";
 export * from "./scan.js";

@@ -139,8 +139,9 @@ export function followMoves(ctx: IdentityContext, repositories: readonly RepoRec
 /** The lineage, read cheaply when the default branch has not moved since the recorded lineage was worked out. */
 function observeLineage(app: GitLibApp, read: FactReader, copy: LocalCopyKey, repoPath: string): LineageReport {
   const run = (command: readonly string[]) => app.system.runCommand(command);
-  const branch = resolveDefaultBranch(repoPath, run);
   const recorded = copyLineages(read).get(copy);
+  const prefer = recorded?.default_branch ?? null;
+  const branch = resolveDefaultBranch(repoPath, run, { prefer });
   if (branch && branch !== "unexpected" && recorded && recorded.default_branch === branch.branch) {
     const seenTip = refsOf(read, copy).get(branch.branch)?.commit_sha;
     if (seenTip === branch.tip) {
@@ -155,7 +156,7 @@ function observeLineage(app: GitLibApp, read: FactReader, copy: LocalCopyKey, re
       };
     }
   }
-  return inspectLineage(repoPath, run);
+  return inspectLineage(repoPath, run, { prefer });
 }
 
 async function observeRemotes(
@@ -277,14 +278,15 @@ function writeRemotes(facts: FactWriter, read: FactReader, copy: string, remotes
 }
 
 /**
- * The forge copy origin names shares the clone's lineage when the clone's default branch is origin's default branch
- * (found through origin/HEAD) and the forge agrees which branch that is.
+ * The forge copy a remote names shares the clone's lineage when the clone's default branch is that remote's default
+ * branch (found through `refs/remotes/<remote>/HEAD`) and the forge agrees which branch that is.
  */
 function writeForgeLineage(facts: FactWriter, read: FactReader, lineage: LineageReport, remotes: readonly RemoteSeen[]) {
-  const origin = remotes.find((remote) => remote.remote === "origin" && remote.checked)?.forge;
-  if (!origin?.defaultBranch || !lineage.root || lineage.defaultBranchRef !== "refs/remotes/origin/HEAD") return;
-  if (lineage.defaultBranch !== `refs/remotes/origin/${origin.defaultBranch}`) return;
-  writeLineage(facts, read, forgeRepositoryKey(origin), { root: lineage.root, defaultBranch: `refs/heads/${origin.defaultBranch}`, roots: lineage.roots });
+  const name = /^refs\/remotes\/([^/]+)\/HEAD$/.exec(lineage.defaultBranchRef ?? "")?.[1];
+  const forge = remotes.find((remote) => remote.remote === name && remote.checked)?.forge;
+  if (!name || !forge?.defaultBranch || !lineage.root) return;
+  if (lineage.defaultBranch !== `refs/remotes/${name}/${forge.defaultBranch}`) return;
+  writeLineage(facts, read, forgeRepositoryKey(forge), { root: lineage.root, defaultBranch: `refs/heads/${forge.defaultBranch}`, roots: lineage.roots });
 }
 
 /** Forge release times, on the forge copy: new, changed, and (when the list was complete) withdrawn. */

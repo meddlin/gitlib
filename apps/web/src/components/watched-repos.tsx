@@ -25,7 +25,7 @@ export function CodeText({ text }: { text: string }) {
     </>
   );
 }
-const branchName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "");
+const branchName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes)\//, "");
 
 /**
  * Appsec's watched list on the Security page: each repository's lineage, default-branch tip, tags, releases and forge
@@ -144,6 +144,12 @@ function WatchedRow({ repo, busy, onRemove }: { repo: WatchedRepoView; busy: boo
             </span>
           </p>
         )}
+        {repo.tipWarning ? (
+          <p className="mt-0.5 inline-flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300" data-testid="tip-behind">
+            <TriangleAlert className="mt-0.5 size-3 shrink-0" aria-hidden />
+            <span>{repo.tipWarning}</span>
+          </p>
+        ) : null}
         {repo.forgeCopies.length > 0 ? (
           <p className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
             {repo.forgeCopies.map((forge) => (

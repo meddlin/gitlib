@@ -20,7 +20,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readlink, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { Transform, Writable, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -432,6 +432,35 @@ export async function removeEscapingLinks(dir: string): Promise<number> {
     }
   }
   return removed;
+}
+
+/**
+ * A repository's own Opengrep (Semgrep) ignore files. One replaces Opengrep's default skip list (tests, dependencies,
+ * build output, vendored and minified files) with whatever it says, so a committed one could hide any file from code
+ * scanning. The runner deletes them from its copy before Opengrep runs, as it ignores a committed `.gitleaks.toml`.
+ */
+export const REPO_IGNORE_FILES: ReadonlySet<string> = new Set([".semgrepignore"]);
+
+/**
+ * Deletes every entry under `dir` whose name is in `names` (files, links or folders, never followed), and returns
+ * their paths relative to `dir`, sorted.
+ */
+export async function removeNamed(dir: string, names: ReadonlySet<string>): Promise<string[]> {
+  const removed: string[] = [];
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (names.has(entry.name)) {
+        await rm(path, { recursive: true, force: true });
+        removed.push(relative(dir, path));
+      } else if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        stack.push(path);
+      }
+    }
+  }
+  return removed.sort();
 }
 
 class ByteLimit extends Transform {

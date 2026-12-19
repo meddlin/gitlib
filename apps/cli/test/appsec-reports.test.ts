@@ -126,7 +126,8 @@ describe("gitlib appsec cve and release-report", () => {
     const report = await fx.runCli(["appsec", "release-report", "alpha", "v1.0"], { env: ON });
     expect(report.code, report.stderr).toBe(0);
     expect(report.stdout).toContain("Known now (");
-    expect(report.stdout).toContain("Learned since shipping: not known: the commit has not been matched against advisories yet");
+    // The match failed: the report says so, rather than "not matched yet".
+    expect(report.stdout).toContain("Learned since shipping: not known: matching the commit's SBOM failed (");
     expect(report.stdout).not.toContain("Learned since shipping: nothing");
 
     const issues = await fx.runCli(["appsec", "issues", "list", "alpha"], { env: ON });

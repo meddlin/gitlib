@@ -10,7 +10,7 @@ import { isRecord, type CodeFinding, type CodeJobRequest, type CodeResult, type 
 import { runTool, tail, toolEnv } from "./exec.js";
 import { assignFingerprints, CopyReader, linesHash, linesOf } from "./fingerprint.js";
 import type { JobContext } from "./jobs.js";
-import type { Git } from "./repo.js";
+import { removeNamed, REPO_IGNORE_FILES, type Git } from "./repo.js";
 import type { RuleIndex } from "./rules.js";
 import type { ToolVersions } from "./tools.js";
 
@@ -53,6 +53,8 @@ export async function runCodeJob(request: CodeJobRequest, ctx: JobContext, deps:
     ctx.log(`Copying commit ${request.commit} of ${request.repo.path}`);
     const copy = await deps.git.copyCommit(repo, request.commit, ctx.jobDir, { signal, maxBytes: deps.maxCopyBytes });
     if (copy.skippedSymlinks > 0) ctx.log(`Left out ${copy.skippedSymlinks} symbolic link(s) that pointed outside the commit`);
+    const ignored = await removeNamed(copy.dir, REPO_IGNORE_FILES);
+    if (ignored.length > 0) ctx.log(`Ignored the repository's own ${ignored.join(", ")}: Opengrep's default skip list applies`);
 
     // Opengrep runs in an empty directory with an empty HOME, so it reads no settings from the commit or elsewhere.
     const work = join(ctx.jobDir, "opengrep");

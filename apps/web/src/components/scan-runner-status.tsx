@@ -111,6 +111,14 @@ export function ScanRunnerStatusDetails({ status, checking, error }: { status: S
       {status.codeRules ? <p className="text-muted-foreground">Code rules: {status.codeRules}.</p> : null}
       {status.composeRules ? <p className="text-muted-foreground">Compose rules: {status.composeRules}; other configuration: Trivy's built-in checks.</p> : null}
       {status.secretKey ? <p className="text-muted-foreground">{secretKeyText(status.secretKey)}</p> : null}
+      {status.reachable
+        ? status.unmatchable.map(({ ecosystem, why }) => (
+            <p key={ecosystem} className="text-muted-foreground" data-testid="unmatchable-ecosystem">
+              <span className="font-medium text-foreground">{`${ecosystem} is never checked:`}</span>{" "}
+              {`${why}. Keep them up to date some other way, such as Dependabot version updates.`}
+            </p>
+          ))
+        : null}
       {status.problems.length > 0 ? (
         <ul className="list-disc pl-5 text-amber-700 dark:text-amber-400">
           {status.problems.map((problem) => (

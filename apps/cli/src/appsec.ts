@@ -68,6 +68,8 @@ import {
   type SecretScanOutcome,
   type SyncResult,
   type WatchedRepo,
+  tipBehindWarning,
+  uncheckedReason,
   type CopyFindingIssues,
   type FindingIssue,
   type FindingIssueDetail,
@@ -88,7 +90,7 @@ export type AppsecInvocation =
   | { name: "appsec-watch-relink"; repo: string; path: string }
   | { name: "appsec-releases"; repo: string; json?: boolean }
   | { name: "appsec-ship-time"; repo: string; tag: string; time?: string; clear?: boolean }
-  | { name: "appsec-scan"; repo?: string }
+  | { name: "appsec-scan"; repo?: string; rescan?: boolean }
   | { name: "appsec-results"; repo: string; json?: boolean }
   | { name: "appsec-rematch" }
   | { name: "appsec-cve"; id: string; json?: boolean; asOf?: string }
@@ -153,7 +155,7 @@ export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
 export const isAppsecInvocation = (invocation: { name: string }): invocation is AppsecInvocation => invocation.name in APPSEC_COMMAND_WORDS;
 
 const short = (commit: string) => commit.slice(0, 12);
-const branchName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "");
+const branchName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes)\//, "");
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 function watchedToDict(repo: WatchedRepo): Record<string, unknown> {
@@ -167,6 +169,7 @@ function watchedToDict(repo: WatchedRepo): Record<string, unknown> {
     lineage_root: repo.lineage?.root ?? null,
     default_branch: repo.lineage?.defaultBranch ?? null,
     default_tip: repo.defaultTip?.commit ?? null,
+    tip_behind: repo.tipBehind.map((branch) => ({ branch: branch.branch, tip: branch.tip, commits: branch.commits })),
     tags: repo.tags,
     releases: repo.releases,
     forge_copies: repo.forgeCopies.map((forge) => ({
@@ -191,7 +194,8 @@ export function renderWatched(repos: readonly WatchedRepo[]): string {
       if (repo.defaultTip) parts.push(`${branchName(repo.defaultTip.ref)} @ ${short(repo.defaultTip.commit)}`);
       parts.push(plural(repo.tags, "tag"), plural(repo.releases, "release"));
       for (const forge of repo.forgeCopies) parts.push(`${forge.remote}: ${forge.host}/${forge.slug ?? `#${forge.repoId}`}`);
-      return `${name}  ${parts.join("  ")}`;
+      const behind = tipBehindWarning(repo);
+      return `${name}  ${parts.join("  ")}${behind ? `\n${" ".repeat(width)}  Warning: ${behind}` : ""}`;
     })
     .join("\n");
 }
@@ -249,6 +253,8 @@ function scanEventLine(event: ScanEvent): string {
       return `${event.path}: not scanned: ${event.heldBy.holder.split(":").slice(0, 2).join(":")} is scanning it (since ${event.heldBy.takenAt})`;
     case "up-to-date":
       return `${event.path}: up to date (every ref's commit has been scanned, and its history scanned for secrets)`;
+    case "rescan":
+      return `  ${refNames(event.refs)} @ ${short(event.commit)}: scanning again: ${event.reasons.join("; ")}`;
     case "secrets":
       return `  ${secretScanWords(event.outcome)}`;
   }
@@ -290,6 +296,8 @@ export function renderScanResults(results: CopyScanResults): string {
   if (results.repo.problem) lines.push(results.repo.problem);
   if (results.scanning) lines.push(`Being scanned by ${results.scanning.holder.split(":").slice(0, 2).join(":")} since ${results.scanning.takenAt}.`);
   if (results.commits.length === 0) lines.push("No default branch or tags recorded yet.");
+  // Most commits are matched against the same snapshots: list them once, the first time.
+  const shownDatabases = new Set<string>();
   for (const commit of results.commits) {
     const names = commit.refs.map((ref) => ref.name).join(", ");
     const state = commit.state === "vulnerable" ? `${plural(commit.packages.length, "vulnerable package")}` : STATE_WORDS[commit.state];
@@ -326,9 +334,11 @@ export function renderScanResults(results: CopyScanResults): string {
     for (const image of commit.unresolvedImages) lines.push(`  base image in ${image.file}:${image.line}: ${image.reason}`);
     if (commit.match) {
       lines.push(`  matched ${commit.match.recordedAt} by ${commit.match.matcher.name} ${commit.match.matcher.version} against OSV databases ${digest(commit.match.databasesSha256)}`);
-      for (const db of commit.match.databases) lines.push(`    ${db.ecosystem}: ${digest(db.sha256)}, downloaded ${db.downloadedAt}`);
+      if (shownDatabases.has(commit.match.databasesSha256)) lines.push("    (the same snapshots as above)");
+      else for (const db of commit.match.databases) lines.push(`    ${db.ecosystem}: ${digest(db.sha256)}, downloaded ${db.downloadedAt}`);
+      shownDatabases.add(commit.match.databasesSha256);
       if (commit.match.unchecked.length > 0) {
-        lines.push(`  not checked: ${commit.match.unchecked.map((item) => `${item.ecosystem} (${item.reason})`).join(", ")}`);
+        lines.push(`  not checked: ${commit.match.unchecked.map((item) => `${item.ecosystem} (${uncheckedReason(item.ecosystem, item.reason)})`).join(", ")}`);
       }
     }
     if (commit.matchFailure) lines.push(`  matching failed ${commit.matchFailure.endedAt ?? commit.matchFailure.startedAt}: ${commit.matchFailure.error}`);
@@ -876,7 +886,12 @@ export async function runAppsecCommand(
       // Scanning first lets the sync follow repos that moved; the pass syncs identities, then scans under each copy's lease.
       app.refresh();
       const copies = invocation.repo ? [resolveWatchedCopy(ctx, invocation.repo)] : undefined;
-      const pass = await runScanPass(scanContext(), { trigger: "cli", ...(copies ? { copies } : {}), onEvent: (event) => print(scanEventLine(event)) });
+      const pass = await runScanPass(scanContext(), {
+        trigger: "cli",
+        ...(copies ? { copies } : {}),
+        ...(invocation.rescan ? { rescanTags: true } : {}),
+        onEvent: (event) => print(scanEventLine(event)),
+      });
       if (pass.copies.length === 0) print("No repositories are watched. Add one with `gitlib appsec watch add <repo>`.");
       if (pass.stopped) {
         print(`Stopped: ${pass.stopped}`);

@@ -194,10 +194,16 @@ With appsec off, each of these stops with "Application security is off" and how 
 `gitlib appsec status` works. For each watched repository gitlib records
 ([`docs/appsec-identities.md`](docs/appsec-identities.md)):
 
-- **Lineage:** the first commit on its default branch, following first parents. The default branch is the one
-  `origin/HEAD` names, else `main`, else `master`. A repository with none of those (a local-only repo on `trunk`), a
-  shallow clone, or one with no commits has no lineage. It stays on the list marked **can't be scanned**, with the
-  reason and the fix.
+- **Lineage:** the first commit on its default branch, following first parents. The default branch is the newest
+  of the default branches the clone's remotes name (`refs/remotes/<remote>/HEAD`): the one whose tip has the other
+  remotes' tips in its history. So a clone that pushes to GitLab and keeps GitHub as a mirror follows `gitlab/main`
+  whenever the mirror lags. Remotes on the same commit keep the branch followed before (else origin's); remotes that
+  have diverged follow origin's. With no remote default branch it is `main`, else `master`. A repository with none of
+  those (a local-only repo on `trunk`), a shallow clone, or one with no commits has no lineage. It stays on the list
+  marked **can't be scanned**, with the reason and the fix.
+- **A warning when the scanned tip is behind:** the watched list, the repo's Security tab and `watch list` say so
+  when another remote's default branch or your local `main` has commits the scanned tip lacks (a remote not fetched,
+  diverged remotes, or commits not pushed yet).
 - **Its local copy:** the clone gets an ID of its own that it keeps when it moves. A rescan (**Rescan** on the
   repository list, **Sync now**, or `gitlib appsec watch list`) follows a moved clone when exactly one clone has its
   lineage, the same way planning follows repos. When two clones could be the one that moved, gitlib asks: relink it.
@@ -262,7 +268,9 @@ would keep a hash of the code around it.
   (the rule's own: critical, high, medium, low or info), and a fingerprint the runner makes of the matched lines. Never
   the code itself: not in `appsec.db`, the pages, the CLI or the logs. To see the code, open the file at the line.
 - **Which files:** Opengrep's own list of what to skip (tests, `node_modules`, build output, vendored and minified
-  files, files over 1 MB) unless the repository has a `.semgrepignore`, which replaces that list.
+  files, files over 1 MB). A `.semgrepignore` committed in the repository is ignored (the runner deletes it from its
+  copy first), because it would replace that list and could hide any file from the scan; the scan's log says so. This
+  is how secret scanning treats a committed `.gitleaks.toml`.
 - **Issues:** one per rule, file and matched code. A finding that moves within its file keeps its issue (the
   fingerprint has no line numbers and ignores whitespace), and so does one whose file is renamed: each code scan is
   compared with the repository's previous one, and the files git sees as renamed in between are followed. Two
@@ -400,6 +408,11 @@ has it, and **since when**. A repository whose tip and tags were all scanned and
 affected; a commit that was not scanned, not matched yet, or matched without a database for the vulnerability's
 ecosystem is listed as **not checked**, never as not affected.
 
+A commit's **base images** count as part of it: a package in the image a Dockerfile's `FROM` names (`openssl` in
+`node:24-slim`, say) is listed under that commit with the image and the Dockerfile. A commit whose base image has no
+SBOM (not looked up yet, over the size limit, or its registry failed) or no match is **not checked**, with the image
+named. "Since when" is only worked out for the repository's own manifests.
+
 **Since when** is the commit on the default branch where the affected version arrived in the manifest the SBOM found
 it in (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`,
 `Pipfile.lock`, `Cargo.lock`, `go.mod`, `go.sum`, `Gemfile.lock`, `composer.lock`, or an installed `package.json`),
@@ -425,6 +438,11 @@ shipped has four parts:
 - **Publicly known at ship time:** today's advisories for the commit, kept by their own published date. It is
   reconstructed from the newest version of each advisory gitlib holds, and labelled so.
 - **Known now:** the commit's newest match run.
+
+Each part includes the commit's **base images**, read as of the same time: each image's state and vulnerable packages
+are listed under the commit's own, a part is vulnerable when the commit or an image is, and a clean commit with an
+image that has no SBOM reads "none found in what was checked". "Learned since shipping" names the image a package is
+in.
 - **Learned since shipping:** what is known now that gitlib did not know then, each marked **public at ship time**
   (already published, not matched yet) or **published after shipping**, and anything no longer reported.
 
@@ -621,8 +639,8 @@ name, or its whole path if another repo already has that name). Issues and proje
 folder, so they follow the repo when it moves:
 
 - After each scan, a repo that has gone from where planning expects it is looked for elsewhere by its **root
-  commit**: the first commit you reach by following first parents back from its default branch (`origin/HEAD` in a
-  clone, otherwise `main`, otherwise `master`). The branch you have checked out doesn't change it, and neither does
+  commit**: the first commit you reach by following first parents back from its default branch (the newest default
+  branch its remotes name, otherwise `main`, otherwise `master`). The branch you have checked out doesn't change it, and neither does
   merging in an unrelated history. If exactly one other repo has that root commit, planning follows it there on its
   own. Forks and second clones share a root commit, so when more than one repo could be the one that moved, nothing
   changes until you say which.

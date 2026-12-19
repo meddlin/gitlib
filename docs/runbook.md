@@ -308,6 +308,13 @@ is on (README, "Application security"), through the client in `@gitlib/appsec`: 
   the runner keeps. Every result names the snapshot of each ecosystem it was matched against (SHA-256 of OSV's
   `all.zip` and when it was downloaded), and lists any ecosystem it had no database for as *unchecked*, so "no
   findings" is never confused with "not looked at".
+  OSV-Scanner reads a whole database on every run, and npm's is about 214 MiB (230,000 advisories, most of them
+  `MAL-` records of malicious packages): 6–7 s per npm match. So for a database of 8 MiB or more the runner gives each
+  run its own `all.zip` holding only the advisories that name one of the SBOM's packages, copied byte for byte from
+  the snapshot (names compared loosely, so a spelling difference never leaves one out). Findings are the same; a
+  match takes about 0.2 s. The runner indexes each such snapshot the first time it is used (about 2.5 s for npm) and
+  keeps the indexes of the newest four in memory, which costs it a few hundred MiB more while it runs. The job log
+  says how many advisories each run kept; a database it can't index is used whole.
 - **Secrets**: [Gitleaks](https://github.com/gitleaks/gitleaks) over a repository's history between commits `web`
   names, unredacted (a redacted secret leaves nothing to hash). The runner hashes each secret with the secret-hashing
   key and sends back the hash and where it is, never the secret, the matched text, the line or the commit's author and
@@ -351,6 +358,12 @@ stays the same.
 **Network.** The runner reaches out for OSV's databases (`osv-vulnerabilities.storage.googleapis.com`) and, for base
 images, the registries Dockerfiles name (Docker Hub is `registry-1.docker.io` and `auth.docker.io`, then the CDN it
 redirects layers to). It never needs Docker. Code and configuration scans are offline.
+
+**After an upgrade** of the runner image (a new Syft, Opengrep or Trivy, or new code or Compose rules), the next scan
+pass scans each watched repository's default-branch tip again; `gitlib appsec scan` prints "scanning again: …" with
+what changed, and the scan's recording keeps it as `rescan`. Tags keep the scans they had, so release reports read as
+before; `gitlib appsec scan --rescan` (or **Rescan tags** on the repository's Security tab) scans them again too.
+Secret scanning is not repeated: Gitleaks only scans commits new since the last scan.
 
 To **upgrade Opengrep**, change the version and both digests in the Dockerfile (the command is in the comment above
 them); prefer a release that has been out for a couple of weeks. To **upgrade the rules**, put the new tag and its
@@ -827,7 +840,8 @@ What the Security page (or `watch list`) can say about a watched repository, and
 | It says | Meaning and fix |
 | ------- | --------------- |
 | **can't be scanned:** it is a shallow clone | Cloned with `--depth`, so its first commit is unknown. In the repository on the host: `git fetch --unshallow`, then **Sync now** |
-| **can't be scanned:** it has no default branch | No `origin/HEAD`, `main` or `master`. For a clone, `git remote set-head origin --auto` sets `origin/HEAD`. A local-only repository needs a `main` (or `master`) branch |
+| **can't be scanned:** it has no default branch | No remote names a default branch (`refs/remotes/<remote>/HEAD`), and there is no `main` or `master`. For a clone, `git remote set-head origin --auto` records origin's. A local-only repository needs a `main` (or `master`) branch |
+| **The scanned tip, origin/main @ …, is behind:** gitlab/main has N commits it lacks | appsec follows the newest remote default branch, but this one has commits the scanned tip lacks. Usually the remotes have diverged (origin's is followed then), or the commits are only on your local `main`. Fetch the remote that is behind, or push, then **Sync now**. A remote whose `HEAD` isn't recorded is not looked at: `git remote set-head <remote> --auto` |
 | **can't be scanned:** it has no commits yet | Commit something, then **Sync now** |
 | **Not found** at its old path | It moved or was deleted. After a move gitlib follows it on the next rescan, unless two clones could be the one that moved. Then run `gitlib appsec watch relink <old path> <new path>` |
 | No GitHub or GitLab repository listed | The remote is on another host, the forge did not answer (the page says so under **Sync now**), or the repository is private and `GITLIB_GITHUB_TOKEN` / `GITLIB_GITLAB_TOKEN` is not set. A forge that answers "not found" removes the link |

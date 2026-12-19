@@ -62,7 +62,7 @@ describe("the CVE exposure search", () => {
       [commits.widget.v10, ["v1.0"], false],
     ]);
     expect(widget.commits[0]!.packages).toEqual([
-      { ecosystem: "npm", name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", manifests: ["/package-lock.json"], advisories: ["GHSA-35jh-r3h4-6jhm"] },
+      { ecosystem: "npm", name: "lodash", version: "4.17.20", purl: "pkg:npm/lodash@4.17.20", manifests: ["/package-lock.json"], advisories: ["GHSA-35jh-r3h4-6jhm"], baseImage: null },
     ]);
     // Since when: walked back from the tip, the commit lodash 4.17.20 arrived in.
     expect(widget.sinceWhen).toEqual([
@@ -125,6 +125,16 @@ describe("the CVE exposure search", () => {
       ]),
     );
     expect(result.gaps.find((gap) => gap.path === "acme/other")?.detail).toBe("no advisory database for npm");
+  });
+
+  it("says a commit's match failed, rather than that it is not matched yet", async () => {
+    threeRepos();
+    const [copy] = await fx.watch("acme/widget");
+    fx.matchFailure = "osv-scanner failed (exit code 2): panic: boom";
+    await runScanPass(fx.scanCtx(), { trigger: "cli", copies: [copy!] });
+    const gap = cveExposure(fx.ctx(), "CVE-2021-23337", { sinceWhen: false }).gaps.find((each) => each.path === "acme/widget");
+    expect(gap).toMatchObject({ state: "not-matched", detail: expect.stringContaining("its match failed: ") });
+    expect(gap!.detail).toContain("panic: boom");
   });
 
   it("reads as of a time: an alias gitlib learned later is not found before then", async () => {

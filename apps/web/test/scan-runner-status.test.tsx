@@ -98,6 +98,7 @@ describe("scan runner status (server)", () => {
       problems: ["No OSV database yet for PyPI (downloading now); packages from it are reported as unchecked until one arrives."],
       codeRules: "gitlab-sast-rules v2.10.3 (400 rules)",
       composeRules: "gitlib-compose-rules 1 (6 rules)",
+      unmatchable: [{ ecosystem: "GitHub Actions", why: expect.stringContaining("no OSV-Scanner version can match GitHub Actions yet") }],
     });
     expect(runner.requests).toBe(1);
 
@@ -145,6 +146,7 @@ describe("scan runner status (Settings)", () => {
     running: null,
     queued: 0,
     problems: [],
+    unmatchable: [{ ecosystem: "GitHub Actions", why: "no OSV-Scanner version can match GitHub Actions yet" }],
     ...overrides,
   });
   const render = (props: Parameters<typeof ScanRunnerStatusDetails>[0]) => renderToString(createElement(ScanRunnerStatusDetails, props));
@@ -156,6 +158,9 @@ describe("scan runner status (Settings)", () => {
     expect(html).toContain("Syft 1.57.2, OSV-Scanner 2.7.1, Opengrep 2.1.0, Trivy 0.77.0, Gitleaks 8.30.1, git 2.39.5.");
     expect(html).toContain("OSV databases: 10 of 10 ecosystems downloaded.");
     expect(html).toContain("No job running.");
+    // A known limit, said plainly: GitHub Actions are never matched.
+    expect(html).toContain("GitHub Actions is never checked:");
+    expect(html).toContain("no OSV-Scanner version can match GitHub Actions yet");
   });
 
   it("lists what keeps scans from working", () => {

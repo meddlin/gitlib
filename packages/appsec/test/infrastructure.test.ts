@@ -6,6 +6,8 @@ import {
   copyFindingIssues,
   copyIssues,
   copyScanResults,
+  cveExposure,
+  releaseReport,
   dueImages,
   IMAGE_RESOLVE_INTERVAL_MS,
   imageSettingsFromEnv,
@@ -167,6 +169,56 @@ describe("base images", () => {
     await runScanPass(fx.scanCtx(), { trigger: "schedule" });
     const bumped = copyIssues(fx.ctx(), copy!).issues.filter((each) => each.manifest.startsWith("Dockerfile FROM"));
     expect(bumped.map((each) => [each.issue, each.versions])).toEqual([[issue!.issue, [OPENSSL_NEWER.version]]]);
+  });
+
+  it("show up in the CVE search and the release report, and an image with no SBOM is never read as not affected", async () => {
+    const repo = fx.repo("acme/widget");
+    // Two stages FROM the same image: one image, listed once.
+    const tip = commitFiles(repo, { Dockerfile: "FROM node:24-slim AS build\nFROM node:24-slim\n" }, "dockerfile");
+    fx.git(repo, "tag", "v1.0");
+    fx.dependencies.set(tip, []);
+    fx.infra.set(tip, { baseImages: [baseImage({ final: false }), baseImage({ line: 2, stage: 1 })] });
+    fx.images.set("docker.io/library/node:24-slim", { digest: `sha256:${"a".repeat(64)}`, components: [OPENSSL_OLD] });
+    fx.advisories.set(`openssl@${OPENSSL_OLD.version}`, [DSA]);
+    fx.ecosystems.set("openssl", "Debian:12");
+    const [copy] = await fx.watch("acme/widget");
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+
+    // The CVE search, by the advisory's alias: the commit is affected through its base image.
+    const exposure = cveExposure(fx.ctx(), "cve-2023-5363", { sinceWhen: false });
+    expect(exposure.exposed).toHaveLength(1);
+    expect(exposure.exposed[0]!.tip?.state).toBe("affected");
+    expect(exposure.exposed[0]!.commits[0]!.packages).toEqual([
+      expect.objectContaining({
+        name: "openssl",
+        version: OPENSSL_OLD.version,
+        baseImage: { file: "Dockerfile", image: "docker.io/library/node", reference: "24-slim", digest: `sha256:${"a".repeat(64)}` },
+      }),
+    ]);
+    expect(exposure.exposed[0]!.sinceWhen).toEqual([]);
+
+    // The release report: known now has the image and its advisory; learned since shipping names the image.
+    const report = releaseReport(fx.ctx(), copy!, "v1.0")!;
+    expect(report.knownNow.state).toBe("vulnerable");
+    expect(report.knownNow.packages).toEqual([]);
+    expect(report.knownNow.baseImages).toEqual([
+      expect.objectContaining({ file: "Dockerfile", image: "docker.io/library/node", reference: "24-slim", state: "vulnerable", packages: [expect.objectContaining({ name: "openssl" })] }),
+    ]);
+    expect(report.learnedSinceShipping.learned).toEqual([expect.objectContaining({ name: "openssl", baseImage: { file: "Dockerfile", image: "docker.io/library/node" } })]);
+
+    // An image that could not be pulled: the commit is not checked for the CVE, and the report is not clean.
+    const next = commitFiles(repo, { Dockerfile: "FROM big/image:1\n" }, "bigger");
+    fx.dependencies.set(next, []);
+    fx.infra.set(next, { baseImages: [baseImage({ image: "docker.io/big/image", tag: "1" })] });
+    fx.images.set("docker.io/big/image:1", { digest: `sha256:${"c".repeat(64)}`, sizeBytes: 5 * 1024 * 1024 * 1024 });
+    fx.git(repo, "tag", "v2.0");
+    await runScanPass(fx.scanCtx(), { trigger: "schedule" });
+    const later = cveExposure(fx.ctx(), "CVE-2023-5363", { sinceWhen: false });
+    expect(later.exposed[0]!.tip?.state).toBe("not-checked");
+    expect(later.gaps).toEqual([
+      expect.objectContaining({ commit: next, state: "image-not-checked", detail: "base image docker.io/big/image:1 (Dockerfile): larger than the size limit, so it was not pulled" }),
+    ]);
+    expect(releaseReport(fx.ctx(), copy!, "v2.0")!.knownNow).toMatchObject({ state: "clean-unchecked", baseImages: [expect.objectContaining({ state: "not-scanned" })] });
   });
 
   it("are asked about at most daily, never pulled twice or over the size limit, and a failure is recorded", async () => {

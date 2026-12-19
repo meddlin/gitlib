@@ -25,7 +25,7 @@ import { DOCKERFILE, parseDockerfile } from "./dockerfile.js";
 import { runTool, tail, toolEnv } from "./exec.js";
 import { assignFingerprints, CopyReader, linesHash, linesOf } from "./fingerprint.js";
 import type { JobContext } from "./jobs.js";
-import type { Git } from "./repo.js";
+import { removeNamed, REPO_IGNORE_FILES, type Git } from "./repo.js";
 import type { RuleIndex } from "./rules.js";
 import type { ToolVersions } from "./tools.js";
 
@@ -68,6 +68,8 @@ export async function runInfrastructureJob(request: InfrastructureJobRequest, ct
     }
     ctx.log(`Copying commit ${request.commit} of ${request.repo.path}`);
     const copy = await deps.git.copyCommit(repo, request.commit, ctx.jobDir, { signal, maxBytes: deps.maxCopyBytes });
+    const ignored = await removeNamed(copy.dir, REPO_IGNORE_FILES);
+    if (ignored.length > 0) ctx.log(`Ignored the repository's own ${ignored.join(", ")}: Opengrep's default skip list applies`);
     const reader = new CopyReader(copy.dir, deps.maxOutputBytes);
     const tools: ToolInfo[] = [{ name: "trivy", version: trivyVersion }];
     const errors: Record<string, number> = {};

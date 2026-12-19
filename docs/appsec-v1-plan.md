@@ -249,7 +249,7 @@ Checked 2026-12-14 against each project's source and docs.
 | Trivy (v0.77.0) | `trivy sbom <file>` works, but there is no aliases field (CVE first, other IDs in `VendorIDs`). Malicious releases v0.69.4–v0.69.6 were published in March 2026; digest-pinned images were not affected. `trivy config` (checked 2026-12-17): offline with `--skip-check-update` (checks compiled in), JSON per file with `ID` (`DS-0002`), `Namespace` (`builtin.dockerfile.DS002`, stable), `CauseMetadata.Resource` for Terraform, none for Dockerfiles and Kubernetes; `Message` and `CauseMetadata.Code` quote the file. No Compose checks |
 | Syft registry source (v1.57.2), checked 2026-12-17 | `syft registry:<image>@<digest>` pulls with its own client, no Docker daemon; needs the system's CA certificates (`ca-certificates` in the runner image). alpine:3.20 (3.6 MB): 92 components in 4 s |
 | Semgrep CE (v1.189.0) | No `partialFingerprints`; without a login the fingerprint and code lines read `"requires login"`. Engine is LGPL-2.1; official rules are under the Semgrep Rules License (internal use only, no redistribution, not as a service). Image `semgrep/semgrep` |
-| Opengrep (v2.1.0), checked 2026-12-17 | LGPL-2.1, no image: release binaries with SHA-256 digests and cosign signatures. `opengrep scan --config <dir> --json`: `check_id` is the rule's file path, dotted, then its id; `extra.lines` holds the matched code and `extra.message` can quote it; `extra.fingerprint` is a SHA-512 that includes the path. Without a `.semgrepignore` it skips tests, `node_modules`, build output, vendored and minified files; a repository's own `.semgrepignore` replaces that list. It exits at once when `XDG_CONFIG_HOME` names a folder that is not there. GitLab's SAST rules load and run under it (413 after selection) |
+| Opengrep (v2.1.0), checked 2026-12-17 | LGPL-2.1, no image: release binaries with SHA-256 digests and cosign signatures. `opengrep scan --config <dir> --json`: `check_id` is the rule's file path, dotted, then its id; `extra.lines` holds the matched code and `extra.message` can quote it; `extra.fingerprint` is a SHA-512 that includes the path. Without a `.semgrepignore` it skips tests, `node_modules`, build output, vendored and minified files; a repository's own `.semgrepignore` replaces that list (so the runner deletes it from its copy: owner's decision, 2026-12-18). It exits at once when `XDG_CONFIG_HOME` names a folder that is not there. GitLab's SAST rules load and run under it (413 after selection) |
 
 ## Not in v1.0
 
@@ -270,6 +270,16 @@ repository that day):
 | Code issue key (E9 step 2) | Lineage + rule + file (renames followed between scanned commits) + a fingerprint of the matched lines from the clean copy, whitespace-insensitive, with a counter for identical matches. No code leaves the runner |
 | Infrastructure issue key (E10 step 1) | Lineage + file + rule + resource; without a resource, a fingerprint of the flagged lines; without lines, the file alone |
 | Base images (E10 step 2) | Every registry image in a Dockerfile `FROM`; images over 1 GiB compressed skipped; tags re-resolved at most daily; one SBOM per image digest. Their vulnerabilities are dependency issues keyed by Dockerfile path + image name (no tag) |
+
+## v1.0 gaps decisions
+
+Made by the owner on 2026-12-18, from what the slice 3–5 sessions and the first real end-to-end scan wrote up:
+
+| Question | Decision |
+|---|---|
+| Which tip appsec scans | The **newest remote default branch**: of every remote's `HEAD`, the one whose tip has the others' in its history (`gitlab/main` when the GitHub mirror lags). Ties keep the branch followed before, else origin's; diverged remotes follow origin's. Without a remote default branch, `main`, then `master`. The watched list, the repo's Security tab and `watch list` **warn** when another remote's default branch or local `main` has commits the scanned tip lacks. Not chosen: the upstream of local `main` (still `origin/main` in every clone), local `main` (weeks behind in the owner's clones), a remote set per repository |
+| A repository's own `.semgrepignore` | **Ignored**: the runner deletes it from its copy before Opengrep runs, so Opengrep's default skip list applies, as a committed `.gitleaks.toml` is ignored |
+| Rescans after a scanner or rules upgrade | **Default-branch tips automatically**, on the next pass, when the runner's Syft, Opengrep, Trivy, code rules or Compose rules differ from the ones the tip's newest scan used. Tags only on demand (`gitlib appsec scan --rescan`, **Rescan tags** on the repo's Security tab), so release reports read as before. Secret history is not rescanned |
 
 ## Open items, decided in their step
 

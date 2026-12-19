@@ -16,6 +16,8 @@ import {
   SCAN_PASS_SOURCE,
   ScanScheduler,
   securityOverview,
+  tipBehindWarning,
+  uncheckedReason,
   watchedCopies,
   type AllIssuesOverview,
   type CommitScan,
@@ -107,7 +109,7 @@ export async function settleScanNow(): Promise<void> {
  * Scan now: starts a pass over one watched copy (or every one) in the background and answers at once; the page
  * follows it through the copies' leases. Null when it started, else why not.
  */
-export function startScanNow(copy: string | null, app: GitLibApp = getApp()): string | null {
+export function startScanNow(copy: string | null, app: GitLibApp = getApp(), options: { rescanTags?: boolean } = {}): string | null {
   if (holder.manual) return "A scan started from this page is still running.";
   if (copy !== null && !isLocalCopyKey(copy)) return "Choose a watched repository.";
   const ctx = scanContext(app);
@@ -115,6 +117,7 @@ export function startScanNow(copy: string | null, app: GitLibApp = getApp()): st
   const promise = runScanPass(ctx, {
     trigger: "web",
     ...(copy ? { copies: [copy as LocalCopyKey] } : {}),
+    ...(options.rescanTags ? { rescanTags: true } : {}),
     sync: (copies) => syncBeforeScan(app, "web", copies),
   })
     .catch((error: unknown) => {
@@ -225,6 +228,8 @@ export interface RepoSecurityView {
   path: string;
   canScan: boolean;
   problem: string | null;
+  /** Says the scanned default-branch tip is behind other branches of the clone; null when it isn't. */
+  tipWarning: string | null;
   scanning: { by: string; since: string } | null;
   commits: CommitScanView[];
   attempts: ScanAttemptView[];
@@ -305,7 +310,7 @@ function commitView(commit: CommitScan): CommitScanView {
           complete: commit.match.complete,
           databasesSha256: commit.match.databasesSha256,
           databases: commit.match.databases.map((db) => ({ ecosystem: db.ecosystem, sha256: db.sha256, downloadedAt: db.downloadedAt })),
-          unchecked: commit.match.unchecked,
+          unchecked: commit.match.unchecked.map((item) => ({ ecosystem: item.ecosystem, reason: uncheckedReason(item.ecosystem, item.reason) })),
           recordedAt: commit.match.recordedAt,
           findings: commit.packages.reduce((sum, pkg) => sum + pkg.vulnerabilities.length, 0),
         }
@@ -438,6 +443,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
       path: relativePath,
       canScan: false,
       problem: null,
+      tipWarning: null,
       scanning: null,
       commits: [],
       attempts: [],
@@ -454,6 +460,7 @@ export function buildRepoSecurity(relativePath: string, app: GitLibApp = getApp(
     path: results.repo.path,
     canScan: results.repo.canScan,
     problem: results.repo.problem,
+    tipWarning: tipBehindWarning(results.repo),
     scanning: leaseView(results.scanning),
     commits: results.commits.map(commitView),
     attempts: results.attempts.map(attemptView),

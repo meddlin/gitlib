@@ -5,6 +5,7 @@
 // Clean means clean only when the match run said `clean` and checked every ecosystem (`isClean`). A run that could
 // not check an ecosystem lists it, and nothing here hides it.
 
+import { uncheckedReason } from "../dependencies/unmatchable.js";
 import type { Lease, RecordedRun } from "../db/database.js";
 import type { AdvisoryVersion } from "../dependencies/advisories.js";
 import type { VulnerabilityGroup } from "../dependencies/groups.js";
@@ -423,7 +424,8 @@ export function securityOverview(ctx: IdentityContext): SecurityOverview {
     }
     for (const item of tip.match?.unchecked ?? []) {
       const exposure = unchecked.get(item.ecosystem) ?? { ecosystem: item.ecosystem, reasons: [], repos: [] };
-      if (!exposure.reasons.includes(item.reason)) exposure.reasons.push(item.reason);
+      const reason = uncheckedReason(item.ecosystem, item.reason);
+      if (!exposure.reasons.includes(reason)) exposure.reasons.push(reason);
       if (!exposure.repos.some((repo) => repo.copy === where.copy)) exposure.repos.push(where);
       unchecked.set(item.ecosystem, exposure);
     }
