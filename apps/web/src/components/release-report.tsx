@@ -12,8 +12,16 @@ const when = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
 const SOURCE_TEXT = {
   manual: "set by hand",
   forge: "the forge's release",
+  tag_date: "the date on the tag",
   tag_seen: "when gitlib first saw the tag",
 } as const;
+
+/** Why an approximate ship time is approximate, by its source. */
+const APPROXIMATE_TEXT: Partial<Record<keyof typeof SOURCE_TEXT, string>> = {
+  tag_date:
+    "it is the date on the tag (its tagger date, else its commit's date), because the tag was there before gitlib watched the repository. Whoever made the tag set that date, and the release may have shipped later.",
+  tag_seen: "it is when gitlib first saw the tag, which can be long after the release.",
+};
 
 /** The release reports: pick a watched repository's release, or read the report on one. */
 export function ReleaseReports({ repo, tag }: { repo: string | undefined; tag: string | undefined }) {
@@ -53,8 +61,8 @@ function ReleasePicker({ repo }: { repo: string | undefined }) {
   return (
     <div className="grid gap-6" data-testid="release-picker">
       <p className="max-w-2xl text-sm text-muted-foreground">
-        A release is a tag gitlib has seen in a watched clone. Its ship time is the time you set by hand, else the forge's release time, else when gitlib
-        first saw the tag (approximate). Set one with <code className="font-mono">gitlib appsec ship-time</code>.
+        A release is a tag gitlib has seen in a watched clone. Its ship time is the time you set by hand, else the forge's release time, else, for a tag
+        that was there before gitlib watched the repository, the date on the tag (approximate), else when gitlib first saw the tag (approximate). Set one with <code className="font-mono">gitlib appsec ship-time</code>.
       </p>
       {shown.map((item) => (
         <section key={item.copy} className="grid gap-2" aria-label={item.path}>
@@ -143,7 +151,7 @@ function ReleaseReportPage({ repo, tag }: { repo: string; tag: string }) {
           <p role="note" className="flex items-start gap-2 border bg-muted/40 px-3 py-2 text-sm">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
             <span>
-              The ship time is approximate: it is when gitlib first saw the tag, which can be long after the release. Set the real one with{" "}
+              The ship time is approximate: {APPROXIMATE_TEXT[report.source]} Set the real one with{" "}
               <code className="font-mono">
                 gitlib appsec ship-time {report.path} {report.tag} &lt;time&gt;
               </code>

@@ -29,6 +29,12 @@ export class IdentityFixture {
   readonly clock = new FakeClock();
   readonly app: GitLibApp;
   readonly db: AppsecDatabase;
+  /**
+   * The author, committer and tagger date git writes, or null for the machine's real time. The real time is after
+   * the fake clock's, so by default a tag's own date is later than when gitlib saw it, and gitlib does not use it
+   * (no `tag_date` release): set this to test tag dates.
+   */
+  gitDate: string | null = null;
 
   constructor() {
     this.base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gitlib-appsec-identities-")));
@@ -54,7 +60,8 @@ export class IdentityFixture {
   }
 
   git(repo: string, ...args: string[]): string {
-    return execFileSync("git", ["-C", repo, ...IDENTITY, ...args], { encoding: "utf-8", stdio: "pipe" }).trim();
+    const env = this.gitDate === null ? process.env : { ...process.env, GIT_AUTHOR_DATE: this.gitDate, GIT_COMMITTER_DATE: this.gitDate };
+    return execFileSync("git", ["-C", repo, ...IDENTITY, ...args], { encoding: "utf-8", stdio: "pipe", env }).trim();
   }
 
   /** A repo on `main` (whatever the machine's default) with one commit, returning its path. */

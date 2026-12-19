@@ -8,6 +8,7 @@ import {
   type RepoRecord,
 } from "@gitlib/core";
 import type { Actor, AppsecDatabase, FactWriter, Recording, RecordingOutcome } from "../db/database.js";
+import { isoTime } from "../db/time.js";
 import { forgeRefOfRemote, forgeRepositoryKey, releaseRemotes, type ForgeClient, type ForgeReleaseList, type ForgeRepository } from "./forge.js";
 import { readTags } from "./git.js";
 import { isLocalCopyKey, type ForgeCopyKey, type LocalCopyKey } from "./keys.js";
@@ -82,6 +83,8 @@ interface Observation {
   lineage: LineageReport | null;
   /** Desired refs: the default branch and every tag. Null when git could not read them. */
   refs: Map<string, string> | null;
+  /** Each tag's own date (tagger date, else commit date), by full ref name, for the tags git gave one. */
+  tagDates: Map<string, string>;
   /** Null when remotes were not looked at (no forge client, or git could not list them). */
   remotes: RemoteSeen[] | null;
   /**
@@ -192,13 +195,14 @@ async function observeRemotes(
 
 async function observe(ctx: IdentityContext, read: FactReader, copy: LocalCopyKey, path: string, movedFrom: string | null, record: RepoRecord | undefined): Promise<Observation> {
   const report: CopySyncReport = { copy, path, movedFrom, found: record !== undefined, problem: null, errors: [] };
-  if (!record) return { report, lineage: null, refs: null, remotes: null, releases: [] };
+  if (!record) return { report, lineage: null, refs: null, tagDates: new Map(), remotes: null, releases: [] };
 
   const lineage = observeLineage(ctx.app, read, copy, record.absolutePath);
   report.problem = lineage.problem;
 
   const tags = readTags(record.absolutePath, (command) => ctx.app.system.runCommand(command));
-  const refs = tags === null ? null : new Map(tags);
+  const refs = tags === null ? null : new Map([...tags].map(([ref, tag]) => [ref, tag.commit]));
+  const tagDates = new Map([...(tags ?? [])].flatMap(([ref, tag]) => (tag.date ? [[ref, tag.date] as const] : [])));
   if (refs && lineage.defaultBranch && lineage.tip) refs.set(lineage.defaultBranch, lineage.tip);
   if (tags === null) report.errors.push("git could not list its tags");
 
@@ -218,7 +222,7 @@ async function observe(ctx: IdentityContext, read: FactReader, copy: LocalCopyKe
       }
     }
   }
-  return { report, lineage, refs, remotes, releases };
+  return { report, lineage, refs, tagDates, remotes, releases };
 }
 
 function writeLineage(facts: FactWriter, read: FactReader, copy: string, lineage: { root: string; defaultBranch: string; roots: readonly string[] }) {
@@ -228,8 +232,36 @@ function writeLineage(facts: FactWriter, read: FactReader, copy: string, lineage
   facts.insert("copy_lineages", { copy, lineage_root: lineage.root, default_branch: lineage.defaultBranch, roots });
 }
 
-/** Records refs that are new, point somewhere new, or went; and a `tag_seen` release for each tag seen the first time. */
-function writeRefs(facts: FactWriter, read: FactReader, copy: string, refs: ReadonlyMap<string, string>) {
+/** When gitlib first recorded any ref of `copy`, gone or not: its first sync that read the refs. Null before that. */
+function firstRefsSync(facts: FactWriter, copy: string): string | null {
+  const row = facts.db
+    .prepare(
+      `SELECT MIN(recording.recorded_at) AS first FROM ref_observations observation
+       JOIN recordings recording ON recording.id = observation.recording_id WHERE observation.copy = ?`,
+    )
+    .get(copy) as { first: string | null } | undefined;
+  return row?.first ?? null;
+}
+
+/** An ISO time appsec can store, or null for a date it cannot read. */
+function storableTime(date: string): string | null {
+  try {
+    return isoTime(date);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Records refs that are new, point somewhere new, or went; a `tag_seen` release for each tag seen the first time;
+ * and a `tag_date` release for each tag that was already there when gitlib first synced the copy (time model
+ * decision 2). That first sync is the one that recorded the copy's first refs, so a tag gets `tag_date` when its
+ * `tag_seen` time is that sync's. Copies first synced before `tag_date` existed get theirs on their next sync, from
+ * the tags still in the clone. A tag date after the time gitlib first saw the tag (a wrong clock where it was made)
+ * is not used: the tag cannot have shipped after gitlib saw it.
+ */
+function writeRefs(facts: FactWriter, read: FactReader, copy: string, refs: ReadonlyMap<string, string>, tagDates: ReadonlyMap<string, string>) {
+  const firstSync = firstRefsSync(facts, copy) ?? facts.recording.recordedAt;
   const current = refsOf(read, copy);
   for (const [ref, commit] of refs) {
     if (current.get(ref)?.commit_sha !== commit) facts.insert("ref_observations", { copy, ref, commit_sha: commit, gone: 0 });
@@ -238,12 +270,22 @@ function writeRefs(facts: FactWriter, read: FactReader, copy: string, refs: Read
     if (!refs.has(ref)) facts.insert("ref_observations", { copy, ref, commit_sha: row.commit_sha, gone: 1 });
   }
 
-  const seen = new Set(releaseRowsOf(read, copy).filter((row) => row.source === "tag_seen").map((row) => row.tag));
+  const rows = releaseRowsOf(read, copy);
+  const seen = new Map(rows.filter((row) => row.source === "tag_seen").map((row) => [row.tag, row.shipped_at]));
+  const dated = new Set(rows.filter((row) => row.source === "tag_date").map((row) => row.tag));
   for (const ref of refs.keys()) {
     if (!ref.startsWith("refs/tags/")) continue;
     const tag = ref.slice("refs/tags/".length);
-    if (seen.has(tag)) continue;
-    facts.insert("releases", { copy, tag, source: "tag_seen", shipped_at: facts.recording.recordedAt, approximate: 1, forge_release_id: null, retracted: 0 });
+    let seenAt = seen.get(tag);
+    if (seenAt === undefined) {
+      seenAt = facts.recording.recordedAt;
+      facts.insert("releases", { copy, tag, source: "tag_seen", shipped_at: seenAt, approximate: 1, forge_release_id: null, retracted: 0 });
+    }
+    if (seenAt !== firstSync || dated.has(tag)) continue;
+    const date = tagDates.get(ref);
+    const shippedAt = date === undefined ? null : storableTime(date);
+    if (shippedAt === null || shippedAt > seenAt) continue;
+    facts.insert("releases", { copy, tag, source: "tag_date", shipped_at: shippedAt, approximate: 1, forge_release_id: null, retracted: 0 });
   }
 }
 
@@ -332,9 +374,9 @@ function writeForgeReleases(facts: FactWriter, read: FactReader, forgeCopy: Forg
 function writeObservation(facts: FactWriter, observation: Observation) {
   const read = readerOf(facts.db);
   const { copy } = observation.report;
-  const { lineage, refs, remotes, releases } = observation;
+  const { lineage, refs, tagDates, remotes, releases } = observation;
   if (lineage?.root && lineage.defaultBranch) writeLineage(facts, read, copy, { root: lineage.root, defaultBranch: lineage.defaultBranch, roots: lineage.roots });
-  if (refs) writeRefs(facts, read, copy, refs);
+  if (refs) writeRefs(facts, read, copy, refs, tagDates);
   if (remotes) {
     writeRemotes(facts, read, copy, remotes);
     if (lineage) writeForgeLineage(facts, read, lineage, remotes);
@@ -344,7 +386,8 @@ function writeObservation(facts: FactWriter, observation: Observation) {
 
 /**
  * One identity sync, recorded as a job: follows watched copies that moved, then, for each watched copy (or just
- * `copies`), records its lineage, its refs (default branch and tags), a `tag_seen` release for each new tag and,
+ * `copies`), records its lineage, its refs (default branch and tags), a `tag_seen` release for each new tag (and a `tag_date`
+ * one for each tag already there at the copy's first sync) and,
  * with a forge client, the forge copies its remotes name and the release times of the ones `releaseRemotes` names. Facts are
  * written only where something changed; the job's recordings say when gitlib looked.
  *

@@ -333,7 +333,7 @@ key or a hash (rows marked *key*) changes identities, so it needs a migration or
 | # | Question | What v1.0 does (the default) | Where |
 |---|---|---|---|
 | 1 | The lineage rule's fallbacks | Remote default branches (`refs/remotes/*/HEAD`), then `main`, then `master`. Not `init.defaultBranch`: a local-only repo on `trunk` can't be scanned | E3 |
-| 2 | Ship time of a tag with no release and no time set | When gitlib first saw the tag, marked approximate, so tags that existed before watching all get the watch time. **After v1.0:** the tagger date (else the commit date) for those tags | E3, time model decision 2 |
+| 2 | Ship time of a tag with no release and no time set | When gitlib first saw the tag, marked approximate, so tags that existed before watching all get the watch time. **After v1.0 (done):** the tagger date (else the commit date) for those tags, as the approximate `tag_date` source (appsec migration 10); watched repositories get theirs on their next sync | E3, time model decision 2 |
 | 3 | The CLI and forges | The CLI never asks GitHub or GitLab; forge copies and release times come from the web app only | E3 |
 | 4 | *Key:* what the SBOM hash covers | Every component's purl, locations and licences (more than `appsec-identities.md` said), so a moved lockfile is a new SBOM. Locked by a literal hash in a test | E5a |
 | 5 | Scan schedule and limits | A full pass every 6 h after the last one ends, newly watched repositories within a minute, re-match about daily, 30 min back-off when the runner is unreachable, at most 20 commits per repository per pass. Constants, no setting | Slice 2 |

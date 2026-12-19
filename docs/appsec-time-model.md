@@ -179,17 +179,27 @@ Made by the owner on 2026-12-07.
 
 Reports on a release show both, and what gitlib knows now.
 
-### 2. Ship time: the forge's release time, otherwise when gitlib first saw the tag
+### 2. Ship time: the forge's release time, otherwise the tag's date or when gitlib first saw the tag
 
 Until gitlib records deployments, a release is shipped at:
 
 1. a time you set by hand, if there is one;
 2. otherwise the GitHub or GitLab release's own time;
-3. otherwise the first time gitlib saw the tag, marked **approximate**. Local-only repositories always use this.
+3. otherwise, for a tag that was already there when gitlib first synced its repository, the date on the tag: the
+   annotated tag's tagger date, else the tagged commit's committer date. Marked **approximate**: whoever made the tag
+   set it, and the release may have shipped later;
+4. otherwise the first time gitlib saw the tag, marked **approximate**. Local-only repositories use this for every tag
+   made after watching began.
 
-Each release row stores the ship time, where it came from (`manual`, `forge`, `tag_seen`) and whether it is
-approximate. Precedence is by source in that order, not by which row is newest: forge data that arrives after a
+Each release row stores the ship time, where it came from (`manual`, `forge`, `tag_date`, `tag_seen`) and whether it
+is approximate. Precedence is by source in that order, not by which row is newest: forge data that arrives after a
 `tag_seen` row still wins. A hand-set time is a new row like any other change.
+
+Step 3 was added after v1.0 (owner's decision, 2026-12-19; appsec migration 10). Before it, every tag that predated
+watching got the watch time, so a release report on an old tag read as if gitlib had been watching when it shipped.
+A tag date is earlier than anything gitlib recorded, so "gitlib knew at ship time" reads "not scanned by ship time",
+which is what happened. Repositories watched before migration 10 get `tag_date` rows on their next sync, recorded
+then; the rules are in [appsec-identities.md](appsec-identities.md).
 
 ### 3. Append-only fact tables with "as of" views
 
@@ -443,8 +453,9 @@ written. Where they fill in what "How questions 1–3 read the model" left open:
   in the group. A followed commit with no SBOM, no match run, or a run that had no database for an ecosystem the group's
   advisories name (`affected[].package.ecosystem`) is a coverage gap, never "not affected". It takes `asOf`, so it
   answers "what did gitlib know about CVE-X at T".
-- **The release report** reads the release from `listReleases` (ship time by source, `approximate` for `tag_seen`) and
-  the tag's commit as of the ship time (else the one it points at now, with the move reported). "gitlib knew" reads the
+- **The release report** reads the release from `listReleases` (ship time by source, `approximate` for `tag_date` and
+  `tag_seen`) and the tag's commit as of the ship time; for a ship time before gitlib first saw the tag (a tag date, or
+  an earlier time set by hand), the commit it first saw the tag name; a move since is reported. "gitlib knew" reads the
   observation, the match run and the groups as of the ship time; "publicly known" takes the newest match run now and
   keeps advisories whose newest version gitlib holds has `published` at or before the ship time and no `withdrawn`
   before it, grouped among themselves; "learned since" compares "known now" with "gitlib knew" per package by advisory

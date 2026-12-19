@@ -100,7 +100,7 @@ describe("gitlib appsec watch", () => {
 
     const releases = await fx.runCli(["appsec", "releases", "alpha", "--json"], { env: ON });
     expect(JSON.parse(releases.stdout)).toEqual([
-      { tag: "v1.0", commit: expect.any(String), shipped_at: expect.any(String), source: "tag_seen", approximate: true, forge_release_id: null },
+      { tag: "v1.0", commit: expect.any(String), shipped_at: expect.any(String), source: "tag_date", approximate: true, forge_release_id: null },
     ]);
     const neither = await fx.runCli(["appsec", "ship-time", "alpha", "v1.0"], { env: ON });
     expect(neither.code).toBe(1);

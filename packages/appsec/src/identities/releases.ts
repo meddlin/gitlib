@@ -4,7 +4,7 @@ import { isoTime } from "../db/time.js";
 import { releaseRemotes } from "./forge.js";
 import type { LocalCopyKey } from "./keys.js";
 import { copyLineages, readerOf, refsOf, releaseRowsOf, remotesOf, type ReleaseRow } from "./read.js";
-import type { ReleaseSource } from "./schema.js";
+import { RELEASE_SOURCES, type ReleaseSource } from "./schema.js";
 import { AppsecWatchError, resolveWatchedCopy } from "./watch.js";
 import type { IdentityContext } from "./sync.js";
 
@@ -15,20 +15,22 @@ export interface ReleaseView {
   commit: string | null;
   shippedAt: string;
   source: ReleaseSource;
-  /** True only for `tag_seen`: the ship time is when gitlib first saw the tag, not when it shipped. */
+  /**
+   * True for `tag_date` (the date the tag or its commit carries, for a tag already there when gitlib first synced the
+   * copy) and `tag_seen` (when gitlib first saw the tag): neither is when it shipped.
+   */
   approximate: boolean;
   /** GitHub's release ID, when the ship time came from a GitHub release. */
   forgeReleaseId: number | null;
 }
 
-const PRECEDENCE: readonly ReleaseSource[] = ["manual", "forge", "tag_seen"];
-
 /**
  * The releases of a local copy as gitlib believed at `asOf` (default: now). They are the tags gitlib has seen in the
  * clone (or set a ship time for); each one's ship time comes from, in order: a time set by hand, the release on the
- * forge repository of the remote whose default branch is scanned (else origin's; see `releaseRemotes`), and when gitlib
- * first saw the tag (approximate). Precedence is by
- * source, so forge data that arrives after the tag was seen still wins. Newest ship time first.
+ * forge repository of the remote whose default branch is scanned (else origin's; see `releaseRemotes`), the tag's own
+ * date for a tag already there when gitlib first synced the copy (approximate), and when gitlib first saw the tag
+ * (approximate). Precedence is by source (`RELEASE_SOURCES` order), so forge data that arrives after the tag was seen
+ * still wins. Newest ship time first.
  */
 export function listReleases(db: AppsecDatabase, copy: LocalCopyKey, options: { asOf?: AsOfQuery["asOf"] } = {}): ReleaseView[] {
   const read = readerOf(db);
@@ -51,7 +53,7 @@ export function listReleases(db: AppsecDatabase, copy: LocalCopyKey, options: { 
 
   return [...byTag.entries()]
     .map(([tag, sources]): ReleaseView => {
-      const best = PRECEDENCE.map((source) => sources.get(source)).find((row) => row !== undefined)!;
+      const best = RELEASE_SOURCES.map((source) => sources.get(source)).find((row) => row !== undefined)!;
       return {
         tag,
         commit: refs.get(`refs/tags/${tag}`)?.commit_sha ?? null,
@@ -65,8 +67,8 @@ export function listReleases(db: AppsecDatabase, copy: LocalCopyKey, options: { 
 }
 
 /**
- * Sets (or with `null`, clears) a release's ship time by hand. It takes precedence over the forge's time and the time
- * gitlib saw the tag. The tag must be one gitlib has seen in the watched clone. Returns the release as it now reads.
+ * Sets (or with `null`, clears) a release's ship time by hand. It takes precedence over the forge's time and the tag's
+ * date or the time gitlib saw it. The tag must be one gitlib has seen in the watched clone. Returns the release as it now reads.
  */
 export function setShipTime(
   ctx: IdentityContext,

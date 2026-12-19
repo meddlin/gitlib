@@ -227,8 +227,10 @@ With appsec off, each of these stops with "Application security is off" and how 
   leaves what the web app found as it is. Remote URLs are never stored, because they can hold credentials.
 - **Refs:** the default branch's newest commit and every tag, recorded whenever they change.
 - **Releases:** one per tag, with when it shipped. That is a time you set (`gitlib appsec ship-time`), else the GitHub or
-  GitLab release's time (on the forge of the remote whose default branch is scanned, else origin's), else the first
-  time gitlib saw the tag, marked approximate.
+  GitLab release's time (on the forge of the remote whose default branch is scanned, else origin's), else, for a tag
+  that was already there when gitlib first synced the repository, the date on the tag (an annotated tag's tagger date,
+  else its commit's date), else the first time gitlib saw the tag. The last two are marked approximate. Repositories
+  watched before tag dates were used get them on their next sync.
 
 ### Scanning
 
@@ -446,8 +448,9 @@ is known to have it.
 
 **Security > Release reports** (`/security/releases`, and a link on each repository's Security tab) answers "for this
 release, what did we know when it shipped, and what do we know now?". A release is a tag of a watched repository, with
-the ship time described under [Watched repositories](#watched-repositories); an approximate one (when gitlib first saw
-the tag) is labelled, with the command that sets the real time. The report on the commit the tag pointed at when it
+the ship time described under [Watched repositories](#watched-repositories); an approximate one (the date on the tag, or
+when gitlib first saw it) is labelled, with the command that sets the real time. A release dated by its tag shipped
+before gitlib was watching, so "what gitlib knew" reads "not scanned by ship time" for it. The report on the commit the tag pointed at when it
 shipped has four parts:
 
 - **What gitlib knew at ship time:** the commit's SBOM, its match run and the advisories, as gitlib had recorded them

@@ -29,10 +29,13 @@ export const REF_OBSERVATIONS: FactTable = { table: "ref_observations", key: ["c
 
 /**
  * Releases and their ship time, one row per source (time model decision 2): `manual` (set by hand), `forge` (the
- * GitHub or GitLab release's time) and `tag_seen` (when gitlib first saw the tag, marked approximate). The ship time
- * comes from the best source present, in that order, not from the newest row.
+ * GitHub or GitLab release's time), `tag_date` (for a tag already there when gitlib first synced its copy, the
+ * annotated tag's tagger date, else its commit's committer date; approximate) and `tag_seen` (when gitlib first saw
+ * the tag; approximate). The ship time comes from the best source present, in that order, not from the newest row.
+ * `tag_date` was added after v1.0 by appsec migration 10.
  */
 export const RELEASES: FactTable = { table: "releases", key: ["copy", "tag", "source"], retracted: "retracted" };
 
-export const RELEASE_SOURCES = ["manual", "forge", "tag_seen"] as const;
+/** In order of precedence: the first one a release has gives its ship time. */
+export const RELEASE_SOURCES = ["manual", "forge", "tag_date", "tag_seen"] as const;
 export type ReleaseSource = (typeof RELEASE_SOURCES)[number];
