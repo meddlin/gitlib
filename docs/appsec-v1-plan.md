@@ -1,7 +1,8 @@
 # Appsec v1.0: implementation plan
 
-Status: **planned** (2026-12-14). Nothing is built. This breaks appsec v1.0 into slices, epics and steps sized as
-issues. The design it builds on: `docs/appsec-platform.md` (where appsec lives), `docs/appsec-time-model.md` (how
+Status: **done** (2026-12-18). Every epic below is built and merged, or in the last merge request (E11); the
+owner's decisions still open, each with what was built as the default, are in [Open decisions](#open-decisions). It
+was planned on 2026-12-14 as slices, epics and steps sized as issues. The design it builds on: `docs/appsec-platform.md` (where appsec lives), `docs/appsec-time-model.md` (how
 time is recorded) and `docs/appsec-identities.md` (what everything is keyed by).
 
 ## What v1.0 is
@@ -85,6 +86,8 @@ What can run at the same time:
 
 ### E1. Switch and skeleton
 
+**Done** (slice 1).
+
 1. **Core switch:** `[appsec] enabled`, `GITLIB_APPSEC_ENABLED` and `appsec-settings.json`, with the same precedence
    and source reporting as `loadAiConfig` and `ai-settings.ts`. Extract a shared switch helper if both can use it
    without changing the AI switch's behaviour. Tests for each source and for bad values.
@@ -102,6 +105,8 @@ off, and the README describes the switch.
 
 ### E2. Data foundation (time model)
 
+**Done** (slice 2).
+
 1. **`appsec.db`**, opened only when appsec is on and created on first use, with a migrations runner like planning's.
 2. **`recordings`** with `recorded_at` that never goes backwards, set inside `BEGIN IMMEDIATE`; a recording row at
    start and an appended outcome row at the end.
@@ -113,6 +118,8 @@ Done when: facts can be written and read as of any time, updates and deletes are
 `appsec.db`.
 
 ### E3. Identities and the watched list
+
+**Done** (slice 2; the default branch followed was changed in the v1.0 gaps, below).
 
 Needs E2 and the first-parent root-commit change.
 
@@ -129,6 +136,8 @@ Needs E2 and the first-parent root-commit change.
 Done when: every watched repo has its lineage, copies, refs and releases recorded, and they survive a move.
 
 ### E4. Scan runner
+
+**Done** (slice 2).
 
 Can start in parallel with E2 after slice 1.
 
@@ -151,6 +160,8 @@ with fakes.
 
 ### E5. Dependencies and SBOM
 
+**Done** (steps 1–3 in slice 2, 4–6 in slice 3).
+
 Needs E2, E3 and E4.
 
 1. **Scan pipeline:** a scheduler for tips and tags modelled on `DependabotScheduler`, a "Scan now" button, a lease
@@ -172,6 +183,8 @@ show up on old commits without rescanning.
 
 ### E6. Triage
 
+**Done** (slice 3).
+
 1. **Suppressions** as OpenVEX statements (status, justification, reason, effective dates), lineage-wide by default
    with a per-copy override, and backdated entries flagged.
 2. **Merging and splitting issues,** and corrections to advisory aliases.
@@ -181,6 +194,8 @@ show up on old commits without rescanning.
 Done when: you can suppress, unsuppress, merge and split issues, and the history shows who did what, when and why.
 
 ### E7. Pages and reports
+
+**Done** (slices 2, 3 and 6).
 
 Built alongside the slices.
 
@@ -196,6 +211,8 @@ Built alongside the slices.
 
 ### E8. Secrets
 
+**Done** (slice 4).
+
 1. **The hashing key:** a file in the app home (mode 0600), mounted read-only into the runner, included in backups.
 2. **Gitleaks through the runner:** the full history when a repo is first watched, then the new commits between
    scanned tips. Gitleaks runs unredacted inside the runner, because `--redact` would leave nothing to hash; the
@@ -208,6 +225,8 @@ Done when: a committed secret shows up once however many places it appears, and 
 stored or returned.
 
 ### E9. Code scanning
+
+**Done.**
 
 Built in slice 5 (2026-12-17); see "Slice 5 decisions" below.
 
@@ -222,6 +241,8 @@ Built in slice 5 (2026-12-17); see "Slice 5 decisions" below.
 
 ### E10. Infrastructure and containers
 
+**Done.**
+
 Built in slice 5 (2026-12-17); see "Slice 5 decisions".
 
 1. **Infrastructure scanning** of Dockerfiles, Compose files and other configuration, with the tool chosen in E4
@@ -232,9 +253,18 @@ Built in slice 5 (2026-12-17); see "Slice 5 decisions".
 
 ### E11. Finish v1.0
 
+**Done** (2026-12-18).
+
 1. README and `docs/runbook.md`: turning appsec on, the compose profile, the watched list, what is stored.
+   *Done: README "What appsec stores, and what it never does" and the CLI list; runbook "Appsec: turning it on" and
+   "Check appsec after a restore".*
 2. A backup and restore check, including the secret-hashing key.
+   *Done on a real stack: five watched repositories, scans, suppressions, merges, alias corrections, rotation
+   statuses and a ship time; backup, every volume deleted, restore. The restored `appsec.db` equals the archive's in
+   all 32 tables, every read came back the same, and a secret committed again after the restore joined its old issue.
+   It found one bug, fixed: the restored key lost the `appsec-key` volume's group, so the runner could not read it.*
 3. A review of the LAN beta rules: no secret values anywhere, and appsec truly idle when switched off.
+   *Done: both hold; what anyone on the LAN can do without a login is listed in `docs/appsec-platform.md`, decision 7.*
 
 ## Tool check results
 
@@ -286,5 +316,30 @@ Made by the owner on 2026-12-18, from what the slice 3–5 sessions and the firs
 - ~~The Semgrep rule source and its licence (E9 step 1).~~ Decided: see "Slice 5 decisions".
 - ~~The fallback fingerprint for code findings (E9 step 2).~~ Decided: see "Slice 5 decisions".
 - ~~Issue keys for infrastructure and container findings (E10 step 1).~~ Decided: see "Slice 5 decisions".
-- Which tools pass the tool check (E4 step 1).
-- How long old observations are kept (after v1.0).
+- ~~Which tools pass the tool check (E4 step 1).~~ Done: see "Tool check results".
+- How long old observations are kept: after v1.0, in [Open decisions](#open-decisions).
+
+## Open decisions
+
+Choices the slices made themselves and flagged for the owner, collected from their merge requests and hand-over notes
+on 2026-12-18. Each row says what v1.0 does: that stands as the default until the owner changes it. A change to a
+key or a hash (rows marked *key*) changes identities, so it needs a migration or a fresh start of that data.
+
+| # | Question | What v1.0 does (the default) | Where |
+|---|---|---|---|
+| 1 | The lineage rule's fallbacks | Remote default branches (`refs/remotes/*/HEAD`), then `main`, then `master`. Not `init.defaultBranch`: a local-only repo on `trunk` can't be scanned | E3 |
+| 2 | Ship time of a tag with no release and no time set | When gitlib first saw the tag, marked approximate, so tags that existed before watching all get the watch time. Not the tag's tagger or commit date | E3, time model decision 2 |
+| 3 | The CLI and forges | The CLI never asks GitHub or GitLab; forge copies and release times come from the web app only | E3 |
+| 4 | *Key:* what the SBOM hash covers | Every component's purl, locations and licences (more than `appsec-identities.md` said), so a moved lockfile is a new SBOM. Locked by a literal hash in a test | E5a |
+| 5 | Scan schedule and limits | A full pass every 6 h after the last one ends, newly watched repositories within a minute, re-match about daily, 30 min back-off when the runner is unreachable, at most 20 commits per repository per pass. Constants, no setting | Slice 2 |
+| 6 | *Key:* dependency issue keys and handles | Lineage + manifest (first Syft location) + package + first advisory, hashed; shown as 12-character handles, 6 or more accepted | Slice 3a |
+| 7 | What closes an issue, and where triage applies | `not_affected` and `fixed` close it; `affected` and `under_investigation` keep it open. Open means at a default-branch tip. Alias corrections apply to every repository; the Dependabot link matches repository and package name, not the manifest | Slice 3a |
+| 8 | "Since when" | Worked out on read from git history (not recorded): the start of the unbroken first-parent run of the exact affected version | Slice 3b |
+| 9 | Rotating the secret-hashing key | No rotation: the key is never remade by itself; `secret-key --new` starts over and every secret found again is a new issue | Slice 4, identities open question 1 |
+| 10 | Secret scanning limits | `gitleaks:allow`, `.gitleaks.toml` and `.gitleaksignore` ignored; secrets have severity "unknown"; at most 2,000 commits a job, an hour for a full history | Slice 4 |
+| 11 | Base images | `linux/amd64` unless the `FROM` says otherwise, 1 GiB limit, 10 lookups a pass, public registries only (no private ones) | Slice 5 |
+| 12 | Export formats | SPDX 2.3 (not 3.0); CycloneDX as stored; OpenVEX for dependency issues only, without purl qualifiers; secrets exported by issue id, never their hash | Slice 6 |
+| 13 | GitHub Actions in SBOMs | Listed but never matched (no OSV-Scanner version can), shown as "not checked". An upstream issue or gitlib's own matcher would fix it | E2E check |
+| 14 | Release times with two forges | From the forge of the remote whose default branch is scanned, then origin's, tag by tag | v1.0 finish |
+| 15 | A login | None in v1.0 (decision 7's beta). Setting `GITLIB_APPSEC_ENABLED` locks the switch; the runbook recommends it on a LAN | Platform decision 7 |
+| 16 | How long observations are kept | Forever: nothing is pruned | After v1.0 |

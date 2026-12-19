@@ -85,8 +85,8 @@ own switch: with it off, nothing appsec runs and the rest of gitlib is unchanged
 - **Not a replacement for Dependabot or Renovate.** gitlib's Dependabot watch reads Dependabot's pull requests, and
   appsec shows an open one as a fix in progress on the issue it fixes.
 - **Not a closed format.** gitlib stores CycloneDX SBOMs and OSV advisories, and records suppressions as OpenVEX
-  statements. Exports as CycloneDX, SPDX and SARIF come later in v1.0. The formats are chosen so data can
-  move between gitlib, forges and other security tools.
+  statements. It exports SBOMs as CycloneDX or SPDX, findings as SARIF, JSON or CSV, and triage as OpenVEX. The
+  formats are chosen so data can move between gitlib, forges and other security tools.
 - **Not ready for the internet.** gitlib has no login yet. It's meant for your own machine or a LAN you trust, and a
   login comes before it's ever reachable from anywhere else.
 
@@ -116,7 +116,7 @@ All three are servers you run for security alone. gitlib is one local app, and s
 | Milestone | What it delivers | Status |
 |---|---|---|
 | v0.5 | Foundation: stable repository identities, the appsec switch and skeleton, and this note | Done with this note. The query layer across gitlib's databases moved to v2.0 |
-| v1.0 | Scanning, reporting and SBOMs, every result tied to a commit | Slices 1–5 of 6 merged: watched list, scheduled SBOMs and matching, dependency issues and triage, CVE search, release reports, secrets, code, infrastructure and base images. Next: exports, SBOM diffs and the LAN beta review ([`appsec-v1-plan.md`](appsec-v1-plan.md)) |
+| v1.0 | Scanning, reporting and SBOMs, every result tied to a commit | Done: watched list, scheduled SBOMs and matching, dependency issues and triage, CVE search, release reports, secrets, code, infrastructure and base images, the SBOM view, SBOM differences and exports, a tested backup and restore, and the LAN beta review. Owner decisions still open: [`appsec-v1-plan.md`](appsec-v1-plan.md), "Open decisions" |
 | v2.0 | SDLC graph, first version | Planned |
 | v3.0 | Push-to-deploy to Proxmox, with throwaway environments | Planned |
 | v4.0 | AI fix generation, tested in throwaway environments and merged only with approval | Planned |

@@ -195,8 +195,10 @@ fills in what this note left open:
   branch that stopped being the default. When gitlib looked is in the sync job's recordings.
 - **Releases** have one row per source. Forge rows are on the forge copy (with GitHub's release ID; GitLab releases
   have none). `tag_seen` and `manual` rows are on the clone. A clone's release list takes each tag it has seen and
-  its ship time from manual, then the forge copy `origin` names, then `tag_seen`. A forge release is retracted only
-  when the forge's list was complete.
+  its ship time from manual, then a forge release, then `tag_seen`. The forge release comes from the forge copy of
+  the remote whose default branch is followed (`gitlab` for `refs/remotes/gitlab/main`), else from the one `origin`
+  names, tag by tag (`releaseRemotes`; changed 2026-12-18, when appsec started following GitLab while GitHub is a
+  mirror). A forge release is retracted only when the forge's list was complete.
 - **Forge lookups** happen in the web app, through gitlib's own GitHub and GitLab clients. The CLI has none: its
   syncs neither add nor remove forge links. Remote URLs are never stored, because they can carry credentials; only
   the host and path from the landing page are used.

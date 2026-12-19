@@ -175,6 +175,19 @@ any past time (see [`docs/appsec-time-model.md`](docs/appsec-time-model.md)). Th
 design is in [`docs/appsec-platform.md`](docs/appsec-platform.md), and the build plan in
 [`docs/appsec-v1-plan.md`](docs/appsec-v1-plan.md).
 
+**What appsec stores, and what it never does.** It stores the watched list, each repository's lineage, refs and
+releases, one SBOM per distinct commit content and base image, every match run with the OSV database snapshot it
+used, advisories as gitlib saw them, issues with where they occur (commit, file, line), and every triage statement,
+merge, split, alias correction and rotation status with who made it and when. It never stores, shows, exports or logs
+a secret's value or the code around it, the code a code or infrastructure finding matched, or a remote's URL. Secrets
+are kept as keyed hashes, made with a key in the app home that backups include; a file whose name contains a secret is
+shown as "path withheld". The runbook's "Appsec: turning it on" has the Docker steps.
+
+**No login yet (a LAN beta).** Like the rest of gitlib, the Security pages have no login: anyone who can reach the web
+app can read every finding, download every export, triage, scan and change the watched list, and, unless
+`GITLIB_APPSEC_ENABLED` is set, switch appsec on or off. Keep gitlib on your LAN or VPN. The full list is in
+[`docs/appsec-platform.md`](docs/appsec-platform.md), decision 7.
+
 ### Watched repositories
 
 Appsec looks only at the repositories you add to its watched list. Add any number at once from the repository list
@@ -214,7 +227,8 @@ With appsec off, each of these stops with "Application security is off" and how 
   leaves what the web app found as it is. Remote URLs are never stored, because they can hold credentials.
 - **Refs:** the default branch's newest commit and every tag, recorded whenever they change.
 - **Releases:** one per tag, with when it shipped. That is a time you set (`gitlib appsec ship-time`), else the GitHub or
-  GitLab release's time, else the first time gitlib saw the tag, marked approximate.
+  GitLab release's time (on the forge of the remote whose default branch is scanned, else origin's), else the first
+  time gitlib saw the tag, marked approximate.
 
 ### Scanning
 
@@ -236,6 +250,9 @@ even from another clone of the same repository; many commits share one SBOM when
   shown as such, with the reason.
 - **One at a time:** the CLI and the web app share a lease per repository, so two scans of one repository never
   overlap; the second says who is scanning it.
+- **After a scanner upgrade:** when the runner has a new Syft, Opengrep or Trivy, or new code or Compose rules, the
+  next scan scans each default-branch tip again. Tags keep their scans, so release reports read as before;
+  `gitlib appsec scan --rescan` or **Rescan tags** on a repository's Security tab scans them again too.
 
 The **Security** page shows the **open issues** at the watched repositories' default-branch tips, counted by kind and
 severity (see [Issues and triage](#issues-and-triage)); ecosystems the runner had no database for, listed rather than
@@ -247,7 +264,7 @@ snapshot it used and when. "No known vulnerabilities" appears only when the matc
 nothing.
 
 ```bash
-gitlib appsec scan [repo]            # scan every watched repository now (or one), then match new SBOMs
+gitlib appsec scan [repo] [--rescan] # scan every watched repository now (or one), then match new SBOMs
 gitlib appsec results <repo> [--json] # each tip and tag: SBOM, match run, vulnerable packages
 gitlib appsec rematch                # match every SBOM at a current tip or tag again now
 ```
@@ -949,6 +966,16 @@ gitlib migrate
 gitlib backup create [dir] [--keep N]
 gitlib backup verify <archive>
 gitlib backup restore <archive> [--yes]
+gitlib appsec status [--json]
+gitlib appsec watch add|remove|list|relink …
+gitlib appsec releases <repo> | ship-time <repo> <tag> <time>
+gitlib appsec scan [repo] [--rescan] | results <repo> | rematch
+gitlib appsec issues list|show|suppress|unsuppress|merge|unmerge|split|rotation|sync …
+gitlib appsec aliases same|different|withdraw <advisory> <other>
+gitlib appsec rules list | rules alias <scanner> <rule> <old-rule>
+gitlib appsec secret-key [--new]
+gitlib appsec cve <id> [--as-of <time>] | release-report <repo> <tag>
+gitlib appsec sbom <repo> [ref] | sbom-diff <repo> <from> <to> | export sbom|findings|vex …
 ```
 
 Command summary:
@@ -966,13 +993,14 @@ Command summary:
 - `gitlib notes edit <repo>` opens your configured editor to update repo notes.
 - `gitlib dependabot check|show|dismiss|restore` reports which Dependabot PRs on starred repositories can be merged,
   shows the last saved report, and puts PRs aside (see [Dependabot watch](#dependabot-watch)).
-- `gitlib appsec …` (only with appsec on, except `status`): the watched list, scans, results, issues and triage (see
-  [Application security](#application-security-appsec)).
+- `gitlib appsec …` (only with appsec on, except `status`): the watched list and releases, scans and results, issues
+  and triage, secrets and the hashing key, rules, the CVE search, release reports, SBOMs, SBOM differences and exports
+  (see [Application security](#application-security-appsec); `gitlib appsec <command> --help` for each one's options).
 - `gitlib planning backup [path]` snapshots the planning database (see [Planning](#planning)).
 - `gitlib migrate` brings the databases up to this version's schema and says what changed. Opening gitlib does this
   anyway; `scripts/deploy.sh` runs it on its own so a failing migration stops the deploy with a clear message.
 - `gitlib backup create [dir]` writes a verified archive of everything gitlib stores that cannot be rebuilt
-  (config, notes, descriptions, favorites, planning) to `dir` (default `$GITLIB_BACKUP_DIR`, else
+  (config, notes, descriptions, favorites, planning, appsec's data and secret-hashing key) to `dir` (default `$GITLIB_BACKUP_DIR`, else
   `<gitlib home>/backups`); `--keep N` prunes older archives.
 - `gitlib backup verify <archive>` checks checksums, SQLite integrity and schema version without restoring.
 - `gitlib backup restore <archive>` describes the archive; add `--yes` to replace the current data (the old data
