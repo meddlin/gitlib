@@ -31,11 +31,12 @@ import { GHSA_LODASH, matchResult, osvReport } from "../../../packages/appsec/te
 import { schemaErrors } from "../../../packages/appsec/test/schemas/validate";
 import { exportFor, handleAppsecExport, buildSbomDiff, buildDiffChoices } from "../src/server/appsec-exports.server";
 import { suppressFromWeb } from "../src/server/appsec-issues.server";
+import { buildCveExposure, buildReleaseChoices, buildReleaseReport } from "../src/server/appsec-reports.server";
 import { RepoSecrets, SecretsOverview } from "../src/components/appsec-secrets";
 import { applyAppsecEnabled } from "../src/server/appsec.server";
 import { rotationFromWeb } from "../src/server/appsec-issues.server";
 import { buildRepoSecurity, buildSecurityOverview, setScanRunnerFactory, settleScanNow, startScanNow, stopAppsecBackground } from "../src/server/appsec-scan.server";
-import { setForgeClientFactory, watchFromWeb } from "../src/server/appsec-watch.server";
+import { buildWatchedView, setForgeClientFactory, watchFromWeb } from "../src/server/appsec-watch.server";
 
 const IDENTITY = ["-c", "user.name=Tess Tester", "-c", "user.email=tess@example.com", "-c", "commit.gpgsign=false"];
 const FIXTURES = path.resolve(import.meta.dirname, "../../scan-runner/test/fixtures");
@@ -229,6 +230,8 @@ describe("committed secrets, end to end", () => {
     commitFile(api, `keys/${IN_PATH}.txt`, `token: ${IN_PATH}\n`, "a key named after itself");
     git(api, "rm", "--quiet", `keys/${IN_PATH}.txt`);
     git(api, "commit", "--quiet", "-m", "remove the key file");
+    // A release, for the release report.
+    git(api, "tag", "v1.0");
     const web = newRepo("acme/web");
     commitFile(web, "src/keys.ts", `export const billing = "${TOKEN}";\n`, "add billing token");
 
@@ -321,6 +324,38 @@ describe("committed secrets, end to end", () => {
     }
     for (const file of exported) expectNoValues(file.name, file.text);
     expectNoValues("the CLI's exports", cliExports.join("\n"));
+
+    // The reports and every other read, from the web and the CLI; and the CLI's own scan and re-match.
+    const cve = buildCveExposure("CVE-2021-23337", app);
+    expect(cve.ok).toBe(true);
+    const release = buildReleaseReport("acme/api", "v1.0", app);
+    expect(release.ok).toBe(true);
+    expectNoValues(
+      "the reports' and lists' data",
+      JSON.stringify([cve, release, buildReleaseChoices(app), buildWatchedView(app), buildRepoSecurity("acme/api", app), buildRepoSecurity("acme/web", app)]),
+    );
+    const reads: string[] = [];
+    for (const invocation of [
+      { name: "appsec-cve", id: "CVE-2021-23337" },
+      { name: "appsec-cve", id: "GHSA-35jh-r3h4-6jhm", json: true },
+      { name: "appsec-release-report", repo: "acme/api", tag: "v1.0" },
+      { name: "appsec-release-report", repo: "acme/api", tag: "v1.0", json: true },
+      { name: "appsec-results", repo: "acme/api" },
+      { name: "appsec-results", repo: "acme/api", json: true },
+      { name: "appsec-watch-list", sync: false },
+      { name: "appsec-watch-list", sync: false, json: true },
+      { name: "appsec-releases", repo: "acme/api", json: true },
+      { name: "appsec-rules-list", json: true },
+      { name: "appsec-issues-list", repo: "acme/api", all: true, kind: "secret" },
+      { name: "appsec-scan", rescan: true },
+      { name: "appsec-rematch" },
+    ] as const) {
+      const code = await runAppsecCommand(invocation, app, (text) => void reads.push(text), { scanRunner: runner });
+      // This runner has no code or infrastructure handlers, so a scan reports those jobs as failed (exit 1).
+      expect(code, invocation.name).toBe(invocation.name === "appsec-scan" ? 1 : 0);
+    }
+    expect(reads.join("\n")).toContain("v1.0");
+    expectNoValues("the CLI's reports, lists, scan and re-match", reads.join("\n"));
 
     // Nowhere: appsec.db's bytes (and its journal), its text, the runner's answers and its scratch volume, the views the
     // server functions return, the pages they render, the CLI, the logs.
