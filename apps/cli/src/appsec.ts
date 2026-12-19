@@ -74,6 +74,7 @@ import {
   type FindingKind,
 } from "@gitlib/appsec";
 import { exposureToDict, releaseReportToDict, renderExposure, renderReleaseReport } from "./appsec-reports.js";
+import { commitSbomToDict, makeExport, readCommitSbom, readSbomDiff, renderCommitSbom, renderSbomDiff, writeExport } from "./appsec-exports.js";
 import { renderJson } from "./render.js";
 
 /** What to say when an appsec command runs with appsec off; `gitlib appsec status` says the same. */
@@ -113,7 +114,10 @@ export type AppsecInvocation =
   | { name: "appsec-rules-alias"; scanner: string; rule: string; aliasOf: string; reason?: string; withdraw?: boolean }
   | { name: "appsec-issues-rotation"; issue: string; status: string; reason?: string; at?: string }
   | { name: "appsec-secret-key"; new?: boolean; json?: boolean }
-  | { name: "appsec-aliases"; kind: string; a: string; b: string; reason?: string };
+  | { name: "appsec-aliases"; kind: string; a: string; b: string; reason?: string }
+  | { name: "appsec-sbom"; repo: string; ref?: string; image?: string; json?: boolean }
+  | { name: "appsec-sbom-diff"; repo: string; from: string; to: string; json?: boolean }
+  | { name: "appsec-export"; what: string; repo?: string; ref?: string; format?: string; image?: string; asOf?: string; output?: string };
 
 /** The words a person types for each appsec command, for the "appsec is off" message. */
 export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
@@ -141,6 +145,9 @@ export const APPSEC_COMMAND_WORDS: Record<AppsecInvocation["name"], string> = {
   "appsec-aliases": "appsec aliases",
   "appsec-rules-list": "appsec rules list",
   "appsec-rules-alias": "appsec rules alias",
+  "appsec-sbom": "appsec sbom",
+  "appsec-sbom-diff": "appsec sbom-diff",
+  "appsec-export": "appsec export",
 };
 
 export const isAppsecInvocation = (invocation: { name: string }): invocation is AppsecInvocation => invocation.name in APPSEC_COMMAND_WORDS;
@@ -1118,6 +1125,29 @@ export async function runAppsecCommand(
         throw new GitLibError(`gitlib has no release ${invocation.tag} of ${invocation.repo}. \`gitlib appsec releases ${invocation.repo}\` lists the tags it has seen.`);
       }
       print(invocation.json ? renderJson(releaseReportToDict(report)) : renderReleaseReport(report));
+      return 0;
+    }
+    case "appsec-sbom": {
+      const { view, packages } = readCommitSbom(ctx, invocation.repo, invocation.ref ?? "tip", invocation.image ?? null);
+      print(invocation.json ? renderJson(commitSbomToDict(view, packages)) : renderCommitSbom(view, packages, invocation.image ?? null));
+      return view.sbom || invocation.image ? 0 : 1;
+    }
+    case "appsec-sbom-diff": {
+      const diff = readSbomDiff(ctx, invocation.repo, invocation.from, invocation.to);
+      print(invocation.json ? renderJson(diff) : renderSbomDiff(diff));
+      return 0;
+    }
+    case "appsec-export": {
+      const { output, ...request } = invocation;
+      const file = makeExport(ctx, app.config.appHome, request);
+      if (!output) {
+        // The file itself, so it can be piped; a note would spoil it.
+        print(file.text.replace(/\r?\n$/, ""));
+        return 0;
+      }
+      const written = writeExport(file, output);
+      print(`Wrote ${written} (${file.mediaType}, ${file.text.length} characters).`);
+      if (file.withheld > 0) print(`${plural(file.withheld, "string")} held a secret gitlib found and ${file.withheld === 1 ? "was" : "were"} withheld whole.`);
       return 0;
     }
   }

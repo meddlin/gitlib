@@ -1041,7 +1041,7 @@ docker compose exec web gitlib appsec issues rotation <issue> rotated --reason "
 **Limits.** A first scan of a large history can take a while (its job may run up to an hour). Gitleaks reads diffs,
 so a secret added in a merge commit's own changes is not seen. A new Gitleaks version does not rescan history already
 scanned. The SBOM scans (above) store the names of the files Syft lists; a file *named* after a secret that Syft lists
-at a tip or tag would be in the SBOM, not withheld.
+at a tip or tag would be in the stored SBOM, not withheld. Exports withhold it (see "Appsec SBOMs and exports").
 
 ### Appsec CVE search and release reports
 
@@ -1071,6 +1071,45 @@ reads at most 300 versions of the manifest; a manifest bigger than 64 MiB is not
 | **at or before *date*** | Still there at the oldest commit gitlib looked at (its limits above), so it arrived then or earlier |
 | **Not scanned by ship time** | gitlib had no SBOM of the release's commit when it shipped: everything known now was learned after |
 | **The ship time is approximate** | It is when gitlib first saw the tag. Set the real one: `gitlib appsec ship-time <repo> <tag> <time>` |
+
+### Appsec SBOMs and exports
+
+The SBOM view, the comparison of two releases and the exports read what scans recorded; none scans, writes or reaches
+the runner (README, "SBOMs, releases compared, and exports"). In the web app they are on each repository's
+**Security** tab, and the Security page has the exports for every watched repository. Downloads are plain links to
+`/api/appsec/export`, which answers 404 while appsec is off. In the CLI:
+
+```bash
+docker compose exec web gitlib appsec sbom <repo> v1.2.0                       # the SBOM of a tag, its base images
+docker compose exec web gitlib appsec sbom <repo> tip --image sha256:…         # one base image's packages
+docker compose exec web gitlib appsec sbom-diff <repo> v1.1.0 v1.2.0 [--json]  # what changed between two releases
+docker compose exec web gitlib appsec export sbom <repo> v1.2.0 --format spdx -o /backups/
+docker compose exec web gitlib appsec export findings --format sarif -o /backups/  # every watched repository
+docker compose exec web gitlib appsec export vex <repo> --as-of 2026-12-01T00:00:00Z
+```
+
+Without `-o` the export goes to stdout, unchanged, so it can be piped; with `-o` a folder takes the export's own file
+name. Formats, checked against their official schemas in the tests:
+
+| Export | Format | What is in it |
+| --- | --- | --- |
+| SBOM | CycloneDX 1.6 (as Syft made it) | The stored document; `metadata.component` names the commit or image asked for, and `metadata.properties` gitlib's content hash (`gitlib:sbom:sha256`) |
+| SBOM | SPDX 2.3 JSON | One package per component (purl, hashes, licences when they read as SPDX ids, where found); operating-system and file components are left out |
+| Findings | SARIF 2.1.0 | One run per repository, tool `gitlib`; dependency, code, configuration and secret issues; suppressed ones carry a suppression; `partialFingerprints` holds gitlib's issue id |
+| Findings | JSON, CSV | gitlib's own: every issue's kind, state, severity, ids, package, places and triage. CSV fields a spreadsheet would read as a formula start with `'` |
+| Triage | OpenVEX 0.2.0 | The statements in force on dependency issues (one per issue and repository), the repository as `pkg:generic/<path>` with the package as a subcomponent. `--as-of` gives those in force then, as recorded by then |
+
+**Secrets.** Every string of every export is checked against the secrets gitlib has found, with the secret-hashing
+key: a string that holds one is replaced whole by `(withheld: it contains a secret)`. `-o` says how many were. Secret
+issues export as their id, places and rotation status only. A secret hashed with an older key (after `gitlib appsec
+secret-key --new`) can't be searched for until the history is scanned with the new key.
+
+| It says | Meaning and fix |
+| --- | --- |
+| **No triage statement on a dependency issue is in force** | OpenVEX needs at least one statement: suppress an issue first, or pick an earlier `--as-of` |
+| **… names no tag, default branch or scanned commit** | Give a tag, `tip`, or the id of a commit gitlib scanned (`gitlib appsec results <repo>` lists them) |
+| **That commit has no SBOM yet** | It was not scanned, or its scan failed: **Scan now** |
+| **Packages not compared: … has no SBOM yet** | One side was not scanned; the issues of kinds scanned at both are still compared |
 
 ## 8. Troubleshooting
 

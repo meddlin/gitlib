@@ -48,3 +48,7 @@ export * from "./reports/index.js";
 // ---- secrets, slice 4 (E8): the secret-hashing key, Gitleaks scans of watched history through the runner, one issue
 // per secret across every repository, and its rotation status ----
 export * from "./secrets/index.js";
+
+// ---- the SBOM view and exports, slice 6 (E7 step 5): a commit's SBOM and its base images', the difference between two
+// commits, and exports (CycloneDX, SPDX, SARIF, JSON, CSV, OpenVEX), each checked for secrets before it leaves ----
+export * from "./exports/index.js";

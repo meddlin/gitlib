@@ -24,6 +24,7 @@ import { Route as ProjectsIdRouteImport } from './routes/projects.$id'
 import { Route as ReposSplatRouteImport } from './routes/repos.$'
 import { Route as SecurityCveRouteImport } from './routes/security_.cve'
 import { Route as SecurityReleasesRouteImport } from './routes/security_.releases'
+import { Route as ApiAppsecExportRouteImport } from './routes/api.appsec.export'
 import { Route as ApiDependabotStartRouteImport } from './routes/api.dependabot.start'
 import { Route as PlanningIssuesIdRouteImport } from './routes/planning.issues.$id'
 import { Route as RemotesProviderSplatRouteImport } from './routes/remotes.$provider.$'
@@ -103,6 +104,11 @@ const SecurityReleasesRoute = SecurityReleasesRouteImport.update({
   path: '/security/releases',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAppsecExportRoute = ApiAppsecExportRouteImport.update({
+  id: '/api/appsec/export',
+  path: '/api/appsec/export',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiDependabotStartRoute = ApiDependabotStartRouteImport.update({
   id: '/api/dependabot/start',
   path: '/api/dependabot/start',
@@ -135,6 +141,7 @@ export interface FileRoutesByFullPath {
   '/security/releases': typeof SecurityReleasesRoute
   '/planning/': typeof PlanningIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/api/appsec/export': typeof ApiAppsecExportRoute
   '/api/dependabot/start': typeof ApiDependabotStartRoute
   '/planning/issues/$id': typeof PlanningIssuesIdRoute
   '/remotes/$provider/$': typeof RemotesProviderSplatRoute
@@ -155,6 +162,7 @@ export interface FileRoutesByTo {
   '/security/releases': typeof SecurityReleasesRoute
   '/planning': typeof PlanningIndexRoute
   '/projects': typeof ProjectsIndexRoute
+  '/api/appsec/export': typeof ApiAppsecExportRoute
   '/api/dependabot/start': typeof ApiDependabotStartRoute
   '/planning/issues/$id': typeof PlanningIssuesIdRoute
   '/remotes/$provider/$': typeof RemotesProviderSplatRoute
@@ -176,6 +184,7 @@ export interface FileRoutesById {
   '/security_/releases': typeof SecurityReleasesRoute
   '/planning/': typeof PlanningIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/api/appsec/export': typeof ApiAppsecExportRoute
   '/api/dependabot/start': typeof ApiDependabotStartRoute
   '/planning/issues/$id': typeof PlanningIssuesIdRoute
   '/remotes/$provider/$': typeof RemotesProviderSplatRoute
@@ -198,6 +207,7 @@ export interface FileRouteTypes {
     | '/security/releases'
     | '/planning/'
     | '/projects/'
+    | '/api/appsec/export'
     | '/api/dependabot/start'
     | '/planning/issues/$id'
     | '/remotes/$provider/$'
@@ -218,6 +228,7 @@ export interface FileRouteTypes {
     | '/security/releases'
     | '/planning'
     | '/projects'
+    | '/api/appsec/export'
     | '/api/dependabot/start'
     | '/planning/issues/$id'
     | '/remotes/$provider/$'
@@ -238,6 +249,7 @@ export interface FileRouteTypes {
     | '/security_/releases'
     | '/planning/'
     | '/projects/'
+    | '/api/appsec/export'
     | '/api/dependabot/start'
     | '/planning/issues/$id'
     | '/remotes/$provider/$'
@@ -259,6 +271,7 @@ export interface RootRouteChildren {
   SecurityReleasesRoute: typeof SecurityReleasesRoute
   PlanningIndexRoute: typeof PlanningIndexRoute
   ProjectsIndexRoute: typeof ProjectsIndexRoute
+  ApiAppsecExportRoute: typeof ApiAppsecExportRoute
   ApiDependabotStartRoute: typeof ApiDependabotStartRoute
   PlanningIssuesIdRoute: typeof PlanningIssuesIdRoute
   RemotesProviderSplatRoute: typeof RemotesProviderSplatRoute
@@ -371,6 +384,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SecurityReleasesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/appsec/export': {
+      id: '/api/appsec/export'
+      path: '/api/appsec/export'
+      fullPath: '/api/appsec/export'
+      preLoaderRoute: typeof ApiAppsecExportRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/dependabot/start': {
       id: '/api/dependabot/start'
       path: '/api/dependabot/start'
@@ -411,6 +431,7 @@ const rootRouteChildren: RootRouteChildren = {
   SecurityReleasesRoute: SecurityReleasesRoute,
   PlanningIndexRoute: PlanningIndexRoute,
   ProjectsIndexRoute: ProjectsIndexRoute,
+  ApiAppsecExportRoute: ApiAppsecExportRoute,
   ApiDependabotStartRoute: ApiDependabotStartRoute,
   PlanningIssuesIdRoute: PlanningIssuesIdRoute,
   RemotesProviderSplatRoute: RemotesProviderSplatRoute,
