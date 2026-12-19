@@ -145,9 +145,10 @@ describe("dependency issues", () => {
     later(1_000);
     await runScanPass(fx.scanCtx(), { trigger: "web" });
     const after = copyIssues(fx.ctx(), copy).issues;
-    expect(byName(after, "lodash", "CVE-2021-23337")).toMatchObject({ issue: before, state: "open", versions: ["4.17.20-1", "4.17.20"].sort(), tags: ["v1.0"] });
-    // The ReDoS advisory and @babel/core are still at the tag only.
-    expect(byName(after, "lodash", "CVE-2020-28500")).toMatchObject({ state: "tags-only", tip: false, tags: ["v1.0"] });
+    // Open means at the tip, so it lists the tip's version, not the tag's older one.
+    expect(byName(after, "lodash", "CVE-2021-23337")).toMatchObject({ issue: before, state: "open", versions: ["4.17.20-1"], tags: ["v1.0"] });
+    // The ReDoS advisory and @babel/core are still at the tag only, with the tag's versions.
+    expect(byName(after, "lodash", "CVE-2020-28500")).toMatchObject({ state: "tags-only", tip: false, tags: ["v1.0"], versions: ["4.17.20"] });
     expect(byName(after, "@babel/core")).toMatchObject({ state: "tags-only" });
 
     const fixed = fx.commit(repo, "upgrade everything");
@@ -389,6 +390,12 @@ describe("merging and splitting", () => {
     await runRematchPass(fx.scanCtx(), { trigger: "cli", scope: "all" });
     const issue = byName(copyIssues(fx.ctx(), copy).issues, "lodash", "CVE-2021-23337");
     expect(issue.occurrences).toBe(2);
+    // OSV-2021-1001 is an alias of the advisory the issue is keyed by: split off, it would be a second issue for the
+    // same vulnerability, so it is not offered. Once corrected as a different vulnerability, it is.
+    expect(issue.splittable).toEqual([]);
+    correctAliases(fx.db, "OSV-2021-1001", "GHSA-35jh-r3h4-6jhm", "different", { actor: web });
+    expect(byName(copyIssues(fx.ctx(), copy).issues, "lodash", "CVE-2021-23337").splittable).toEqual(["OSV-2021-1001"]);
+    withdrawAliasCorrection(fx.db, "OSV-2021-1001", "GHSA-35jh-r3h4-6jhm", { actor: web });
 
     expect(() => splitIssue(fx.db, issue.issue, "GHSA-35jh-r3h4-6jhm", { actor: web })).toThrow(/is keyed by/);
     expect(() => splitIssue(fx.db, issue.issue, "GHSA-nope", { actor: web })).toThrow(/no occurrence/);

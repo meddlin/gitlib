@@ -9,6 +9,7 @@ import {
   isLocalCopyKey,
   lastIdentitySync,
   listReleases,
+  releaseRemotes,
   listWatched,
   parseGitHubReleases,
   parseGitHubRepository,
@@ -412,6 +413,41 @@ describe("releases and ship times", () => {
     forge.setReleases(repo, { releases: [], complete: true });
     await syncIdentities(fx.ctx(forge), { trigger: "web" });
     expect(listReleases(fx.db, copy).find((r) => r.tag === "v1.0")?.source).toBe("tag_seen");
+  });
+  it("takes forge ship times from the remote whose default branch is scanned, then origin's, tag by tag", async () => {
+    const forge = new FakeForge();
+    const upstream = fx.repo("upstream");
+    fx.git(upstream, "tag", "v1.0");
+    fx.git(upstream, "tag", "v2.0");
+    const clone = fx.clone(upstream, "widget", "https://github.com/acme/widget.git");
+    // GitLab is the primary: its main has a commit the GitHub mirror's lacks, so appsec follows gitlab/main.
+    fx.git(clone, "remote", "add", "gitlab", "https://gitlab.example.com/acme/widget.git");
+    const ahead = fx.git(clone, "commit-tree", "-p", "HEAD", "-m", "pushed to gitlab only", `${fx.git(clone, "rev-parse", "HEAD")}^{tree}`);
+    fx.git(clone, "update-ref", "refs/remotes/gitlab/main", ahead);
+    fx.git(clone, "symbolic-ref", "refs/remotes/gitlab/HEAD", "refs/remotes/gitlab/main");
+    const github = forge.put({ provider: "github", host: "github.com", repoId: 7, slug: "acme/widget" });
+    const gitlab = forge.put({ provider: "gitlab", host: "gitlab.example.com", repoId: 42, slug: "acme/widget" });
+    forge.setReleases(github, {
+      releases: [
+        { tag: "v1.0", shippedAt: "2026-11-01T09:00:00.000Z", releaseId: 501 },
+        { tag: "v2.0", shippedAt: "2026-11-20T09:00:00.000Z", releaseId: 502 },
+      ],
+      complete: true,
+    });
+    forge.setReleases(gitlab, { releases: [{ tag: "v2.0", shippedAt: "2026-11-21T10:00:00.000Z", releaseId: null }], complete: true });
+
+    const copy = await watchOne("widget", forge);
+
+    expect(listWatched(fx.ctx())[0]?.lineage?.defaultBranch).toBe("refs/remotes/gitlab/main");
+    expect(forge.asked.filter((call) => call.startsWith("releases"))).toEqual(["releases gitlab.example.com 42", "releases github.com 7"]);
+    // v2.0 has a GitLab release, so GitLab's time; v1.0 has none there, so the GitHub mirror's.
+    expect(listReleases(fx.db, copy).map((release) => [release.tag, release.source, release.shippedAt, release.forgeReleaseId])).toEqual([
+      ["v2.0", "forge", "2026-11-21T10:00:00.000Z", null],
+      ["v1.0", "forge", "2026-11-01T09:00:00.000Z", 501],
+    ]);
+    expect(releaseRemotes("refs/remotes/gitlab/main")).toEqual(["gitlab", "origin"]);
+    expect(releaseRemotes("refs/remotes/origin/main")).toEqual(["origin"]);
+    expect(releaseRemotes("refs/heads/main")).toEqual(["origin"]);
   });
 });
 

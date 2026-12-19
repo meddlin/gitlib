@@ -8,7 +8,7 @@ import {
   type RepoRecord,
 } from "@gitlib/core";
 import type { Actor, AppsecDatabase, FactWriter, Recording, RecordingOutcome } from "../db/database.js";
-import { forgeRefOfRemote, forgeRepositoryKey, type ForgeClient, type ForgeReleaseList, type ForgeRepository } from "./forge.js";
+import { forgeRefOfRemote, forgeRepositoryKey, releaseRemotes, type ForgeClient, type ForgeReleaseList, type ForgeRepository } from "./forge.js";
 import { readTags } from "./git.js";
 import { isLocalCopyKey, type ForgeCopyKey, type LocalCopyKey } from "./keys.js";
 import {
@@ -84,8 +84,11 @@ interface Observation {
   refs: Map<string, string> | null;
   /** Null when remotes were not looked at (no forge client, or git could not list them). */
   remotes: RemoteSeen[] | null;
-  /** The releases of the forge repository origin names, when they could be listed. */
-  releases: { forgeCopy: ForgeCopyKey; list: ForgeReleaseList } | null;
+  /**
+   * The releases of the forge repositories that ship times come from (see `releaseRemotes`), each when it could be
+   * listed.
+   */
+  releases: { forgeCopy: ForgeCopyKey; list: ForgeReleaseList }[];
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -189,7 +192,7 @@ async function observeRemotes(
 
 async function observe(ctx: IdentityContext, read: FactReader, copy: LocalCopyKey, path: string, movedFrom: string | null, record: RepoRecord | undefined): Promise<Observation> {
   const report: CopySyncReport = { copy, path, movedFrom, found: record !== undefined, problem: null, errors: [] };
-  if (!record) return { report, lineage: null, refs: null, remotes: null, releases: null };
+  if (!record) return { report, lineage: null, refs: null, remotes: null, releases: [] };
 
   const lineage = observeLineage(ctx.app, read, copy, record.absolutePath);
   report.problem = lineage.problem;
@@ -200,15 +203,18 @@ async function observe(ctx: IdentityContext, read: FactReader, copy: LocalCopyKe
   if (tags === null) report.errors.push("git could not list its tags");
 
   let remotes: RemoteSeen[] | null = null;
-  let releases: Observation["releases"] = null;
+  const releases: Observation["releases"] = [];
   if (ctx.forge) {
     remotes = await observeRemotes(ctx.app, ctx.forge, record.absolutePath, report.errors);
-    const origin = remotes?.find((remote) => remote.remote === "origin")?.forge ?? null;
-    if (origin) {
+    const listed = new Set<string>();
+    for (const name of releaseRemotes(lineage.defaultBranch)) {
+      const repo = remotes?.find((remote) => remote.remote === name)?.forge ?? null;
+      if (!repo || listed.has(forgeRepositoryKey(repo))) continue;
+      listed.add(forgeRepositoryKey(repo));
       try {
-        releases = { forgeCopy: forgeRepositoryKey(origin), list: await ctx.forge.releases(origin) };
+        releases.push({ forgeCopy: forgeRepositoryKey(repo), list: await ctx.forge.releases(repo) });
       } catch (caught) {
-        report.errors.push(`${origin.provider} ${origin.slug} releases: ${message(caught)}`);
+        report.errors.push(`${repo.provider} ${repo.slug} releases: ${message(caught)}`);
       }
     }
   }
@@ -333,13 +339,13 @@ function writeObservation(facts: FactWriter, observation: Observation) {
     writeRemotes(facts, read, copy, remotes);
     if (lineage) writeForgeLineage(facts, read, lineage, remotes);
   }
-  if (releases) writeForgeReleases(facts, read, releases.forgeCopy, releases.list);
+  for (const forge of releases) writeForgeReleases(facts, read, forge.forgeCopy, forge.list);
 }
 
 /**
  * One identity sync, recorded as a job: follows watched copies that moved, then, for each watched copy (or just
  * `copies`), records its lineage, its refs (default branch and tags), a `tag_seen` release for each new tag and,
- * with a forge client, the forge copies its remotes name and the release times of the one origin names. Facts are
+ * with a forge client, the forge copies its remotes name and the release times of the ones `releaseRemotes` names. Facts are
  * written only where something changed; the job's recordings say when gitlib looked.
  *
  * Git and the forges are asked between the job's start and its end, outside any transaction; the facts are written

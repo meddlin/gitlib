@@ -281,6 +281,8 @@ describe("gitlib appsec issues and aliases", () => {
     expect(shown.stdout).toMatch(/^ {2}alpha: open, at the default-branch tip; 4\.17\.20$/m);
     expect(shown.stdout).toMatch(/^ {2}\S+ {2}gitlib first found /m);
     expect(shown.stdout).toMatch(/^ {2}\S+ {2}user:cli marked it not affected \(vulnerable code not in execute path\)/m);
+    // The history line says who and when once.
+    expect(shown.stdout).not.toMatch(/marked it .*by user:cli at/);
     expect(shown.stdout).toMatch(/^ {2}\S+ {2}user:cli withdrew the statement: it is called$/m);
 
     const json = JSON.parse((await fx.runCli(["appsec", "issues", "list", "alpha", "--json"], { env: ON })).stdout) as { issues: Record<string, unknown>[] };

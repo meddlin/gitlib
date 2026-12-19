@@ -425,13 +425,14 @@ export function ageWords(firstSeen: string, now: number): string {
   return days < 1 ? "less than a day" : plural(days, "day");
 }
 
-function statementWords(statement: IssueStatement, copy: string | null): string {
+/** A statement in words. `who: false` leaves out who made it and when, for history lines that already say so. */
+function statementWords(statement: IssueStatement, copy: string | null, options: { who?: boolean } = {}): string {
   if (statement.withdrawn) return `${statement.actor} withdrew the statement${statement.reason ? `: ${statement.reason}` : ""}`;
   const scope = statement.scope === "lineage" ? "every copy" : statement.scope === copy ? "this copy only" : statement.scope;
   return [
     `${STATUS_WORDS[statement.status]}${statement.justification ? ` (${statement.justification.replace(/_/g, " ")})` : ""}`,
     `for ${scope}`,
-    `by ${statement.actor} at ${statement.recordedAt}`,
+    ...(options.who === false ? [] : [`by ${statement.actor} at ${statement.recordedAt}`]),
     `in force from ${statement.validFrom}${statement.validTo ? ` until ${statement.validTo}` : ""}${statement.backdated ? " (backdated)" : ""}`,
   ].join(", ") + (statement.reason ? `: ${statement.reason}` : "");
 }
@@ -441,7 +442,7 @@ function eventWords(event: TriageEvent, copy: string | null): string {
     case "first-seen":
       return `gitlib first found ${short(event.issue)}`;
     case "statement":
-      return event.statement.withdrawn ? statementWords(event.statement, copy) : `${event.actor} marked it ${statementWords(event.statement, copy)}`;
+      return event.statement.withdrawn ? statementWords(event.statement, copy) : `${event.actor} marked it ${statementWords(event.statement, copy, { who: false })}`;
     case "merge":
       return `${event.actor} merged ${short(event.issue)} into ${short(event.into)}${event.reason ? `: ${event.reason}` : ""}`;
     case "unmerge":

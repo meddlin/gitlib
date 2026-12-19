@@ -1,8 +1,9 @@
 import type { Actor, AppsecDatabase } from "../db/database.js";
 import type { AsOfQuery } from "../db/facts.js";
 import { isoTime } from "../db/time.js";
+import { releaseRemotes } from "./forge.js";
 import type { LocalCopyKey } from "./keys.js";
-import { readerOf, refsOf, releaseRowsOf, remotesOf, type ReleaseRow } from "./read.js";
+import { copyLineages, readerOf, refsOf, releaseRowsOf, remotesOf, type ReleaseRow } from "./read.js";
 import type { ReleaseSource } from "./schema.js";
 import { AppsecWatchError, resolveWatchedCopy } from "./watch.js";
 import type { IdentityContext } from "./sync.js";
@@ -25,14 +26,20 @@ const PRECEDENCE: readonly ReleaseSource[] = ["manual", "forge", "tag_seen"];
 /**
  * The releases of a local copy as gitlib believed at `asOf` (default: now). They are the tags gitlib has seen in the
  * clone (or set a ship time for); each one's ship time comes from, in order: a time set by hand, the release on the
- * forge repository the clone's origin names, and when gitlib first saw the tag (approximate). Precedence is by
+ * forge repository of the remote whose default branch is scanned (else origin's; see `releaseRemotes`), and when gitlib
+ * first saw the tag (approximate). Precedence is by
  * source, so forge data that arrives after the tag was seen still wins. Newest ship time first.
  */
 export function listReleases(db: AppsecDatabase, copy: LocalCopyKey, options: { asOf?: AsOfQuery["asOf"] } = {}): ReleaseView[] {
   const read = readerOf(db);
   const own = releaseRowsOf(read, copy, options.asOf);
-  const origin = remotesOf(read, copy, options.asOf).find((link) => link.remote === "origin")?.forge_copy;
-  const forge = origin ? releaseRowsOf(read, origin, options.asOf).filter((row) => row.source === "forge") : [];
+  const links = remotesOf(read, copy, options.asOf);
+  const forgeCopies = releaseRemotes(copyLineages(read, options.asOf).get(copy)?.default_branch).flatMap((name) => {
+    const link = links.find((row) => row.remote === name)?.forge_copy;
+    return link ? [link] : [];
+  });
+  // Per tag, the first forge (in `releaseRemotes` order) that has a release for it.
+  const forge = forgeCopies.reverse().flatMap((forgeCopy) => releaseRowsOf(read, forgeCopy, options.asOf).filter((row) => row.source === "forge"));
   const refs = refsOf(read, copy, options.asOf);
 
   const byTag = new Map<string, Map<ReleaseSource, ReleaseRow>>();

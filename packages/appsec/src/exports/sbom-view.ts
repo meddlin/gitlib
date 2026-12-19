@@ -27,8 +27,14 @@ export interface ResolvedCommit {
 
 const HEX = /^[0-9a-f]{7,64}$/;
 
+/** What a branch can be called: `gitlab/main` and `main` for `refs/remotes/gitlab/main`. */
+const branchNames = (ref: string): string[] => {
+  const name = toRefName(ref).name;
+  return ref.startsWith("refs/remotes/") ? [name, name.slice(name.indexOf("/") + 1)] : [name];
+};
+
 /**
- * The commit `spec` names in `copy`: a tag name, the default branch's name, `tip` (or `HEAD`), a full ref name, or a
+ * The commit `spec` names in `copy`: a tag name, the default branch's name (with or without its remote), `tip` (or `HEAD`), a full ref name, or a
  * commit id or its prefix (7 characters or more) among the followed refs' commits and the commits scanned through the
  * copy.
  */
@@ -41,7 +47,7 @@ export function resolveCommit(ctx: IdentityContext, copy: string, spec: string):
   const named =
     (wanted === "tip" || wanted === "HEAD") && defaultBranch !== null
       ? byRef(defaultBranch)
-      : (byRef(wanted) ?? byRef(`refs/tags/${wanted}`) ?? (defaultBranch !== null && toRefName(defaultBranch).name === wanted ? byRef(defaultBranch) : undefined));
+      : (byRef(wanted) ?? byRef(`refs/tags/${wanted}`) ?? (defaultBranch !== null && branchNames(defaultBranch).includes(wanted) ? byRef(defaultBranch) : undefined));
   if (named) return { spec: wanted, commit: named.commit, refs: named.refs };
   const lower = wanted.toLowerCase();
   if (HEX.test(lower)) {
