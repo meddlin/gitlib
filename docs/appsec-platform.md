@@ -252,6 +252,7 @@ To revisit:
 
 1. **Query layer design:** views only, or also a query command (`gitlib query`), the chat panel, or an MCP server.
    What the first questions it must answer are (they decide which views to write).
+   Proposed for v2.0 in [`sdlc-graph.md`](sdlc-graph.md) (2026-12-18).
 2. **Dependabot watch:** decided 2026-12-14. It stays where it is and keeps working with appsec off; with appsec on,
    a dependency issue shows an open Dependabot PR as a fix in progress.
 3. **Scanners:** the approach is decided (decision 5); the exact tools are confirmed in the first scan-runner step of
