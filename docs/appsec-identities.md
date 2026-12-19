@@ -133,7 +133,7 @@ stored.
 | Thing | Key |
 |---|---|
 | Commit | Full lowercase SHA: 40 hex characters, or 64 in a SHA-256 repository. Never shortened |
-| SBOM | Hash of the normalised component list (sorted package-version purls plus the file hashes of unmatchable components). Not a hash of the document: a CycloneDX document carries a `serialNumber` and a timestamp that differ on every run, so it would never deduplicate |
+| SBOM | Hash of the normalised component list: each component's type, purl, name, version, file hashes, locations, licences and whether it is the repository's own, sorted (`SBOM_NORMALISATION` 2 in `dependencies/sbom.ts`). Locations and licences are in it so per-manifest issues and licence data come from this commit's SBOM; a moved lockfile makes a new SBOM (owner's decision, 2026-12-19). Not a hash of the document: a CycloneDX document carries a `serialNumber` and a timestamp that differ on every run, so it would never deduplicate |
 | Ref | Copy + full ref name (`refs/tags/v1.0`, `refs/heads/main`) |
 | Release | Copy + tag name, plus the forge's release ID where there is one |
 | Build output (v3.0) | `sha256:<hex>` digest, as OCI images and in-toto attestations use |
