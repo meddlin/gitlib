@@ -194,8 +194,17 @@ fills in what this note left open:
   and every tag that names a commit. A row is written when a ref is first seen, moves, or goes; "gone" also covers a
   branch that stopped being the default. When gitlib looked is in the sync job's recordings.
 - **Releases** have one row per source. Forge rows are on the forge copy (with GitHub's release ID; GitLab releases
-  have none). `tag_seen` and `manual` rows are on the clone. A clone's release list takes each tag it has seen and
-  its ship time from manual, then a forge release, then `tag_seen`. The forge release comes from the forge copy of
+  have none). `tag_seen`, `tag_date` and `manual` rows are on the clone. A clone's release list takes each tag it has
+  seen and its ship time from manual, then a forge release, then `tag_date`, then `tag_seen`.
+- **`tag_seen`** is written for every tag, at the sync that first sees it. **`tag_date`** (appsec migration 10, after
+  v1.0) is written only for a tag that was already there at the copy's first sync, the sync that recorded its first
+  refs: its `tag_seen` time is that sync's. Its ship time is the annotated tag's tagger date, else the tagged commit's
+  committer date (a lightweight tag's own commit), as `git for-each-ref` reads them; both are approximate. A tag first
+  seen by a later sync keeps `tag_seen` whatever date it carries, since gitlib then saw it close to when it was made.
+  A date after the tag's `tag_seen` time (a wrong clock where it was made) is not used. Copies first synced before
+  migration 10 get their `tag_date` rows on their next sync, for the tags of their first sync still in the clone (a
+  deleted tag keeps `tag_seen`); the rows are recorded at that sync, so "as of" reads before it still give the watch
+  time. A tag date is written once and not rewritten if the tag moves. The forge release comes from the forge copy of
   the remote whose default branch is followed (`gitlab` for `refs/remotes/gitlab/main`), else from the one `origin`
   names, tag by tag (`releaseRemotes`; changed 2026-12-18, when appsec started following GitLab while GitHub is a
   mirror). A forge release is retracted only when the forge's list was complete.

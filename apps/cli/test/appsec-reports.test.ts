@@ -100,7 +100,7 @@ describe("gitlib appsec cve and release-report", () => {
     const report = await fx.runCli(["appsec", "release-report", "alpha", "v1.0"], { env: ON });
     expect(report.code, report.stderr).toBe(0);
     expect(report.stdout).toContain(`alpha v1.0 @ ${tip.slice(0, 12)}`);
-    expect(report.stdout).toContain(": when gitlib first saw the tag (approximate).");
+    expect(report.stdout).toContain(": the date on the tag, which was there before gitlib watched the repo (approximate).");
     expect(report.stdout).toContain("What gitlib knew at ship time: not scanned by ship time");
     expect(report.stdout).toMatch(/^Known now \(.*\): 1 vulnerability\n {2}high {6}lodash 4\.17\.20 \(npm\) {2}CVE-2021-23337 \(GHSA-35jh-r3h4-6jhm\)$/m);
     expect(report.stdout).toMatch(/^ {2}high {6}lodash 4\.17\.20 \(npm\) {2}CVE-2021-23337 {2}public at ship time$/m);

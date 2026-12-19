@@ -83,9 +83,13 @@ describe("the release report", () => {
 
   it("says not scanned by ship time, and that the ship time is approximate, when gitlib first saw the tag before it scanned it", async () => {
     const repo = fx.repo("acme/widget");
+    const [copy] = await fx.watch("acme/widget");
+    // Tagged after the repo was watched, so its ship time is when a sync first saw it.
     fx.commitLock(repo, { lodash: "4.17.20" }, "add lodash");
     fx.git(repo, "tag", "v1.0");
-    const [copy] = await fx.watch("acme/widget");
+    fx.later();
+    fx.app.refresh();
+    await syncIdentities(fx.ctx(), { trigger: "cli" });
     const scanAt = fx.later(2 * 60 * 60_000);
     await runScanPass(fx.scanCtx(), { trigger: "cli" });
 
@@ -100,6 +104,35 @@ describe("the release report", () => {
     expect(report.learnedSinceShipping.learned.map((item) => item.vulnerability.displayId)).toEqual(["CVE-2020-28500", "CVE-2021-23337"]);
     // Both were public long before: gitlib simply had not looked.
     expect(report.learnedSinceShipping.learned.every((item) => item.publicAtShipTime === true)).toBe(true);
+    expect(vulns(report.publicAtShipTime)).toEqual(["lodash 4.17.20 CVE-2020-28500", "lodash 4.17.20 CVE-2021-23337"]);
+  });
+
+  it("dates a release that was tagged before the repo was watched by the tag, approximate, with nothing known by then", async () => {
+    const repo = fx.repo("acme/widget");
+    fx.gitDate = "2026-06-01T09:00:00Z";
+    const shipped = fx.commitLock(repo, { lodash: "4.17.20" }, "add lodash");
+    fx.gitDate = "2026-06-02T15:30:00Z";
+    fx.git(repo, "tag", "-a", "v1.0", "-m", "release 1.0");
+    fx.gitDate = null;
+    const [copy] = await fx.watch("acme/widget");
+    fx.later();
+    await runScanPass(fx.scanCtx(), { trigger: "cli" });
+
+    // The tag is moved after gitlib first saw it: the report stays on the commit gitlib first saw it name.
+    fx.later();
+    const moved = fx.commitLock(repo, { lodash: "4.17.21" }, "upgrade lodash");
+    fx.git(repo, "tag", "-f", "-a", "v1.0", "-m", "release 1.0, retagged");
+    fx.later();
+    fx.app.refresh();
+    await syncIdentities(fx.ctx(), { trigger: "cli" });
+
+    const report = releaseReport(fx.ctx(), copy!, "v1.0")!;
+    expect(report).toMatchObject({ source: "tag_date", approximate: true, shippedAt: "2026-06-02T15:30:00.000Z", commit: shipped, movedTo: moved });
+    // gitlib was not watching in June: nothing was known by then, and everything known now was learned since.
+    expect(report.knewAtShipTime.state).toBe("not-scanned");
+    expect(report.learnedSinceShipping.comparable).toBe(false);
+    expect(vulns(report.knownNow)).toEqual(["lodash 4.17.20 CVE-2020-28500", "lodash 4.17.20 CVE-2021-23337"]);
+    // Both advisories were public long before June 2026.
     expect(vulns(report.publicAtShipTime)).toEqual(["lodash 4.17.20 CVE-2020-28500", "lodash 4.17.20 CVE-2021-23337"]);
   });
 

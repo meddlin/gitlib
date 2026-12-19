@@ -203,7 +203,7 @@ export function renderWatched(repos: readonly WatchedRepo[]): string {
 function renderReleases(releases: readonly ReleaseView[]): string {
   if (releases.length === 0) return "No releases yet: gitlib records one for each tag it sees.";
   const width = Math.max(...releases.map((release) => release.tag.length));
-  const SOURCES = { manual: "set by hand", forge: "forge release", tag_seen: "first seen by gitlib (approximate)" } as const;
+  const SOURCES = { manual: "set by hand", forge: "forge release", tag_date: "date on the tag (approximate)", tag_seen: "first seen by gitlib (approximate)" } as const;
   return releases
     .map((release) => `${release.tag.padEnd(width)}  ${release.shippedAt}  ${release.commit ? short(release.commit) : "(tag gone)".padEnd(12)}  ${SOURCES[release.source]}`)
     .join("\n");
