@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { toRefName } from "../src/reports/read.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AppsecExportError,
@@ -107,6 +108,9 @@ describe("the SBOM view", () => {
     expect(resolveCommit(fx.ctx(), copy, "v1.0")).toMatchObject({ commit: v1, refs: [{ kind: "tag", name: "v1.0" }] });
     expect(resolveCommit(fx.ctx(), copy, "tip").commit).toBe(v2);
     expect(resolveCommit(fx.ctx(), copy, "main").commit).toBe(v2);
+    // A remote's branch keeps its remote's name, as the watched list shows it.
+    expect(toRefName("refs/remotes/gitlab/main")).toEqual({ ref: "refs/remotes/gitlab/main", kind: "branch", name: "gitlab/main" });
+    expect(toRefName("refs/heads/main").name).toBe("main");
     expect(resolveCommit(fx.ctx(), copy, v1.slice(0, 9)).commit).toBe(v1);
     expect(() => resolveCommit(fx.ctx(), copy, "v9.9")).toThrow(AppsecExportError);
 

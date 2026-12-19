@@ -201,7 +201,7 @@ describe("the CVE search and release report pages (server)", () => {
     expect(JSON.parse(JSON.stringify(search))).toEqual(search);
 
     expect(buildReleaseChoices(app)).toEqual([
-      expect.objectContaining({ path: "widget", releases: [expect.objectContaining({ tag: "v1.0", source: "tag_seen", approximate: true })] }),
+      expect.objectContaining({ path: "widget", releases: [expect.objectContaining({ tag: "v1.0", source: "tag_date", approximate: true })] }),
     ]);
     const report = buildReleaseReport("widget", "v1.0", app);
     expect(report).toMatchObject({ ok: true, report: { tag: "v1.0", approximate: true, knewAtShipTime: { state: "not-scanned" }, knownNow: { state: "vulnerable" } } });

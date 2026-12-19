@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  APPSEC_MIGRATIONS,
   AppsecDisabledError,
   AppsecWatchError,
   clientActor,
@@ -9,7 +10,10 @@ import {
   isLocalCopyKey,
   lastIdentitySync,
   listReleases,
+  releaseRemotes,
   listWatched,
+  newLocalCopyKey,
+  openAppsecDatabase,
   parseGitHubReleases,
   parseGitHubRepository,
   parseGitLabProject,
@@ -412,6 +416,165 @@ describe("releases and ship times", () => {
     forge.setReleases(repo, { releases: [], complete: true });
     await syncIdentities(fx.ctx(forge), { trigger: "web" });
     expect(listReleases(fx.db, copy).find((r) => r.tag === "v1.0")?.source).toBe("tag_seen");
+  });
+  it("takes forge ship times from the remote whose default branch is scanned, then origin's, tag by tag", async () => {
+    const forge = new FakeForge();
+    const upstream = fx.repo("upstream");
+    fx.git(upstream, "tag", "v1.0");
+    fx.git(upstream, "tag", "v2.0");
+    const clone = fx.clone(upstream, "widget", "https://github.com/acme/widget.git");
+    // GitLab is the primary: its main has a commit the GitHub mirror's lacks, so appsec follows gitlab/main.
+    fx.git(clone, "remote", "add", "gitlab", "https://gitlab.example.com/acme/widget.git");
+    const ahead = fx.git(clone, "commit-tree", "-p", "HEAD", "-m", "pushed to gitlab only", `${fx.git(clone, "rev-parse", "HEAD")}^{tree}`);
+    fx.git(clone, "update-ref", "refs/remotes/gitlab/main", ahead);
+    fx.git(clone, "symbolic-ref", "refs/remotes/gitlab/HEAD", "refs/remotes/gitlab/main");
+    const github = forge.put({ provider: "github", host: "github.com", repoId: 7, slug: "acme/widget" });
+    const gitlab = forge.put({ provider: "gitlab", host: "gitlab.example.com", repoId: 42, slug: "acme/widget" });
+    forge.setReleases(github, {
+      releases: [
+        { tag: "v1.0", shippedAt: "2026-11-01T09:00:00.000Z", releaseId: 501 },
+        { tag: "v2.0", shippedAt: "2026-11-20T09:00:00.000Z", releaseId: 502 },
+      ],
+      complete: true,
+    });
+    forge.setReleases(gitlab, { releases: [{ tag: "v2.0", shippedAt: "2026-11-21T10:00:00.000Z", releaseId: null }], complete: true });
+
+    const copy = await watchOne("widget", forge);
+
+    expect(listWatched(fx.ctx())[0]?.lineage?.defaultBranch).toBe("refs/remotes/gitlab/main");
+    expect(forge.asked.filter((call) => call.startsWith("releases"))).toEqual(["releases gitlab.example.com 42", "releases github.com 7"]);
+    // v2.0 has a GitLab release, so GitLab's time; v1.0 has none there, so the GitHub mirror's.
+    expect(listReleases(fx.db, copy).map((release) => [release.tag, release.source, release.shippedAt, release.forgeReleaseId])).toEqual([
+      ["v2.0", "forge", "2026-11-21T10:00:00.000Z", null],
+      ["v1.0", "forge", "2026-11-01T09:00:00.000Z", 501],
+    ]);
+    expect(releaseRemotes("refs/remotes/gitlab/main")).toEqual(["gitlab", "origin"]);
+    expect(releaseRemotes("refs/remotes/origin/main")).toEqual(["origin"]);
+    expect(releaseRemotes("refs/heads/main")).toEqual(["origin"]);
+  });
+});
+
+describe("tag dates for tags there before watching", () => {
+  it("dates a tag already there at the first sync by its tagger date, else its commit's, and a tag seen later by when gitlib saw it", async () => {
+    const repo = fx.repo("alpha");
+    // A lightweight tag carries its commit's date: 1 June, written with a +02:00 offset.
+    fx.gitDate = "2026-06-01T12:00:00+02:00";
+    const first = fx.commit(repo, "first release");
+    fx.git(repo, "tag", "v1.0");
+    // An annotated tag carries its own tagger date, two weeks after its commit's.
+    fx.gitDate = "2026-07-01T00:00:00Z";
+    const second = fx.commit(repo, "second release");
+    fx.gitDate = "2026-07-15T08:30:00Z";
+    fx.git(repo, "tag", "-a", "v1.1", "-m", "annotated");
+
+    fx.clock.set("2026-12-02T10:00:00.000Z");
+    const copy = await watchOne("alpha");
+    const seenAt = fx.rows("releases").find((row) => row.source === "tag_seen")!.shipped_at as string;
+    expect(seenAt).toMatch(/^2026-12-02T10:00/);
+    expect(listReleases(fx.db, copy)).toEqual([
+      { tag: "v1.1", commit: second, shippedAt: "2026-07-15T08:30:00.000Z", source: "tag_date", approximate: true, forgeReleaseId: null },
+      { tag: "v1.0", commit: first, shippedAt: "2026-06-01T10:00:00.000Z", source: "tag_date", approximate: true, forgeReleaseId: null },
+    ]);
+    // When gitlib first saw each tag is kept too, as its own source.
+    expect(fx.rows("releases")).toEqual([
+      { copy, tag: "v1.0", source: "tag_seen", shipped_at: seenAt, approximate: 1, forge_release_id: null, retracted: 0 },
+      { copy, tag: "v1.0", source: "tag_date", shipped_at: "2026-06-01T10:00:00.000Z", approximate: 1, forge_release_id: null, retracted: 0 },
+      { copy, tag: "v1.1", source: "tag_seen", shipped_at: seenAt, approximate: 1, forge_release_id: null, retracted: 0 },
+      { copy, tag: "v1.1", source: "tag_date", shipped_at: "2026-07-15T08:30:00.000Z", approximate: 1, forge_release_id: null, retracted: 0 },
+    ]);
+
+    // Tags made after the first sync keep when gitlib first saw them, whatever date they carry.
+    fx.gitDate = "2026-05-01T00:00:00Z";
+    fx.commit(repo, "backdated");
+    fx.git(repo, "tag", "-a", "v2.0", "-m", "backdated annotated");
+    fx.git(repo, "tag", "v2.0-light");
+    fx.clock.set("2026-12-05T12:00:00.000Z");
+    await syncIdentities(fx.ctx(), { trigger: "cli" });
+    const releases = listReleases(fx.db, copy);
+    expect(releases.map((release) => [release.tag, release.source, release.approximate])).toEqual([
+      ["v2.0", "tag_seen", true],
+      ["v2.0-light", "tag_seen", true],
+      ["v1.1", "tag_date", true],
+      ["v1.0", "tag_date", true],
+    ]);
+    expect(releases[0]!.shippedAt).toMatch(/^2026-12-05T12:00/);
+
+    // Nothing new on a sync that finds nothing new; a hand-set time and the forge's still win over a tag date.
+    const count = fx.rows("releases").length;
+    await syncIdentities(fx.ctx(), { trigger: "cli" });
+    expect(fx.rows("releases")).toHaveLength(count);
+    expect(setShipTime(fx.ctx(), "alpha", "v1.0", "2026-06-02T00:00:00Z", cli)).toMatchObject({ source: "manual", approximate: false });
+    // As of before watching gitlib knew no releases at all.
+    expect(listReleases(fx.db, copy, { asOf: "2026-12-01T00:00:00Z" })).toEqual([]);
+  });
+
+  it("keeps when gitlib saw a tag whose own date is after that (a wrong clock where it was made)", async () => {
+    const repo = fx.repo("alpha");
+    fx.gitDate = "2026-12-20T00:00:00Z";
+    fx.git(repo, "tag", "-a", "v1.0", "-m", "from the future");
+    fx.clock.set("2026-12-02T10:00:00.000Z");
+    const copy = await watchOne("alpha");
+    expect(listReleases(fx.db, copy).map((release) => [release.tag, release.source])).toEqual([["v1.0", "tag_seen"]]);
+    expect(fx.rows("releases").map((row) => row.source)).toEqual(["tag_seen"]);
+  });
+
+  it("gives copies first synced before tag dates existed theirs on their next sync, only for the tags of that first sync", async () => {
+    const repo = fx.repo("alpha");
+    fx.gitDate = "2026-03-01T00:00:00Z";
+    const old = fx.commit(repo, "old");
+    fx.git(repo, "tag", "v1.0");
+    fx.git(repo, "tag", "-a", "v1.1", "-m", "annotated");
+    fx.git(repo, "tag", "v0.9");
+    fx.gitDate = "2026-04-01T00:00:00Z";
+    fx.git(repo, "tag", "-a", "v1.2", "-m", "annotated");
+    fx.gitDate = null;
+
+    // appsec.db as a gitlib before migration 10 left it: the first sync saw v0.9, v1.0 and v1.1 and wrote only tag_seen
+    // releases; v1.2 was first seen by a later sync. v0.9 has since been deleted from the clone.
+    fs.rmSync(fx.app.config.appsecDbPath, { force: true });
+    const v9 = openAppsecDatabase(fx.app.config, { clock: fx.clock.now, migrations: APPSEC_MIGRATIONS.filter((migration) => migration.version <= 9) });
+    const copy = newLocalCopyKey();
+    const job = { kind: "job", actor: "job:identity-sync", source: "gitlib identities (lineage, copies, refs, releases)" } as const;
+    fx.clock.set("2026-12-02T10:00:00.000Z");
+    v9.record({ kind: "user", actor: "user:cli", source: "watched list" }, (facts) => {
+      facts.insert("local_copies", { copy, path: "alpha" });
+      facts.insert("watched_copies", { copy, removed: 0 });
+    });
+    const firstSync = v9.record(job, (facts) => {
+      for (const ref of ["refs/heads/main", "refs/tags/v0.9", "refs/tags/v1.0", "refs/tags/v1.1"]) facts.insert("ref_observations", { copy, ref, commit_sha: old, gone: 0 });
+      for (const tag of ["v0.9", "v1.0", "v1.1"]) {
+        facts.insert("releases", { copy, tag, source: "tag_seen", shipped_at: facts.recording.recordedAt, approximate: 1, forge_release_id: null, retracted: 0 });
+      }
+    }).recording.recordedAt;
+    fx.clock.set("2026-12-03T10:00:00.000Z");
+    const laterSync = v9.record(job, (facts) => {
+      facts.insert("ref_observations", { copy, ref: "refs/tags/v1.2", commit_sha: old, gone: 0 });
+      facts.insert("releases", { copy, tag: "v1.2", source: "tag_seen", shipped_at: facts.recording.recordedAt, approximate: 1, forge_release_id: null, retracted: 0 });
+    }).recording.recordedAt;
+    fx.git(repo, "tag", "-d", "v0.9");
+
+    // Opening it now applies migration 10, which keeps every release row.
+    const upgraded = openAppsecDatabase(fx.app.config, { clock: fx.clock.now });
+    expect(upgraded.schemaVersion()).toBe(APPSEC_MIGRATIONS.length);
+    expect(fx.rows("releases").map((row) => [row.tag, row.source])).toEqual([
+      ["v0.9", "tag_seen"],
+      ["v1.0", "tag_seen"],
+      ["v1.1", "tag_seen"],
+      ["v1.2", "tag_seen"],
+    ]);
+
+    fx.clock.set("2026-12-04T10:00:00.000Z");
+    fx.app.refresh();
+    await syncIdentities(fx.ctx(), { trigger: "schedule" });
+    expect(listReleases(fx.db, copy).map((release) => [release.tag, release.source, release.shippedAt])).toEqual([
+      ["v1.2", "tag_seen", laterSync],
+      // Gone from the clone, so its date cannot be read: it keeps when gitlib saw it.
+      ["v0.9", "tag_seen", firstSync],
+      ["v1.0", "tag_date", "2026-03-01T00:00:00.000Z"],
+      ["v1.1", "tag_date", "2026-03-01T00:00:00.000Z"],
+    ]);
+    // Facts are not rewritten: as of before that sync, gitlib believed the watch time.
+    expect(listReleases(fx.db, copy, { asOf: "2026-12-04T00:00:00Z" }).find((release) => release.tag === "v1.0")).toMatchObject({ source: "tag_seen", shippedAt: firstSync });
   });
 });
 

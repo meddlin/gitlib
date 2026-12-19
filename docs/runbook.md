@@ -24,7 +24,7 @@ Contents: [What runs and where the data lives](#what-runs-and-where-the-data-liv
 | `web`          | The gitlib web app (production build)        | **4000** (`GITLIB_PORT`), on `127.0.0.1` by default |
 | `meilisearch`  | Full-text search over names, notes, READMEs  | `127.0.0.1:7711` (`GITLIB_MEILI_PORT`), optional    |
 | `agent-worker` | Runs coding agents on issues ([AI agents](#ai-agents-agent-worker)); idle unless AI is on | None (only `web` reaches it) |
-| `scan-runner`  | Appsec scanners: Syft, OSV-Scanner and Gitleaks ([Appsec scan runner](#appsec-scan-runner-scan-runner)); only with the `appsec` profile | None (only `web` reaches it) |
+| `scan-runner`  | Appsec scanners: Syft, OSV-Scanner, Gitleaks, Opengrep and Trivy ([Appsec scan runner](#appsec-scan-runner-scan-runner)); only with the `appsec` profile | None (only `web` reaches it) |
 
 Another service, `gitlib`, is the CLI in the same image. It is only run on demand (backup, restore, rescans).
 
@@ -35,7 +35,7 @@ Another service, `gitlib`, is the CLI in the same image. It is only run on deman
 | Appsec facts (`appsec.db`), once appsec has stored something; kept when appsec is off | volume `gitlib-data` | **Yes** | Gone for good: what gitlib knew when cannot be rebuilt |
 | Appsec's secret-hashing key (`appsec-key/secret-hash.key`), once gitlib has scanned for secrets | volume `appsec-key` (`/data/appsec-key`) | **Yes** | Secrets found after a new key are new issues; restore it ([Secret scanning](#secret-scanning)) |
 | `config.toml` (scan roots, search settings)                          | volume `gitlib-data`              | **Yes**              | Regenerated with defaults                  |
-| Settings-page choices: AI switch, Ollama server, clone folder (`ai-settings.json`, `ollama-connection.json`, `clone-directory.json`) | volume `gitlib-data` | No | Choose them again on the Settings page (AI falls back to `config.toml`, then off) |
+| Settings-page choices: AI and appsec switches, Ollama server, clone folder (`ai-settings.json`, `appsec-settings.json`, `ollama-connection.json`, `clone-directory.json`) | volume `gitlib-data` | No | Choose them again on the Settings page (each switch falls back to `config.toml`, then off; appsec's data is kept either way) |
 | Repo list and detected technologies (also in `gitlib.db`)            | volume `gitlib-data`              | Yes (comes along)    | Rebuilt by **Rescan**                      |
 | Search index                                                         | volume `meili-data`               | No (derived)         | Rebuilt automatically / `gitlib reindex`   |
 | Your git repositories                                                | `GITLIB_REPOS` on the host        | **No**               | Re-clone from their remotes                |
@@ -51,6 +51,8 @@ check guesses of a weak secret, so keep archives as private as the repositories 
 
 > The app has **no login**. Anyone who can reach port 4000 can read and change your notes and issues. Keep it on
 > your LAN/VPN, or put an authenticating reverse proxy in front of it. Do not port-forward it to the internet.
+> With appsec on, they can also read every finding and triage it; the full list is in
+> [`docs/appsec-platform.md`](appsec-platform.md), decision 7.
 
 ---
 
@@ -292,6 +294,36 @@ only from the gitlib VM).
 **Clones** go to the `agent-scratch` volume and are deleted when the job ends. If the worker is killed mid-job, a
 leftover clone can be removed with `docker compose exec agent-worker sh -c 'rm -rf /scratch/*'` while no job runs.
 
+### Appsec: turning it on
+
+Appsec (README, "Application security") is off by default. On a homelab VM:
+
+1. In `.env`, set `COMPOSE_PROFILES=appsec` (builds and starts `scan-runner`) and `GITLIB_APPSEC_ENABLED=true`. The
+   environment variable locks the switch on, so nobody on the LAN can turn appsec off or on from **Settings**; without
+   it, use **Settings > Application security**. `.env.example` lists the runner's optional settings.
+2. `scripts/deploy.sh` (or `docker compose up -d --build`). The runner downloads OSV's databases at its first start:
+   about 300 MiB, under a minute on a fast line.
+3. **Settings > Application security** should show the runner reachable, its scanner versions and "10 of 10
+   ecosystems downloaded". The table under [Appsec scan runner](#appsec-scan-runner-scan-runner) explains each status.
+4. Add repositories to the watched list ([Appsec watched list](#appsec-watched-list)). The first scan starts within a
+   minute.
+5. Take a backup: from now on it holds `appsec.db` and the secret-hashing key ([Backup and restore](#4-backup-and-restore)).
+
+**What it stores.** In `appsec.db` (volume `gitlib-data`): the watched list, lineages, refs and releases; one SBOM per
+distinct commit content and base image, and every match run with the OSV snapshot it used; advisories as gitlib saw
+them; issues, their occurrences (commit, file, line) and every triage statement, merge, split, alias correction and
+rotation status with who and when; and a recording of every scan, sync and job. In the `appsec-key` volume: the
+secret-hashing key. In `scan-osv-db`: OSV's databases (derived, not backed up).
+
+**What it never stores, shows or logs:** a secret's value, the code around it (its line, the matched text, the commit's
+author and message), the code a code or infrastructure finding matched, or a remote's URL (it can hold credentials).
+Secrets are kept as keyed hashes. A file whose name contains a secret is shown as "path withheld". One limit: the SBOM
+of a tip or tag keeps the file names Syft lists, so a file *named* after a secret could be in a stored SBOM; exports
+withhold it.
+
+**No login.** Anyone who can reach the web app can read every finding and change triage. The list of what they can
+see and do is the beta's known risk, in [`docs/appsec-platform.md`](appsec-platform.md), decision 7.
+
 ### Appsec scan runner (scan-runner)
 
 The `scan-runner` container runs gitlib's security scanners for the appsec feature. It only starts with the `appsec`
@@ -503,11 +535,13 @@ scripts/backup.sh
 ```
 
 ```
-Backed up /data to /backups/gitlib-backup-20261102T031500Z.tar.gz (14.2 KiB).
+Backed up /data to /backups/gitlib-backup-20261102T031500Z.tar.gz (1.1 MiB).
   created   2026-11-02T03:15:00.123Z on 4f1c0a9b2d3e (gitlib 0.1.0)
-  files     config.toml, gitlib.db, planning.db
-  contents  42 repos, 5 notes, 12 descriptions, 3 favorites, 9 issues, 2 projects
+  files     config.toml, gitlib.db, planning.db, appsec.db, appsec-key/secret-hash.key
+  contents  42 repos, 5 notes, 12 descriptions, 3 favorites, 9 issues, 2 projects, 219 recordings
 ```
+
+Without appsec, `files` lists only the first three. `recordings` counts appsec's scans, syncs and triage.
 
 It keeps the newest 14 archives in that directory (`GITLIB_BACKUP_KEEP=30 scripts/backup.sh` to change).
 
@@ -557,8 +591,9 @@ What it does, in order:
 2. **Asks you to confirm** (`-y` skips this).
 3. **Stops the web app** so nothing writes while files are swapped.
 4. **Saves what is there now** as `pre-restore-<timestamp>.tar.gz` next to your other backups.
-5. **Replaces** `config.toml`, `gitlib.db`, `planning.db` and, when the backup has one, `appsec.db`, clearing any
-   stale SQLite journal files first. A backup taken before appsec stored anything has no `appsec.db`; restoring it
+5. **Replaces** `config.toml`, `gitlib.db`, `planning.db` and, when the backup has them, `appsec.db` and appsec's
+   secret-hashing key, clearing any stale SQLite journal files first. The key is written as a new file in the
+   `appsec-key` volume, so it keeps the volume's group and the scan runner can read it. A backup taken before appsec stored anything has no `appsec.db`; restoring it
    leaves the current `appsec.db` as it is (it says so), because appsec never deletes what it has recorded except
    through its own recorded purge. It is in the `pre-restore-*` copy either way.
 6. **Starts the web app again.** On its first page load it rescans and rebuilds the search index.
@@ -575,12 +610,33 @@ scripts/restore.sh backups/pre-restore-20261102T040000Z.tar.gz
 
 Retention (`--keep`) only prunes `gitlib-backup-*` files, so `pre-restore-*` copies stay until you delete them.
 
+### Check appsec after a restore
+
+With appsec on, check that its data and the secret-hashing key came back together:
+
+```bash
+docker compose exec web gitlib appsec secret-key        # the key's id, marked "(this one)", no "missing" or "another key"
+docker compose exec web gitlib appsec watch list        # the watched repositories, with their tags and releases
+docker compose exec web gitlib appsec issues list <repo> --all   # issues, suppressions, rotation statuses
+```
+
+If `secret-key` says the key is missing, or that secrets were hashed with another key, the archive's key was not
+restored: restore the same archive again (never `secret-key --new`, which makes every secret a new issue). If the next
+scan says `The scan runner may not read the secret-hashing key`, see the table in [Secret scanning](#secret-scanning).
+
 ### Restore on a brand-new machine (disaster recovery)
 
 1. Do [Homelab install](#3-homelab-install) steps 1–4 (Docker, code, repos, `.env` from your password manager).
+   With appsec, `.env` needs `COMPOSE_PROFILES=appsec`, and `GITLIB_APPSEC_ENABLED=true` if you turned appsec on in
+   **Settings** before: Settings-page choices are not in backups.
 2. Copy the newest archive from your off-VM copy into `GITLIB_BACKUPS`.
-3. `docker compose up -d --build`, then `scripts/restore.sh <archive>`.
-4. Open the app and press **Rescan**.
+3. `docker compose up -d --build`, then `scripts/restore.sh <archive>`, before you watch a repository or press
+   **Scan now**: a secret scan on the empty install would make a new key, and the restore would then replace it.
+4. Open the app and press **Rescan**. With appsec, [check it](#check-appsec-after-a-restore).
+
+Tested end to end on 2026-12-18 with appsec on: backup, every volume deleted, these steps, then the same issues,
+suppressions, merges, alias corrections, rotation statuses (backdated ones too), ship times and key, and a secret
+committed again after the restore joined its old issue.
 
 ### Refusals you may see
 
@@ -1024,7 +1080,9 @@ holding `appsec.db` could guess a weak secret and confirm the guess against a pl
   and the key `0600`. (The runner runs as its own uid, so it could not read a `0600` file of `web`'s through any
   mount; sharing the folder's group is how it reads the key and nothing else of `/data`.)
 - *Made:* the first time gitlib scans for secrets, if it has never hashed one. Never when appsec is off.
-- *Backed up:* with `appsec.db` (see [What a backup is](#what-a-backup-is)); a restore puts it back with the right mode.
+- *Backed up:* with `appsec.db` (see [What a backup is](#what-a-backup-is)); a restore puts it back with the right mode
+  and the volume's group. (gitlib before v1.0 restored it with `web`'s group instead, which the runner cannot read;
+  the fix is in the table below.)
 - *Missing after secrets were hashed* (a restore without it, a deleted volume): gitlib does not make a new one by
   itself, because a new key gives every secret a new hash, so each one found again would become a new issue. Secret
   scans stop and the Security pages, `gitlib appsec secret-key` and each scan say so. Restore the key from a backup
@@ -1048,7 +1106,7 @@ docker compose exec web gitlib appsec issues rotation <issue> rotated --reason "
 | **not scanned: This scan runner was built before secret scanning** | `docker compose up -d --build scan-runner` (or `scripts/deploy.sh`) |
 | **not scanned: The secret-hashing key is missing from …** | See "Missing" above |
 | `The scan runner's secret-hashing key (id …) is not gitlib's (id …)` | The runner mounts another volume than `web`. Check that both use `appsec-key` (`docker compose config`), then restart the runner |
-| `The scan runner may not read the secret-hashing key …` | The volume's folder lost its group or mode: `docker compose exec -u 0 web sh -c 'chgrp -R 10001 /data/appsec-key && chmod 2750 /data/appsec-key && chmod 0640 /data/appsec-key/secret-hash.key'` |
+| `The scan runner may not read the secret-hashing key …` | The volume's folder or the key lost the runner's group or mode, for example after a restore with gitlib before v1.0: `docker compose exec -u 0 web sh -c 'chgrp -R 10001 /data/appsec-key && chmod 2750 /data/appsec-key && chmod 0640 /data/appsec-key/secret-hash.key'` |
 | `gitleaks failed: [git] fatal: …` | git could not read part of the history (a broken clone, missing objects). Fix the clone (`git fsck`); the schedule tries again a day later, **Scan now** at once |
 | **path withheld** | The file's own name contains the secret, so it is not stored. `git log --all -- '*<part of the name>*'` in the clone finds it |
 

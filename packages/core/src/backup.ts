@@ -369,8 +369,17 @@ export function restoreBackup(archive: string, appHome: string, options: Restore
       // The key's folder is made private if it is not there; in Docker it is the appsec-key volume, already there.
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       const staged = path.join(path.dirname(target), `.${path.basename(name)}.restoring`);
-      fs.copyFileSync(path.join(opened.dir, name), staged);
-      if (PRIVATE_DATA_FILES.has(name)) fs.chmodSync(staged, privateFileMode(path.dirname(target)));
+      fs.rmSync(staged, { force: true });
+      if (PRIVATE_DATA_FILES.has(name)) {
+        // Written as a new file, not copied: Node's copyFile gives the copy the archive's owner and group, so in the
+        // setgid appsec-key volume the key would lose the folder's group, the scan runner's, and the runner could not
+        // read it. A new file takes that group.
+        const mode = privateFileMode(path.dirname(target));
+        fs.writeFileSync(staged, fs.readFileSync(path.join(opened.dir, name)), { mode, flag: "wx" });
+        fs.chmodSync(staged, mode);
+      } else {
+        fs.copyFileSync(path.join(opened.dir, name), staged);
+      }
       if (DATABASE_FILES.includes(name)) {
         // A leftover journal from the old database must never be replayed into the new one.
         for (const suffix of ["-wal", "-shm", "-journal"]) fs.rmSync(path.join(appHome, `${name}${suffix}`), { force: true });

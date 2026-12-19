@@ -19,7 +19,7 @@ export const compareText = (a: string, b: string): number => (a < b ? -1 : a > b
 export const toRefName = (ref: string): RefName =>
   ref.startsWith("refs/tags/")
     ? { ref, kind: "tag", name: ref.slice("refs/tags/".length) }
-    : { ref, kind: "branch", name: ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "") };
+    : { ref, kind: "branch", name: ref.replace(/^refs\/(?:heads|remotes)\//, "") };
 
 const tagOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 

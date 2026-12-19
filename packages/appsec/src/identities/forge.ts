@@ -133,3 +133,12 @@ export function parseGitLabReleases(body: unknown): ForgeRelease[] {
     return tag && shippedAt ? [{ tag, shippedAt, releaseId: null }] : [];
   });
 }
+
+/**
+ * The remotes whose forge releases give ship times, first choice first: the remote whose default branch appsec scans
+ * (`gitlab` for `refs/remotes/gitlab/main`), then `origin`. A clone that follows a local branch has only `origin`.
+ */
+export function releaseRemotes(defaultBranch: string | null | undefined): string[] {
+  const followed = /^refs\/remotes\/([^/]+)\//.exec(defaultBranch ?? "")?.[1];
+  return followed && followed !== "origin" ? [followed, "origin"] : ["origin"];
+}

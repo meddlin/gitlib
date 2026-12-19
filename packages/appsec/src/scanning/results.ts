@@ -165,7 +165,7 @@ export function commitState(input: {
 export interface RefName {
   ref: string;
   kind: "branch" | "tag";
-  /** `main`, `v1.2.0`. */
+  /** `main`, `gitlab/main` (a remote's branch keeps its remote's name, as the watched list shows it), `v1.2.0`. */
   name: string;
 }
 
@@ -205,7 +205,7 @@ export interface FindingScan {
 const refName = (ref: string): RefName =>
   ref.startsWith("refs/tags/")
     ? { ref, kind: "tag", name: ref.slice("refs/tags/".length) }
-    : { ref, kind: "branch", name: ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "") };
+    : { ref, kind: "branch", name: ref.replace(/^refs\/(?:heads|remotes)\//, "") };
 
 interface Reading {
   groups: VulnerabilityGroup[];

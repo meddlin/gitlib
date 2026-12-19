@@ -284,6 +284,38 @@ export const APPSEC_MIGRATIONS: readonly AppsecMigration[] = [
     name: "base images: Dockerfile FROMs, registry resolutions and image SBOMs (E10)",
     sql: IMAGES_SCHEMA_SQL,
   },
+  // ---- After v1.0: a tag already there when its copy was first synced gets its own date as an approximate ship time.
+  // SQLite cannot change a CHECK in place, so releases is rebuilt with every row (and its id) kept. DROP TABLE's
+  // implicit delete fires no triggers, and nothing references releases.
+  {
+    version: 10,
+    name: "tag_date release source (time model decision 2, after v1.0)",
+    sql: `
+      DROP VIEW releases_current;
+      ALTER TABLE releases RENAME TO releases_before_10;
+
+      -- As migration 2's, plus tag_date: for a tag already there when gitlib first synced its copy, the annotated
+      -- tag's tagger date, else its commit's committer date. Precedence is manual > forge > tag_date > tag_seen;
+      -- tag_date and tag_seen are approximate.
+      CREATE TABLE releases (
+        id INTEGER PRIMARY KEY,
+        recording_id INTEGER NOT NULL REFERENCES recordings (id),
+        copy TEXT NOT NULL CHECK (copy ${ANY_COPY}),
+        tag TEXT NOT NULL CHECK (tag <> ''),
+        source TEXT NOT NULL CHECK (source IN ('manual', 'forge', 'tag_date', 'tag_seen')),
+        shipped_at TEXT NOT NULL CHECK (shipped_at GLOB '${ISO_TIME_GLOB}'),
+        approximate INTEGER NOT NULL CHECK (approximate = (source IN ('tag_date', 'tag_seen'))),
+        forge_release_id INTEGER CHECK (forge_release_id IS NULL OR (source = 'forge' AND forge_release_id > 0)),
+        retracted INTEGER NOT NULL DEFAULT 0 CHECK (retracted IN (0, 1))
+      ) STRICT;
+      INSERT INTO releases (id, recording_id, copy, tag, source, shipped_at, approximate, forge_release_id, retracted)
+        SELECT id, recording_id, copy, tag, source, shipped_at, approximate, forge_release_id, retracted FROM releases_before_10;
+      DROP TABLE releases_before_10;
+      ${appendOnlySql("releases")}
+      ${currentViewSql(RELEASES)}
+      CREATE INDEX releases_by_copy ON releases (copy, tag);
+    `,
+  },
 ];
 
 export const APPSEC_LATEST_SCHEMA_VERSION = APPSEC_MIGRATIONS[APPSEC_MIGRATIONS.length - 1]!.version;

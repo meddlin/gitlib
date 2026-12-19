@@ -163,6 +163,38 @@ Decided 2026-12-14. Appsec posture (not the lab) can be switched on while gitlib
 login, as the AI features can. Secret values and the code around them are never stored or shown, and a login comes
 before gitlib is ever reachable from the internet.
 
+**Reviewed for v1.0 (2026-12-18), on a real stack.** Two rules held:
+
+- *No secret values anywhere.* Fake tokens of six kinds (GitHub, GitLab, AWS key pair, Slack, Stripe) and a private
+  key, committed to scratch repositories, were looked for, whole and as 16-character pieces, in `appsec.db` and its
+  journal, the whole data volume, the key volume, the runner's scratch volume and `/tmp`, every container's log,
+  Meilisearch's documents, the backups, every export (CycloneDX, SPDX, SARIF, JSON, CSV, OpenVEX) through the download
+  route and the CLI, every appsec CLI read, the pages' server-function responses and the rendered pages (overview, repo
+  tabs, CVE search, release report). None was found; the same search finds every one of them in the repositories. The
+  end-to-end test `apps/web/test/appsec-secrets-end-to-end.test.ts` checks the same paths on every run.
+- *Idle when off.* With `GITLIB_APPSEC_ENABLED` unset and nothing else set, and again after switching appsec off in
+  Settings: `/security`, the appsec server functions and the export route answer 404, the repository page has no
+  Security tab, every `gitlib appsec` command but `status` exits 1, `appsec.db` is not written, and the scan runner
+  sent no packet (150 s with the variable unset, 105 s after Settings).
+
+**The known risk of the beta: what anyone who can reach gitlib can do, without a login.** Server functions refuse
+requests from other websites (TanStack Start checks the request's origin), so a page elsewhere cannot drive them from
+a visitor's browser; anything that can send an HTTP request to gitlib directly can.
+
+| They can | Through | Notes |
+|---|---|---|
+| Turn appsec on or off | Settings | Not when `GITLIB_APPSEC_ENABLED` is set: the switch is locked. Off hides appsec and stops scans; nothing is deleted |
+| See every finding: vulnerable packages and versions, secrets (rule, file, line, commit, rotation status; never the value), code and infrastructure findings (rule, file, lines; never the code) | The Security page, each repository's Security tab, the CVE search, release reports | The locations of secrets are the most sensitive part: they say where to look in a repository the reader can already read, if they can reach the clone |
+| Download every SBOM and every export | The download route `/api/appsec/export`, the SBOM view | Read-only. A GET, so another website can make a visitor's browser download one, but cannot read it |
+| Suppress and unsuppress issues, merge, unmerge and split them, correct advisory aliases | The triage buttons and dialogs | Recorded with `user:web`, never deleted: the history shows every change and it can be undone, but not who made it |
+| Set a secret's rotation status (rotated, in progress, not a secret) | A secret's row | Closes it as above, with the same history |
+| Start scans: Scan now, Rescan tags, Sync now | The Security page and repo tabs | Costs CPU and network (OSV and registry downloads); one scan per repository at a time |
+| Add repositories to the watched list and remove them | The repository list, the Security page | Only repositories gitlib already lists (under the scan roots). Removing one stops its scans; what was recorded stays |
+
+Not reachable from the web: the CLI-only commands (`ship-time`, `rules alias`, `secret-key --new`, `rematch`), the
+secret-hashing key itself, and anything outside the repositories gitlib lists. What gitlib's other pages allow without
+a login (notes, planning, AI hand-off) is unchanged by appsec.
+
 ## Options considered
 
 ### Option A: Plugin system

@@ -91,11 +91,17 @@ export interface DependencyIssue {
   /** The first advisory's vulnerability, by its CVE when it has one. For showing only. */
   displayId: string;
   summary: string | null;
-  /** Versions of its package where it is now (issues merged into it may have other packages). */
+  /**
+   * Versions of its package where it is now (issues merged into it may have other packages): at the default-branch tip
+   * when it is there, else at the copy's tags.
+   */
   versions: string[];
   /** Every manifest its occurrences are in now, its own first. */
   manifests: string[];
-  /** Advisories that can be split off it: those of occurrences sorted into it directly, other than its own. */
+  /**
+   * Advisories that can be split off it: those of occurrences sorted into it directly, other than its own and its own's
+   * aliases.
+   */
   splittable: string[];
   /** Licences the SBOM gives for the package where it is now. */
   licenses: string[];
@@ -370,6 +376,10 @@ function issueView(
   const statement = statementFor(statements, build.record.issue, copy);
   const suppressed = statement !== null && CLOSING_STATUSES.includes(statement.status);
   const state: IssueState = tip ? (suppressed ? "suppressed" : "open") : tags.length > 0 ? "tags-only" : "gone";
+  const keyedIds = new Set(vulnerabilities.find((vulnerability) => vulnerability.ids.includes(parts.advisory))?.ids ?? [parts.advisory]);
+  // At the tip, its versions are the tip's: tags may hold older ones. Tags-only, every version at this copy's tags.
+  const shownHere = (occurrence: CurrentOccurrence): boolean =>
+    tip ? occurrence.places.some((place) => place.copy === copy && place.tip) : state === "tags-only" ? occurrence.places.some((place) => place.copy === copy) : true;
   // Its own package names it; an issue merged into it may be another package.
   const own = build.occurrences.filter((occurrence) => occurrence.issue.parts.package === parts.package);
   const named = own[0] ?? build.occurrences[0];
@@ -401,9 +411,12 @@ function issueView(
     severity: vulnerabilities.length > 0 ? highestSeverity(vulnerabilities.map((vulnerability) => vulnerability.severity)) : UNKNOWN_SEVERITY,
     displayId: keyed?.displayId ?? parts.advisory,
     summary: keyed?.summary ?? null,
-    versions: sortedUnique((own.length > 0 ? own : build.occurrences).map((occurrence) => occurrence.version).filter((version) => version !== "")),
+    versions: sortedUnique((own.length > 0 ? own : build.occurrences).filter(shownHere).map((occurrence) => occurrence.version).filter((version) => version !== "")),
+    // Not the aliases of the advisory it is keyed by: split off, they would make a second issue for the same vulnerability.
     splittable: sortedUnique(
-      build.occurrences.filter((occurrence) => build.direct?.has(occurrence.key) && occurrence.advisory !== parts.advisory).map((occurrence) => occurrence.advisory),
+      build.occurrences
+        .filter((occurrence) => build.direct?.has(occurrence.key) && occurrence.advisory !== parts.advisory && !keyedIds.has(occurrence.advisory))
+        .map((occurrence) => occurrence.advisory),
     ),
     manifests: [parts.manifest, ...sortedUnique(build.occurrences.map((occurrence) => occurrence.issue.parts.manifest)).filter((manifest) => manifest !== parts.manifest)],
     licenses: sortedUnique(build.occurrences.flatMap((occurrence) => occurrence.licenses)),

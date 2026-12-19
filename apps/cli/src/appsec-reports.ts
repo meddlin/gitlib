@@ -150,7 +150,12 @@ export function exposureToDict(exposure: CveExposure): Record<string, unknown> {
   };
 }
 
-const SOURCE_WORDS = { manual: "set by hand", forge: "the forge's release", tag_seen: "when gitlib first saw the tag" } as const;
+const SOURCE_WORDS = {
+  manual: "set by hand",
+  forge: "the forge's release",
+  tag_date: "the date on the tag, which was there before gitlib watched the repo",
+  tag_seen: "when gitlib first saw the tag",
+} as const;
 
 function packageLines(packages: readonly VulnerablePackage[]): string[] {
   return packages.flatMap((pkg) =>

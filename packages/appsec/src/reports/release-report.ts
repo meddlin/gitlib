@@ -9,8 +9,9 @@
 // - known now: the same as of now;
 // - learned since shipping: what "known now" has that "gitlib knew at ship time" did not, and what it no longer has.
 //
-// The ship time comes from the best source (decision 2): set by hand, the forge's release, or when gitlib first saw the
-// tag, which is approximate and says so.
+// The ship time comes from the best source (decision 2): set by hand, the forge's release, the date on a tag that was
+// there before gitlib watched the repo, or when gitlib first saw the tag. The last two are approximate and say so. A
+// tag date comes before gitlib looked, so "gitlib knew at ship time" reads "not scanned by ship time" for it, as it is.
 //
 // Each view also reads the commit's base images (E10), as gitlib knew them at that view's time: their SBOMs' matches
 // are part of the release. A view is vulnerable when the commit or one of its images is, and a clean commit whose
@@ -86,13 +87,16 @@ export interface ReleaseReport {
   copy: LocalCopyKey;
   path: string;
   tag: string;
-  /** The commit the tag pointed at when it shipped, as gitlib knew it; else the one it points at now. */
+  /**
+   * The commit the tag pointed at when it shipped, as gitlib knew it; for a ship time before gitlib first saw the tag,
+   * the one it first saw; else (the tag was never seen) the one it points at now.
+   */
   commit: string | null;
   /** Set when the tag points somewhere else now. */
   movedTo: string | null;
   shippedAt: string;
   source: ReleaseSource;
-  /** True when the ship time is when gitlib first saw the tag. */
+  /** True when the ship time is the date on the tag (`tag_date`) or when gitlib first saw it (`tag_seen`). */
   approximate: boolean;
   /** When gitlib first recorded an SBOM of the commit, from any clone; null if never. */
   firstScannedAt: string | null;
@@ -229,7 +233,8 @@ export function releaseReport(ctx: IdentityContext, copy: LocalCopyKey, tag: str
   const read = readerOf(db);
   const shippedAt = release.shippedAt;
   const ref = `refs/tags/${tag}`;
-  const atShip = refsOf(read, copy, shippedAt).get(ref)?.commit_sha ?? null;
+  // A ship time before gitlib first saw the tag (a tag date, or a time set by hand) reads the tag as gitlib first saw it.
+  const atShip = refsOf(read, copy, shippedAt).get(ref)?.commit_sha ?? firstSeenCommit(ctx, copy, ref);
   const commit = atShip ?? release.commit;
   const movedTo = atShip !== null && release.commit !== null && release.commit !== atShip ? release.commit : null;
 
@@ -305,6 +310,16 @@ function matchFailure(ctx: IdentityContext, view: ReportView): string | null {
   if (view.state !== "not-matched" || !view.sbom) return null;
   const attempt = latestMatchAttempts(ctx.db, [view.sbom.sha256]).get(view.sbom.sha256);
   return attempt?.outcome === "failed" ? (attempt.error ?? "no reason recorded") : null;
+}
+
+/** The commit gitlib first saw `ref` of `copy` point at, or null if it never saw the ref. */
+function firstSeenCommit(ctx: IdentityContext, copy: LocalCopyKey, ref: string): string | null {
+  return ctx.db.read((conn) => {
+    const row = conn
+      .prepare("SELECT commit_sha FROM ref_observations WHERE copy = ? AND ref = ? AND gone = 0 ORDER BY id LIMIT 1")
+      .get(copy, ref) as { commit_sha: string } | undefined;
+    return row?.commit_sha ?? null;
+  });
 }
 
 /** When gitlib first recorded an SBOM of `commit`, through any clone. */

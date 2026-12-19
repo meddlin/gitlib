@@ -137,6 +137,26 @@ describe("appsec.db in backups", () => {
     expect(verifyBackup(result.safetyBackup!).summary).toMatchObject({ recordings: 5 });
   });
 
+  it("keeps the setgid folder's group, which the scan runner reads it through", () => {
+    // A group this process may give its files other than its own: root may use any; others one they belong to.
+    const own = process.getgid!();
+    const other = process.getuid!() === 0 ? (own === 1 ? 2 : 1) : process.getgroups!().find((gid) => gid !== own);
+    if (other === undefined) return;
+    seed();
+    writeSecretKey(fx.appHome, "a");
+    const { path: archive } = createBackup(fx.appHome, archivePath());
+    // The appsec-key volume: owned by web, its group the scan runner's, setgid so new files get that group.
+    const folder = path.dirname(writeSecretKey(fx.appHome, "b", 0o2750));
+    fs.chownSync(folder, -1, other);
+    fs.chmodSync(folder, 0o2750);
+
+    restoreBackup(archive, fx.appHome);
+    const key = fs.statSync(path.join(fx.appHome, APPSEC_SECRET_KEY_FILE));
+    // A copy would take the archive's group (Node's copyFile copies owner and group): the runner could not read the key.
+    expect(key.gid).toBe(other);
+    expect(key.mode & 0o777).toBe(0o640);
+  });
+
   it("is kept, and reported, when the backup being restored has none", () => {
     seed();
     const { path: archive } = createBackup(fx.appHome, archivePath());
@@ -193,6 +213,26 @@ describe("the secret-hashing key in backups", () => {
     expect(fs.statSync(key).mode & 0o777).toBe(0o640);
     expect(fs.readdirSync(path.dirname(key))).toEqual(["secret-hash.key"]);
     expect(verifyBackup(result.safetyBackup!).files.map((file) => file.name)).toContain(APPSEC_SECRET_KEY_FILE);
+  });
+
+  it("keeps the setgid folder's group, which the scan runner reads it through", () => {
+    // A group this process may give its files other than its own: root may use any; others one they belong to.
+    const own = process.getgid!();
+    const other = process.getuid!() === 0 ? (own === 1 ? 2 : 1) : process.getgroups!().find((gid) => gid !== own);
+    if (other === undefined) return;
+    seed();
+    writeSecretKey(fx.appHome, "a");
+    const { path: archive } = createBackup(fx.appHome, archivePath());
+    // The appsec-key volume: owned by web, its group the scan runner's, setgid so new files get that group.
+    const folder = path.dirname(writeSecretKey(fx.appHome, "b", 0o2750));
+    fs.chownSync(folder, -1, other);
+    fs.chmodSync(folder, 0o2750);
+
+    restoreBackup(archive, fx.appHome);
+    const key = fs.statSync(path.join(fx.appHome, APPSEC_SECRET_KEY_FILE));
+    // A copy would take the archive's group (Node's copyFile copies owner and group): the runner could not read the key.
+    expect(key.gid).toBe(other);
+    expect(key.mode & 0o777).toBe(0o640);
   });
 
   it("is kept, and reported, when the backup being restored has none", () => {
