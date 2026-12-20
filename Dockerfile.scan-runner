@@ -21,7 +21,7 @@ ARG TARGETARCH
 # Syft v1.57.2, https://github.com/anchore/syft
 FROM ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
 # OSV-Scanner v2.7.1, https://github.com/google/osv-scanner
-FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde AS osv-scanner
+FROM ghcr.io/google/osv-scanner:v2.8.0@sha256:ac5adadd5ad1bedcb2b09b68f7955084237754dbcc2cb77220fdb05d3d71cb7e AS osv-scanner
 # Trivy v0.77.0, https://github.com/aquasecurity/trivy (Apache-2.0; its built-in checks, compiled into the binary, are
 # MIT). Releases v0.69.4 to v0.69.6 were malicious (CVE-2026-33634, March 2026): only ever move this pin to a digest
 # read from ghcr.io/aquasecurity/trivy or docker.io/aquasec/trivy, and check the release notes and advisories first.
