@@ -19,7 +19,7 @@ ARG TARGETARCH
 
 # ---- scanner binaries, copied out of their official images (nothing runs from these images) ----
 # Syft v1.57.2, https://github.com/anchore/syft
-FROM ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
+FROM ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03 AS syft
 # OSV-Scanner v2.7.1, https://github.com/google/osv-scanner
 FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde AS osv-scanner
 # Trivy v0.77.0, https://github.com/aquasecurity/trivy (Apache-2.0; its built-in checks, compiled into the binary, are
