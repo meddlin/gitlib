@@ -45,14 +45,14 @@ FROM opengrep-${TARGETARCH} AS opengrep-binary
 # (a commit id cannot be moved the way a tag can). Only the MIT and LGPL-3.0 parts are kept; see select-rules.mjs. To
 # upgrade, put the new tag and its commit here and in the RUN line.
 # Node 24.24.0
-FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS rules
+FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS rules
 ADD --keep-git-dir=false https://gitlab.com/gitlab-org/security-products/sast-rules.git#0b2d308160562fa28e2c6326f44bf03d3995c6e7 /src/sast-rules
 COPY apps/scan-runner/rules /src/gitlib-rules
 RUN node /src/gitlib-rules/select-rules.mjs /src/sast-rules /src/gitlib-rules /opt/scan-rules v2.10.3 0b2d308160562fa28e2c6326f44bf03d3995c6e7
 
 # ---- build ----
 # Node 24.24.0
-FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
+FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 WORKDIR /app
 # Only the root, runner and appsec manifests: npm ci then skips the other workspaces' dependencies. The runner has no
 # runtime dependencies; the build bundles it into one file. From @gitlib/appsec it takes only the HTTP contract it
@@ -69,7 +69,7 @@ RUN npm run build -w @gitlib/scan-runner
 
 # ---- runtime ----
 # Node 24.24.0
-FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
 ENV NODE_ENV=production \
     GITLIB_SCAN_RUNNER_PORT=4200 \
     GITLIB_SCAN_REPOS=/repos \
