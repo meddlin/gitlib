@@ -67,7 +67,7 @@ services:
   # tag says which release it is, for people and for Dependabot. To upgrade, replace both together, taking the digest
   # from the official registry (`docker buildx imagetools inspect getmeili/meilisearch:vX.Y.Z`), never from a mirror.
   meilisearch:
-    image: getmeili/meilisearch:v1.60.0@sha256:baad19324a589607f2d3782923ebbfecc20c1fd57e09a2491234256d35f269c3
+    image: getmeili/meilisearch:v1.60.1@sha256:886ac790377daf1aa13a837c59591bd763c3d4917c22e098fa86d684dfdba9e3
     container_name: gitlib-meilisearch
     restart: unless-stopped
     environment:
