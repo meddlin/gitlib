@@ -1,5 +1,6 @@
 // Ecosystems OSV-Scanner cannot match at all, and why, in words the pages and the CLI show instead of the runner's
-// own reason (which names the crash). Checked 2026-12-17 on OSV-Scanner 2.7.1 and 2.8.0.
+// own reason (which names the crash). Checked 2026-12-17 on OSV-Scanner 2.7.1 and 2.8.0, and
+// 2026-12-29 on 2.8.1.
 
 /** Why an ecosystem is never matched, by OSV ecosystem name. */
 export const UNMATCHABLE_ECOSYSTEMS: Readonly<Record<string, string>> = {

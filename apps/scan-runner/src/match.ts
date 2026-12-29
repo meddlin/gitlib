@@ -5,7 +5,7 @@
 // needs before the run and turns any that are still missing into `unchecked`, so "no findings" is never mistaken for
 // "checked and clean".
 //
-// OSV-Scanner (2.7.1 and 2.8.0) also crashes ("panic: unsupported ecosystem GitHub Actions") when it compares a
+// OSV-Scanner (2.7.1 to 2.8.1) also crashes ("panic: unsupported ecosystem GitHub Actions") when it compares a
 // version against an advisory of an ecosystem it has no version rules for. That happens as soon as an SBOM lists a
 // GitHub Action that has any advisory, and it would fail the whole match, losing every other ecosystem's findings.
 // The runner then runs it again without that ecosystem's database and lists the ecosystem as unchecked, with why.
