@@ -14,7 +14,7 @@
 # and replace tag and digest together, in all three stages (and in `Dockerfile`).
 
 # ---- build ----
-# Node 26.15.0
+# Node 26.15.1
 FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 WORKDIR /app
 # Only the root and worker manifests: npm ci then skips the other workspaces' dependencies.
@@ -26,7 +26,7 @@ COPY apps/agent-worker apps/agent-worker
 RUN npm run build -w @gitlib/agent-worker
 
 # ---- production dependencies (the Agent SDK and its Claude Code binary for this platform) ----
-# Node 26.15.0
+# Node 26.15.1
 FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS deps
 WORKDIR /app
 # Only the root and worker manifests: npm ci then skips the other workspaces' dependencies.
@@ -35,7 +35,7 @@ COPY apps/agent-worker/package.json apps/agent-worker/
 RUN npm ci --omit=dev
 
 # ---- runtime ----
-# Node 26.15.0
+# Node 26.15.1
 FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 # The CLIs the owner logs in to (`claude` then /login, `codex login`). Bump deliberately.
 ARG CLAUDE_CODE_VERSION=2.1.341

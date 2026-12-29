@@ -10,7 +10,7 @@
 # Every image is pinned by digest, resolved from the tool's own registry. Docker uses the digest; the tag in front of
 # it says which release that is, for people and for Dependabot (a Dockerfile line cannot end in a comment). To move to
 # a new release, take the digest of its tag from the official registry, never from a mirror or fork:
-#   docker buildx imagetools inspect ghcr.io/anchore/syft:v1.57.2
+#   docker buildx imagetools inspect ghcr.io/anchore/syft:v1.58.0
 # and replace tag and digest together. Downloads that are not images (Opengrep's binary, the rules) are pinned by the
 # SHA-256 their project publishes or by commit; see each one.
 
@@ -18,9 +18,9 @@
 ARG TARGETARCH
 
 # ---- scanner binaries, copied out of their official images (nothing runs from these images) ----
-# Syft v1.57.2, https://github.com/anchore/syft
+# Syft v1.58.0, https://github.com/anchore/syft
 FROM ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03 AS syft
-# OSV-Scanner v2.7.1, https://github.com/google/osv-scanner
+# OSV-Scanner v2.8.1, https://github.com/google/osv-scanner
 FROM ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612 AS osv-scanner
 # Trivy v0.77.0, https://github.com/aquasecurity/trivy (Apache-2.0; its built-in checks, compiled into the binary, are
 # MIT). Releases v0.69.4 to v0.69.6 were malicious (CVE-2026-33634, March 2026): only ever move this pin to a digest
@@ -44,14 +44,14 @@ FROM opengrep-${TARGETARCH} AS opengrep-binary
 # GitLab's SAST rules v2.10.3, https://gitlab.com/gitlab-org/security-products/sast-rules, fetched at that tag's commit
 # (a commit id cannot be moved the way a tag can). Only the MIT and LGPL-3.0 parts are kept; see select-rules.mjs. To
 # upgrade, put the new tag and its commit here and in the RUN line.
-# Node 24.24.0
+# Node 26.15.1
 FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS rules
 ADD --keep-git-dir=false https://gitlab.com/gitlab-org/security-products/sast-rules.git#0b2d308160562fa28e2c6326f44bf03d3995c6e7 /src/sast-rules
 COPY apps/scan-runner/rules /src/gitlib-rules
 RUN node /src/gitlib-rules/select-rules.mjs /src/sast-rules /src/gitlib-rules /opt/scan-rules v2.10.3 0b2d308160562fa28e2c6326f44bf03d3995c6e7
 
 # ---- build ----
-# Node 24.24.0
+# Node 26.15.1
 FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 WORKDIR /app
 # Only the root, runner and appsec manifests: npm ci then skips the other workspaces' dependencies. The runner has no
@@ -68,7 +68,7 @@ COPY apps/scan-runner apps/scan-runner
 RUN npm run build -w @gitlib/scan-runner
 
 # ---- runtime ----
-# Node 24.24.0
+# Node 26.15.1
 FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 ENV NODE_ENV=production \
     GITLIB_SCAN_RUNNER_PORT=4200 \
