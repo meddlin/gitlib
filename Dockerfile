@@ -8,8 +8,8 @@
 # and replace tag and digest together, in both stages.
 
 # ---- build ----
-# Node 26.15.0
-FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
+# Node 26.15.1
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 WORKDIR /app
 
 # Install dependencies first so this layer is cached until a manifest changes.
@@ -31,8 +31,8 @@ RUN npm run build -w @gitlib/web && npm run build -w gitlib
 RUN npm prune --omit=dev
 
 # ---- runtime ----
-# Node 26.15.0
-FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
+# Node 26.15.1
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 ENV NODE_ENV=production \
     PORT=4000 \
     GITLIB_HOME=/data

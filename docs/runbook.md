@@ -432,7 +432,7 @@ Go, Hex, Maven, NuGet, Packagist, Pub, PyPI, RubyGems, crates.io and npm: about 
 snapshot has arrived, `database` is `null` for that ecosystem. Other ecosystems are downloaded the first time an SBOM
 needs them (for example GitHub Actions, for the actions a repository's workflows use).
 
-OSV-Scanner (2.7.1, and 2.8.0 too) can't compare GitHub Actions versions: as soon as an action a workflow uses has an
+OSV-Scanner (2.7.1 to 2.8.1) can't compare GitHub Actions versions: as soon as an action a workflow uses has an
 advisory, it crashes with `panic: unsupported ecosystem GitHub Actions`. The runner then runs it again without that
 database, so the other ecosystems are still matched, and lists GitHub Actions under **Not checked** with that reason.
 The job log says `crashed on GitHub Actions ("unsupported ecosystem"); running it again without that database`.
